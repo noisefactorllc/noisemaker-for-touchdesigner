@@ -539,6 +539,10 @@ class TDBackend:
         self._prog_tops.setdefault(p.prog_name, []).append(g)
         g.par.pixeldat = dat
         _try(lambda: setattr(g.par, 'glslversion', '4.60'))
+        # `clear` (reference 26a49581: clear bound colour attachments to transparent black
+        # before the draw): a TD GLSL TOP cooks its full-coverage output fresh with no blend
+        # backdrop, which IS that cleared state, so the flag needs no operator here; the
+        # deposit render path (below) drops its prior accumulation when the pass clears.
 
         # A GLSL TOP's MRT attachments must all share one format. Pick the widest common format
         # that fits Metal's aggregate attachment budget; Render Select TOPs below convert each
@@ -769,7 +773,15 @@ class TDBackend:
             fmt = FORMAT_MAP.get(spec.fmt, 'rgba16float')
         else:
             tw, th, fmt = self.width, self.height, 'rgba16float'
+        # `clear: true` (reference 26a49581: WebGL2 clears bound colour attachments to
+        # transparent black before the draw) zeroes the trail attachment, so the deposit
+        # blends onto transparent black instead of the copy-pass content — in this port
+        # that is the scatter rendered with no prior accumulation. A TD GLSL TOP pass
+        # (full-coverage quad) cooks its output fresh with no blend backdrop, which is
+        # already that cleared state; nothing to change there.
         prior = self.tex_top.get(trail_id)        # copy-pass output we accumulate onto (or None)
+        if p.clear:
+            prior = None
 
         tag = self._unique_name(p.id)
         # -- geometry: ss x ss grid -> point sprites (one GL_POINT per agent) --

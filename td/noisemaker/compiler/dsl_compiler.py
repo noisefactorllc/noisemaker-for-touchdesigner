@@ -107,6 +107,12 @@ def _normalize_pass(p):
         out['blend'] = p['blend']
     if p['repeat'] is not None:
         out['repeat'] = p['repeat']
+    # Emit the RAW clear value when present (reference export-graph normalizePass:
+    # `if (pass.clear !== undefined) out.clear = pass.clear`). A per-pass flag that
+    # clears render-pass colour output attachments to transparent black (upstream
+    # 26a49581). None means the pass declared no clear field -> key stays absent.
+    if p.get('clear') is not None:
+        out['clear'] = p['clear']
     if p.get('conditions') is not None:
         out['conditions'] = p['conditions']
     out['effectKey'] = p['effectKey']          # always (null when absent)

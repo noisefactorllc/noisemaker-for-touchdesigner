@@ -768,6 +768,7 @@ class _Expander:
                 'count': None,
                 'countMode': None,
                 'blend': None,
+                'clear': None,
                 'repeat': None,
                 'defines': dict(defines),
                 'conditions': pass_def.get('conditions'),
@@ -792,6 +793,10 @@ class _Expander:
             # (pointsBillboardRender deposit_alpha), or None when the pass declares no blend field.
             # Coercing the array to a bool here dropped it from the graph and broke graph parity.
             p['blend'] = pass_def.get('blend')
+            # Preserve the RAW clear value (reference expander.js: `clear: passDef.clear`):
+            # a per-pass flag that clears render-pass colour output attachments to
+            # transparent black on both WebGL2 and WebGPU (upstream 26a49581).
+            p['clear'] = pass_def.get('clear')
             repeat = pass_def.get('repeat')
             if _is_number(repeat):
                 p['repeat'] = int(repeat)
