@@ -61,6 +61,7 @@ class Pass:
     blend: Any = None
     repeat: Any = None                       # int | uniform-name
     clear: Any = None
+    viewport: Optional[dict] = None
     # Per-pass runIf/skipIf gating as declared on the effect DEFINITION. NOT present in the
     # serialized graph (the reference expander omits it when building passes), and the TD backend
     # does NOT act on it: like the reference, every pass always runs (Pipeline.shouldSkipPass is a
@@ -125,6 +126,7 @@ class Pass:
             blend=d.get("blend"),
             repeat=d.get("repeat"),
             clear=d.get("clear"),
+            viewport=d.get("viewport"),
             conditions=d.get("conditions"),
             effect_key=d.get("effectKey"),
             node_id=d.get("nodeId"),

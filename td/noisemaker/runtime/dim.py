@@ -3,7 +3,8 @@
 A texture dimension (`width`/`height`/`depth`) in the Render Graph JSON is a `Dim`:
 a number, the string `"screen"`/`"auto"`, a percent string (`"6.25%"`), or an object
 `{param,…}` | `{screenDivide,…}` | `{scale,…}`. The rounding rules are parity-critical
-(floor for param/percent/scale, round for screenDivide, always `max(1, …)`).
+(floor for param/percent/scale, round for screenDivide, normally `max(1, …)`).
+Viewport origins use a zero minimum.
 
 Python's `int(math.floor(x))` matches JS `Math.floor`; `round_half` below matches JS
 `Math.round` (round-half-UP, NOT Python's banker's rounding).
@@ -43,21 +44,22 @@ def _js_number(value):
     return float('nan')
 
 
-def resolve_dimension(spec, screen_size, uniforms=None):
+def resolve_dimension(spec, screen_size, uniforms=None, *, minimum=1):
     """Resolve a Dim spec to a concrete int pixel size. `screen_size` is the axis
-    size (width for width, height for height). `uniforms` supplies `{param}` lookups."""
+    size (width for width, height for height). `uniforms` supplies `{param}` lookups.
+    Viewport x/y pass `minimum=0`; texture dimensions keep the default of 1."""
     uniforms = uniforms or {}
 
-    # 1. number -> max(1, floor)
+    # 1. number -> max(minimum, floor)
     if isinstance(spec, (int, float)) and not isinstance(spec, bool):
-        return max(1, int(math.floor(spec)))
+        return max(minimum, int(math.floor(spec)))
 
     # 2/3. strings
     if isinstance(spec, str):
         if spec in ('screen', 'auto'):
             return int(screen_size)
         if spec.endswith('%'):
-            return max(1, int(math.floor(screen_size * float(spec[:-1]) / 100.0)))
+            return max(minimum, int(math.floor(screen_size * float(spec[:-1]) / 100.0)))
         # unknown string -> fall through to screen
         return int(screen_size)
 
@@ -90,13 +92,13 @@ def resolve_dimension(spec, screen_size, uniforms=None):
                         value = _js_number(value) * spec['multiply']
                     if spec.get('power') is not None:
                         value = math.pow(_js_number(value), spec['power'])
-            return max(1, int(math.floor(_js_number(value))))
+            return max(minimum, int(math.floor(_js_number(value))))
 
         if spec.get('screenDivide') is not None:
             divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
             if not math.isfinite(_js_number(divisor)):
                 divisor = _nullish(spec.get('default'), 1)
-            return max(1, _js_round(screen_size / divisor))  # NOTE: round, not floor
+            return max(minimum, _js_round(screen_size / divisor))  # NOTE: round, not floor
 
         if spec.get('scale') is not None:
             computed = int(math.floor(screen_size * spec['scale']))
@@ -106,7 +108,7 @@ def resolve_dimension(spec, screen_size, uniforms=None):
                     computed = max(computed, int(clamp['min']))
                 if clamp.get('max') is not None:
                     computed = min(computed, int(clamp['max']))
-            return max(1, computed)
+            return max(minimum, computed)
 
     # 5. fallback
     return int(screen_size)
@@ -117,3 +119,23 @@ def is_dynamic_dimension(spec):
     if isinstance(spec, (int, float)) and not isinstance(spec, bool):
         return False
     return True
+
+
+def resolve_viewport(spec, width, height, uniforms=None):
+    """Resolve an authored pass viewport using the upstream pipeline's box rules."""
+    if not isinstance(spec, dict):
+        return None
+    if all(isinstance(spec.get(key), (int, float)) and not isinstance(spec[key], bool)
+           for key in ('x', 'y', 'w', 'h')):
+        return {key: spec[key] for key in ('x', 'y', 'w', 'h')}
+    uniforms = uniforms or {}
+    x = _nullish(spec.get('x'), 0)
+    y = _nullish(spec.get('y'), 0)
+    w = _nullish(spec.get('w'), spec.get('width'))
+    h = _nullish(spec.get('h'), spec.get('height'))
+    return {
+        'x': resolve_dimension(x, width, uniforms, minimum=0),
+        'y': resolve_dimension(y, height, uniforms, minimum=0),
+        'w': resolve_dimension(w, width, uniforms) if w is not None else width,
+        'h': resolve_dimension(h, height, uniforms) if h is not None else height,
+    }

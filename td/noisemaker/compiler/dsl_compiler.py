@@ -113,6 +113,8 @@ def _normalize_pass(p):
     # 26a49581). None means the pass declared no clear field -> key stays absent.
     if p.get('clear') is not None:
         out['clear'] = p['clear']
+    if p.get('viewport') is not None:
+        out['viewport'] = p['viewport']
     if p.get('conditions') is not None:
         out['conditions'] = p['conditions']
     out['effectKey'] = p['effectKey']          # always (null when absent)

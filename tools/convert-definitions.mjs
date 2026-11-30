@@ -111,6 +111,7 @@ function projectPass (pass) {
   if (pass.repeat !== undefined) out.repeat = pass.repeat
   if (pass.blend !== undefined) out.blend = pass.blend
   if (pass.clear !== undefined) out.clear = pass.clear
+  if (pass.viewport !== undefined) out.viewport = pass.viewport
   if (pass.type !== undefined) out.type = pass.type
   if (pass.entryPoint !== undefined) out.entryPoint = pass.entryPoint
   // Per-pass runIf/skipIf gating (reference Pipeline.shouldSkipPass). Reference 0ed489ec now

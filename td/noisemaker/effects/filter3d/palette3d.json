@@ -68,6 +68,17 @@
       },
       "outputs": {
         "fragColor": "volumeCache"
+      },
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 64
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 4096
+        }
       }
     }
   ],
