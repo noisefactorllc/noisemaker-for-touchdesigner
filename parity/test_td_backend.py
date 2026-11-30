@@ -316,6 +316,47 @@ class DepositRenderSettingsTests(unittest.TestCase):
         self.assertNotIn(".a)", text)
 
 
+class PassClearRuntimeTests(unittest.TestCase):
+    def _check_accumulation(self, clear):
+        from noisemaker.runtime.render_graph import Pass
+
+        for draw_mode in ("points", "billboards"):
+            with self.subTest(draw_mode=draw_mode, clear=clear):
+                fake_op = DepositRefreshEngineUniformsTests._fake_op
+                parent = SimpleNamespace(create=lambda _type, name: fake_op(name))
+                backend = td_backend.TDBackend(parent, "/unused", width=256, height=256)
+                prior = fake_op("prior_trail")
+                backend.tex_top = {
+                    "xyz": fake_op("xyz"), "rgba": fake_op("rgba"), "trail": prior,
+                }
+                backend._tex_res["xyz"] = (16, 16)
+                render_pass = Pass.from_dict({
+                    "id": "deposit", "drawMode": draw_mode, "clear": clear,
+                    "inputs": {"xyzTex": "xyz", "rgbaTex": "rgba"},
+                    "outputs": {"fragColor": "trail"},
+                })
+                graph = SimpleNamespace(spec_for=lambda _tex_id: None)
+                with mock.patch.object(td_backend, "_td", return_value="op"), \
+                        mock.patch.object(backend, "_add_top", wraps=backend._add_top) as add:
+                    output = backend._build_points(render_pass, graph)
+
+                self.assertIs(backend.tex_top["trail"], output)
+                if clear:
+                    add.assert_not_called()
+                    self.assertTrue(output.name.endswith("_render"))
+                else:
+                    add.assert_called_once()
+                    self.assertIs(add.call_args.args[0], prior)
+                    self.assertTrue(add.call_args.args[1].name.endswith("_render"))
+                    self.assertTrue(output.name.endswith("_acc"))
+
+    def test_clear_true_drops_prior_accumulation(self):
+        self._check_accumulation(True)
+
+    def test_clear_false_preserves_prior_accumulation(self):
+        self._check_accumulation(False)
+
+
 class VolumeFoldTests(unittest.TestCase):
     """Volume atlases taller than TD's 1280 cook cap are stored folded into bands."""
 
