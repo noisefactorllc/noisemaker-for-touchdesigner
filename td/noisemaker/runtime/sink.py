@@ -70,6 +70,14 @@ class SinkManager:
             raise ValueError("Sink is already registered")
         if self._configured:
             sink.configure(self._descriptor)
+            if self._closed:
+                try:
+                    sink.close()
+                except Exception as error:
+                    self._report(error, sink)
+                raise RuntimeError("SinkManager is closed")
+            if sink in self._registrations_by_sink:
+                raise ValueError("Sink is already registered")
 
         registration = {
             "sink": sink,

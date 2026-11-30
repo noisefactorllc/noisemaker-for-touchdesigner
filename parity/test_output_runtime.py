@@ -563,6 +563,64 @@ class PipelineAndRendererTests(unittest.TestCase):
         renderer.pipeline.set_audio_state.assert_called_once_with(audio)
         renderer.pipeline.set_time.assert_called_once_with(0.75)
 
+    def test_sink_manager_add_closes_sink_when_configure_reentrantly_closes_manager(self):
+        manager = SinkManager()
+        manager.configure({"width": 64, "height": 64})
+        closed = []
+
+        class ClosingOnConfigureSink:
+            def configure(self, descriptor):
+                manager.close()
+
+            def submit(self, texture, timestamp):
+                return True
+
+            def close(self, options=None):
+                closed.append(options)
+
+        sink = ClosingOnConfigureSink()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            manager.add(sink)
+
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(manager._registrations, [])
+        self.assertNotIn(sink, manager._registrations_by_sink)
+        self.assertEqual(len(manager.stats), 0)
+
+    def test_sink_manager_add_rejects_reentrant_duplicate_registration_in_configure(self):
+        manager = SinkManager()
+        manager.configure({"width": 64, "height": 64})
+        submitted = []
+
+        class ReentrantAddSink:
+            def __init__(self):
+                self.reentered = False
+                self.closes = 0
+
+            def configure(self, descriptor):
+                if not self.reentered:
+                    self.reentered = True
+                    manager.add(self)
+
+            def submit(self, texture, timestamp):
+                submitted.append((texture, timestamp))
+                return True
+
+            def close(self, options=None):
+                self.closes += 1
+
+        sink = ReentrantAddSink()
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            manager.add(sink)
+
+        self.assertEqual(len(manager._registrations), 1)
+        manager.remove(sink)
+        self.assertEqual(manager._registrations, [])
+        self.assertNotIn(sink, manager._registrations_by_sink)
+        self.assertEqual(len(manager.stats), 0)
+        manager.submit("frame", 1.0)
+        self.assertEqual(submitted, [])
+
 
 if __name__ == "__main__":
     unittest.main()
