@@ -587,19 +587,76 @@ class PipelineAndRendererTests(unittest.TestCase):
         self.assertNotIn(sink, manager._registrations_by_sink)
         self.assertEqual(len(manager.stats), 0)
 
+    def test_sink_manager_add_closes_sink_when_configure_closes_manager_then_raises(self):
+        reported = []
+        manager = SinkManager(on_error=lambda error, sink: reported.append((str(error), sink)))
+        manager.configure({"width": 64, "height": 64})
+        closed = []
+
+        class CloseThenRaiseSink:
+            def configure(self, descriptor):
+                manager.close()
+                raise RuntimeError("callback failed")
+
+            def submit(self, texture, timestamp):
+                return True
+
+            def close(self, options=None):
+                closed.append(options)
+
+        sink = CloseThenRaiseSink()
+        with self.assertRaisesRegex(RuntimeError, "callback failed"):
+            manager.add(sink)
+
+        self.assertTrue(manager._closed)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(reported, [])
+        self.assertEqual(manager._registrations, [])
+        self.assertNotIn(sink, manager._registrations_by_sink)
+        self.assertEqual(len(manager._pending_sinks), 0)
+        self.assertEqual(len(manager.stats), 0)
+
+        # Also isolate a close() error during cleanup without masking the callback error.
+        reported2 = []
+        manager2 = SinkManager(on_error=lambda error, sink: reported2.append((str(error), sink)))
+        manager2.configure({"width": 64, "height": 64})
+        close_attempts = []
+
+        class CloseThenRaiseAndFailCloseSink:
+            def configure(self, descriptor):
+                manager2.close()
+                raise RuntimeError("callback failed")
+
+            def submit(self, texture, timestamp):
+                return True
+
+            def close(self, options=None):
+                close_attempts.append(options)
+                raise RuntimeError("close failed")
+
+        sink2 = CloseThenRaiseAndFailCloseSink()
+        with self.assertRaisesRegex(RuntimeError, "callback failed"):
+            manager2.add(sink2)
+
+        self.assertTrue(manager2._closed)
+        self.assertEqual(len(close_attempts), 1)
+        self.assertEqual(reported2, [("close failed", sink2)])
+        self.assertEqual(len(manager2._pending_sinks), 0)
+
     def test_sink_manager_add_rejects_reentrant_duplicate_registration_in_configure(self):
         manager = SinkManager()
         manager.configure({"width": 64, "height": 64})
         submitted = []
 
-        class ReentrantAddSink:
+        class UnconditionalReentrantAddSink:
             def __init__(self):
-                self.reentered = False
+                self.configure_calls = 0
                 self.closes = 0
+                self.reenter = True
 
             def configure(self, descriptor):
-                if not self.reentered:
-                    self.reentered = True
+                self.configure_calls += 1
+                if self.reenter:
                     manager.add(self)
 
             def submit(self, texture, timestamp):
@@ -609,10 +666,20 @@ class PipelineAndRendererTests(unittest.TestCase):
             def close(self, options=None):
                 self.closes += 1
 
-        sink = ReentrantAddSink()
+        sink = UnconditionalReentrantAddSink()
         with self.assertRaisesRegex(ValueError, "already registered"):
             manager.add(sink)
 
+        # Rejected immediately on in-flight re-entry without recursing into configure() again.
+        self.assertEqual(sink.configure_calls, 1)
+        self.assertEqual(manager._registrations, [])
+        self.assertNotIn(sink, manager._registrations_by_sink)
+        self.assertEqual(len(manager._pending_sinks), 0)
+        self.assertEqual(len(manager.stats), 0)
+
+        # Pending guard was cleared on error, so a later non-reentrant add succeeds once.
+        sink.reenter = False
+        manager.add(sink)
         self.assertEqual(len(manager._registrations), 1)
         manager.remove(sink)
         self.assertEqual(manager._registrations, [])
@@ -620,6 +687,35 @@ class PipelineAndRendererTests(unittest.TestCase):
         self.assertEqual(len(manager.stats), 0)
         manager.submit("frame", 1.0)
         self.assertEqual(submitted, [])
+
+        # If configure() catches the re-entrant ValueError, the outer add still registers once.
+        caught = []
+
+        class CatchingReentrantAddSink:
+            def __init__(self):
+                self.configure_calls = 0
+
+            def configure(self, descriptor):
+                self.configure_calls += 1
+                try:
+                    manager.add(self)
+                except ValueError as err:
+                    caught.append(str(err))
+
+            def submit(self, texture, timestamp):
+                return True
+
+            def close(self, options=None):
+                pass
+
+        catching_sink = CatchingReentrantAddSink()
+        manager.add(catching_sink)
+        self.assertEqual(catching_sink.configure_calls, 1)
+        self.assertEqual(caught, ["Sink is already registered"])
+        self.assertEqual(len(manager._registrations), 1)
+        self.assertEqual(len(manager._pending_sinks), 0)
+        manager.remove(catching_sink)
+        self.assertEqual(manager._registrations, [])
 
 
 if __name__ == "__main__":
