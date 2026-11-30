@@ -121,6 +121,17 @@
       },
       "outputs": {
         "fragColor": "global_flow3d_trail"
+      },
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 32
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 1024
+        }
       }
     },
     {
@@ -131,6 +142,17 @@
       },
       "outputs": {
         "fragColor": "global_flow3d_trail"
+      },
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 32
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 1024
+        }
       }
     },
     {
@@ -149,7 +171,18 @@
       },
       "drawMode": "points",
       "count": 262144,
-      "blend": true
+      "blend": true,
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 32
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 1024
+        }
+      }
     },
     {
       "name": "blend",
@@ -163,6 +196,17 @@
       },
       "outputs": {
         "fragColor": "global_flow3d_blended"
+      },
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 32
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 1024
+        }
       }
     }
   ],

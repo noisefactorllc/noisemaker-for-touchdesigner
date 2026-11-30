@@ -64,6 +64,18 @@ class StableSyncTests(unittest.TestCase):
         self.assertEqual(['volume', 'store', 'readVolume', None], [
             step['args'].get('_id') for plan in result['plans'] for step in plan['chain']])
 
+    def test_authored_volume_viewport_survives_compilation_and_graph_loading(self):
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        source = (Path(__file__).parent / 'programs' / 'synth3d_noise.dsl').read_text()
+        graph = compile_dsl(source, self.registry)
+        expected = {
+            'width': {'param': 'volumeSize', 'default': 64},
+            'height': {'param': 'volumeSize', 'power': 2, 'default': 4096},
+        }
+        self.assertEqual(graph['passes'][0]['viewport'], expected)
+        self.assertEqual(RenderGraph.from_dict(graph).passes[0].viewport, expected)
+
     def test_element_ids_do_not_become_shader_uniforms(self):
         graph = compile_dsl('search synth\nnoise(_id: "seed").write(o0)', self.registry)
         self.assertTrue(graph['passes'])

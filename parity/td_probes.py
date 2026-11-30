@@ -31,9 +31,12 @@ Usage: parity/.venv/bin/python parity/td_probes.py
                      /Applications/TouchDesigner.app)
 """
 import contextlib
+import ctypes
+import errno
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -68,6 +71,17 @@ class Run:
 
 def group_members(pgid):
     """The PIDs whose process group is pgid."""
+    if sys.platform == 'darwin':
+        capacity = 64
+        while True:
+            buffer = (ctypes.c_int * capacity)()
+            count = _proc_listpgrppids(pgid, buffer, ctypes.sizeof(buffer))
+            if count < 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error))
+            if count < capacity:
+                return sorted(buffer[:count])
+            capacity *= 2
     listing = subprocess.run(['ps', '-A', '-o', 'pid=', '-o', 'pgid='],
                              capture_output=True, text=True, check=True).stdout
     members = []
@@ -76,6 +90,17 @@ def group_members(pgid):
         if len(fields) == 2 and fields[1] == str(pgid):
             members.append(int(fields[0]))
     return sorted(members)
+
+
+if sys.platform == 'darwin':
+    _libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    _proc_listpgrppids = _libproc.proc_listpgrppids
+    _proc_listpgrppids.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    _proc_listpgrppids.restype = ctypes.c_int
+    _proc_pidinfo = _libproc.proc_pidinfo
+    _proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                              ctypes.c_void_p, ctypes.c_int]
+    _proc_pidinfo.restype = ctypes.c_int
 
 
 def _signal(pid, sig):
@@ -87,14 +112,13 @@ def _signal(pid, sig):
 # returns when the launcher closes the pipe or is gone, however it ended (a second interrupt during
 # cleanup, a SIGKILL nothing can catch); the holder then stops every other process left in its own
 # group, each by its exact PID, and exits, so no ending of the launcher leaves TouchDesigner behind.
-HOLDER = '''import os, signal, subprocess, sys, time
+HOLDER = '''import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+from td_probes import group_members, _alive
 group = os.getpgrp()
 sys.stdin.buffer.read()
 def members():
-    ps = subprocess.Popen(['ps', '-A', '-o', 'pid=', '-o', 'pgid='], stdout=subprocess.PIPE, text=True)
-    listing = ps.communicate()[0]
-    rows = [line.split() for line in listing.splitlines()]
-    return [int(row[0]) for row in rows if len(row) == 2 and row[1] == str(group) and int(row[0]) not in (group, ps.pid)]
+    return [pid for pid in group_members(group) if pid != group and _alive(pid)]
 for sig in (signal.SIGTERM, signal.SIGKILL):
     for pid in members():
         try:
@@ -114,7 +138,7 @@ def held_process_group():
     While the holder lives, no other process can take the group's ID, so every
     member found later is a process this run started or one of its children.
     """
-    holder = subprocess.Popen([sys.executable, '-c', HOLDER],
+    holder = subprocess.Popen([sys.executable, '-c', HOLDER, str(Path(__file__).resolve().parent)],
                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, process_group=0)
     try:
@@ -146,6 +170,17 @@ def stop_members(pgid, grace):
 
 
 def _alive(pid):
+    if sys.platform == 'darwin':
+        buffer = ctypes.create_string_buffer(64)  # proc_bsdshortinfo
+        size = _proc_pidinfo(pid, 13, 0, buffer, len(buffer))  # PROC_PIDT_SHORTBSDINFO
+        if size == 0:
+            error = ctypes.get_errno()
+            if error == errno.ESRCH:
+                return False
+            raise OSError(error, os.strerror(error))
+        if size != len(buffer):
+            raise RuntimeError('incomplete process status for PID %s' % pid)
+        return struct.unpack_from('=IIII', buffer)[3] != 5  # SZOMB
     state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith('Z')
 

@@ -212,6 +212,38 @@ class ProcessTests(unittest.TestCase):
             outsider.kill()
             outsider.wait()
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Seatbelt only')
+    def test_group_cleanup_runs_inside_native_seatbelt(self):
+        child_file = self.dir / 'child.pid'
+        td = executable(self.dir, 'touchdesigner',
+                        'import subprocess, sys\n'
+                        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
+                        'open(%r, "w").write(str(child.pid))\n' % str(child_file))
+        profile = ('(version 1)\n(allow default)\n'
+                   '(deny mach-lookup (global-name "com.apple.SecurityServer") '
+                   '(global-name "com.apple.securityd.xpc"))\n')
+        code = ('import json, os, sys\n'
+                'sys.path.insert(0, sys.argv[1])\n'
+                'import td_probes\n'
+                'run = td_probes.run_touchdesigner(sys.argv[2], sys.argv[3], '
+                'dict(os.environ), sys.argv[4], timeout=5, grace=1)\n'
+                'print("RESULT " + json.dumps([run.returncode, run.timed_out, run.leftovers]))\n')
+        try:
+            completed = subprocess.run(
+                ['/usr/bin/sandbox-exec', '-p', profile, sys.executable, '-c', code,
+                 str(Path(td_probes.__file__).parent), str(td), str(self.dir / 'probe.toe'), str(self.log)],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(next(line[7:] for line in completed.stdout.splitlines()
+                                     if line.startswith('RESULT ')))
+            self.assertEqual(result[:2], [0, False])
+            self.assertEqual(result[2], [int(child_file.read_text())])
+            self.assertFalse(alive(result[2][0]))
+        finally:
+            if child_file.exists():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(child_file.read_text()), signal.SIGKILL)
+
 
 LAUNCHER = '''import sys
 sys.path.insert(0, sys.argv[1])

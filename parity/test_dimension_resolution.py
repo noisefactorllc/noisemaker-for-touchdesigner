@@ -18,7 +18,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "td"))
 
-from noisemaker.runtime.dim import resolve_dimension  # noqa: E402
+from noisemaker.runtime.dim import resolve_dimension, resolve_viewport  # noqa: E402
 from noisemaker.runtime.engine_uniforms import engine_uniforms  # noqa: E402
 
 
@@ -62,6 +62,32 @@ class ResolveDimensionTests(unittest.TestCase):
         self.assertEqual(resolve_dimension('screen', 256), 256)
         self.assertEqual(resolve_dimension('6.25%', 256), 16)
         self.assertEqual(resolve_dimension({'scale': 0.5}, 256), 128)
+
+    def test_viewport_origins_can_resolve_to_zero(self):
+        self.assertEqual(resolve_dimension(0, 256, minimum=0), 0)
+        self.assertEqual(resolve_dimension('0%', 256, minimum=0), 0)
+        self.assertEqual(resolve_dimension({'param': 'origin'}, 256, {'origin': 0}, minimum=0), 0)
+        self.assertEqual(resolve_dimension(-3, 256, minimum=0), 0)
+        self.assertEqual(resolve_dimension(0, 256), 1)
+
+    def test_scale_clamp_max_still_resolves_with_viewport_minimum(self):
+        spec = {'scale': 0.5, 'clamp': {'max': 30}}
+        self.assertEqual(resolve_dimension(spec, 256), 30)
+        self.assertEqual(resolve_dimension(spec, 256, minimum=0), 30)
+
+    def test_viewport_uses_current_uniforms_and_zero_default_origin(self):
+        spec = {
+            'x': {'param': 'left', 'default': 0},
+            'y': None,
+            'width': {'param': 'volumeSize', 'default': 64},
+            'height': {'param': 'volumeSize', 'power': 2, 'default': 4096},
+        }
+        self.assertEqual(resolve_viewport(spec, 256, 128, {'left': 0, 'volumeSize': 16}),
+                         {'x': 0, 'y': 0, 'w': 16, 'h': 256})
+
+    def test_numeric_viewport_box_keeps_legacy_float_coordinates(self):
+        box = {'x': 0.5, 'y': -0.5, 'w': 7.25, 'h': 3.5}
+        self.assertEqual(resolve_viewport(box, 256, 128), box)
 
 
 class EngineUniformReciprocalsTests(unittest.TestCase):

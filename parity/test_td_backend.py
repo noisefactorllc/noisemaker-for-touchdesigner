@@ -124,6 +124,83 @@ class MrtStorageFormatTests(unittest.TestCase):
         self.assertEqual(select.par.format, "rgba8fixed")
 
 
+class ViewportRenderTests(unittest.TestCase):
+    def _build(self, *, clear, prior=False):
+        from noisemaker.runtime.render_graph import Pass, TextureSpec
+
+        created = {}
+
+        class Connector:
+            def __init__(self):
+                self.source = None
+
+            def connect(self, source):
+                self.source = source
+
+        class Parent:
+            def create(self, _operator_type, name):
+                op = SimpleNamespace(name=name, par=SimpleNamespace(), text='',
+                                     inputConnectors=[Connector() for _ in range(4)])
+                created[name] = op
+                return op
+
+        with tempfile.TemporaryDirectory() as temp:
+            frag = Path(temp) / 'test' / 'viewport' / 'paint.frag'
+            frag.parent.mkdir(parents=True)
+            frag.write_text('// NM_INPUTS: (none)\nout vec4 fragColor;\n'
+                            'void main() { fragColor = TDOutputSwizzle(vec4(1)); }\n')
+            backend = td_backend.TDBackend(Parent(), temp, width=4, height=4)
+            if prior:
+                backend.tex_top['target'] = SimpleNamespace(name='prior')
+            p = Pass.from_dict({
+                'id': 'viewport_pass', 'namespace': 'test', 'func': 'viewport',
+                'progName': 'paint', 'outputs': {'color': 'target'},
+                'uniforms': {'left': 1},
+                'viewport': {'x': {'param': 'left'}, 'y': 0, 'width': 2, 'height': 2},
+                'clear': clear,
+            })
+            graph = SimpleNamespace(spec_for=lambda _tex: TextureSpec(width=4, height=4))
+            with mock.patch.object(td_backend, '_td', return_value='op'):
+                backend._build_effect(p, graph)
+            return backend, created
+
+    def test_partial_viewport_keeps_full_target_and_binds_pixel_box(self):
+        _, created = self._build(clear=True)
+        top = created['viewport_pass_1']
+        self.assertEqual((top.par.resolutionw, top.par.resolutionh), (4, 4))
+        values = {getattr(top.par, f'vec{i}name'): [
+            getattr(top.par, f'vec{i}value{axis}', 0)
+            for axis in 'xyzw'] for i in range(top.par.vec)}
+        self.assertEqual(values['nmViewportBox'], [1.0, 0.0, 2.0, 2.0])
+        self.assertIn('nmViewportMain();', top.par.pixeldat.text)
+        self.assertIn('gl_FragCoord.xy', top.par.pixeldat.text)
+
+    def test_uncleared_partial_viewport_preserves_prior_pixels(self):
+        _, created = self._build(clear=False, prior=True)
+        top = created['viewport_pass_1']
+        self.assertEqual(top.inputConnectors[0].source.name, 'prior')
+        self.assertIn('texelFetch(sTD2DInputs[0]', top.par.pixeldat.text)
+
+    def test_viewport_box_rebinds_when_a_parameter_changes(self):
+        backend, created = self._build(clear=True)
+        record = backend._dynamic_uniforms[-1]
+        record['pass'].uniforms['left'] = 2
+        with mock.patch.object(td_backend, '_td', return_value='op'):
+            backend.refresh_uniforms(0.5)
+        top = created['viewport_pass_1']
+        values = {getattr(top.par, f'vec{i}name'): [
+            getattr(top.par, f'vec{i}value{axis}', 0)
+            for axis in 'xyzw'] for i in range(top.par.vec)}
+        self.assertEqual(values['nmViewportBox'], [2.0, 0.0, 2.0, 2.0])
+
+    def test_folded_volume_clips_in_logical_atlas_coordinates(self):
+        fold = {'vs': 64, 'm': 16, 'bands': 4, 'w': 257, 'h': 1024}
+        with mock.patch.object(td_backend.TDBackend, '_volume_fold_for', return_value=fold):
+            _, created = self._build(clear=True)
+        source = created['viewport_pass_1'].par.pixeldat.text
+        self.assertIn('vec2 pixel = nmViewportLogicalPixel(gl_FragCoord.xy);', source)
+
+
 class DepositRefreshEngineUniformsTests(unittest.TestCase):
     """set_time must keep the engine globals a deposit MAT's shader declares.
 
@@ -227,6 +304,26 @@ class DepositRenderSettingsTests(unittest.TestCase):
         with mock.patch.object(td_backend, "_td", return_value="op"):
             backend._build_points(Pass.from_dict(pass_dict), graph)
         return created
+
+    def test_points_viewport_maps_vertices_into_authored_box(self):
+        created = self._build({
+            'id': 'points_viewport', 'drawMode': 'points',
+            'inputs': {'xyzTex': 'xyz', 'rgbaTex': 'rgba'},
+            'outputs': {'fragColor': 'trail'},
+            'viewport': {'x': 16, 'y': 0, 'width': 128, 'height': 64},
+        })
+        vsrc = created['points_viewport_1_vert'].text
+        fsrc = created['points_viewport_1_pix'].text
+        mat = created['points_viewport_1_mat']
+        self.assertIn('nmViewportMain();', vsrc)
+        self.assertIn('gl_Position.xy', vsrc)
+        self.assertIn('gl_FragCoord.xy', fsrc)
+        self.assertIn('discard;', fsrc)
+        values = {getattr(mat.par, f'vec{i}name'): [
+            getattr(mat.par, f'vec{i}value{axis}', 0)
+            for axis in 'xyzw'] for i in range(mat.par.vec)}
+        self.assertEqual(values['nmViewportBox'], [16.0, 0.0, 128.0, 64.0])
+        self.assertEqual(values['nmTargetSize'][:2], [256.0, 256.0])
 
     @staticmethod
     def _billboard(name, blend, blur_layer, blend_mode):

@@ -123,6 +123,86 @@ def _parse_input_order(frag_text):
     return [name for _, name in pairs]
 
 
+def _viewport_shader(frag, prior_indices, fold_out=None):
+    """Restrict an effect draw to its authored box without resizing its target TOP."""
+    outputs = re.findall(r'\bout\s+vec4\s+([A-Za-z_]\w*)\s*;', frag)
+    if not outputs:
+        raise ValueError('viewport pass has no vec4 fragment output')
+    outside = []
+    for index, name in enumerate(outputs):
+        prior = prior_indices.get(index)
+        value = ('texelFetch(sTD2DInputs[%d], ivec2(gl_FragCoord.xy), 0)' % prior
+                 if prior is not None else 'vec4(0.0)')
+        outside.append('        %s = TDOutputSwizzle(%s);' % (name, value))
+    coordinate = ('nmViewportLogicalPixel(gl_FragCoord.xy)' if fold_out is not None
+                  else 'gl_FragCoord.xy')
+    prototype = ('vec2 nmViewportLogicalPixel(vec2 physical);\n'
+                 if fold_out is not None else '')
+    logical_pixel = (
+        'vec2 nmViewportLogicalPixel(vec2 physical) {\n'
+        '    ivec2 nm_p = ivec2(physical);\n'
+        '    int nm_band = nm_p.x / NM_FOLD_VS;\n'
+        '    if (nm_band >= NM_FOLD_BANDS) return vec2(1e30);\n'
+        '    int nm_z = nm_band * NM_FOLD_M + nm_p.y / NM_FOLD_VS;\n'
+        '    return vec2(float(nm_p.x - nm_band * NM_FOLD_VS) + 0.5,\n'
+        '                float(nm_p.y % NM_FOLD_VS + nm_z * NM_FOLD_VS) + 0.5);\n'
+        '}\n'
+        if fold_out is not None else ''
+    )
+    return (
+        'uniform vec4 nmViewportBox;\n'
+        + prototype +
+        '#define vUV vec3((' + coordinate + ' - nmViewportBox.xy) / nmViewportBox.zw, 0.0)\n'
+        '#define main nmViewportMain\n' + frag + '\n'
+        '#undef main\n'
+        '#undef texelFetch\n' + logical_pixel +
+        'void main() {\n'
+        '    vec2 pixel = ' + coordinate + ';\n'
+        '    if (pixel.x < nmViewportBox.x || pixel.y < nmViewportBox.y ||\n'
+        '        pixel.x >= nmViewportBox.x + nmViewportBox.z ||\n'
+        '        pixel.y >= nmViewportBox.y + nmViewportBox.w) {\n' +
+        '\n'.join(outside) + '\n'
+        '        return;\n'
+        '    }\n'
+        '    nmViewportMain();\n'
+        '}\n'
+    )
+
+
+def _viewport_vertex_shader(vertex):
+    """Map a deposit's clip positions into the authored viewport rectangle."""
+    return (
+        'uniform vec4 nmViewportBox;\n'
+        'uniform vec2 nmTargetSize;\n'
+        '#define main nmViewportMain\n' + vertex + '\n'
+        '#undef main\n'
+        'void main() {\n'
+        '    nmViewportMain();\n'
+        '    if (gl_Position.x == 2.0 && gl_Position.y == 2.0) return;\n'
+        '    vec2 scale = nmViewportBox.zw / nmTargetSize;\n'
+        '    vec2 offset = 2.0 * (nmViewportBox.xy + 0.5 * nmViewportBox.zw) '
+        '/ nmTargetSize - 1.0;\n'
+        '    gl_Position.xy = gl_Position.xy * scale + offset * gl_Position.w;\n'
+        '}\n'
+    )
+
+
+def _viewport_deposit_shader(fragment):
+    """Clip point and billboard fragments at the viewport's scissor bounds."""
+    return (
+        'uniform vec4 nmViewportBox;\n'
+        '#define main nmViewportMain\n' + fragment + '\n'
+        '#undef main\n'
+        'void main() {\n'
+        '    vec2 pixel = gl_FragCoord.xy;\n'
+        '    if (pixel.x < nmViewportBox.x || pixel.y < nmViewportBox.y ||\n'
+        '        pixel.x >= nmViewportBox.x + nmViewportBox.z ||\n'
+        '        pixel.y >= nmViewportBox.y + nmViewportBox.w) discard;\n'
+        '    nmViewportMain();\n'
+        '}\n'
+    )
+
+
 class TDBackend:
     """Builds the static TouchDesigner TOP network for a Render Graph.
 
@@ -354,6 +434,11 @@ class TDBackend:
             resolved = resolved_for(record)
             merged = dict(engine) if record['engine'] else {}
             merged.update(resolved)
+            if record.get('viewport') is not None:
+                box = _dim.resolve_viewport(record['viewport'], self.width, self.height, resolved)
+                merged['nmViewportBox'] = [box[k] for k in ('x', 'y', 'w', 'h')]
+                if record.get('viewport_size') is not None:
+                    merged['nmTargetSize'] = record['viewport_size']
             bound = record['bound']
             bound.clear()
             bound.update({key: value for key, value in merged.items()
@@ -527,12 +612,23 @@ class TDBackend:
         fold_out = self._volume_fold_for(spec, p.uniforms)
         fold_in = next((fold for fold in (self._input_fold(t, graph) for t in p.inputs.values())
                         if fold is not None), None)
+        prior_inputs = []
+        prior_indices = {}
+        if p.viewport is not None and p.clear is not True:
+            for output_index, tex_id in enumerate(p.outputs.values()):
+                prior = self.tex_top.get(tex_id)
+                if prior is not None:
+                    prior_indices[output_index] = len(input_order) + len(prior_inputs)
+                    prior_inputs.append(prior)
         dat = self.parent.create(_td('textDAT'), tag + '_src')
-        dat.text = _apply_volume_fold(_assemble_effect_source(frag, _defines_for_pass(p)),
-                                      fold_out, fold_in)
+        source = _apply_volume_fold(_assemble_effect_source(frag, _defines_for_pass(p)),
+                                    fold_out, fold_in)
+        if p.viewport is not None:
+            source = _viewport_shader(source, prior_indices, fold_out)
+        dat.text = source
         self.ops.append(dat)
 
-        n_inputs = len(input_order)
+        n_inputs = len(input_order) + len(prior_inputs)
         top_type = _td('glslmultiTOP') if n_inputs > 3 else _td('glslTOP')   # Multi lifts the 3-input cap
         g = self.parent.create(top_type, tag)
         self.ops.append(g)
@@ -580,6 +676,10 @@ class TDBackend:
         merged = dict(engine_uniforms(self.width, self.height, self.time))
         merged.update(resolved_uniforms)
         declared = uniform_binder.declared_uniform_names(frag)
+        if p.viewport is not None:
+            declared.add('nmViewportBox')
+            box = _dim.resolve_viewport(p.viewport, self.width, self.height, resolved_uniforms)
+            merged['nmViewportBox'] = [box[k] for k in ('x', 'y', 'w', 'h')]
         bound = {k: v for k, v in merged.items() if k in declared}
         uniform_binder.bind_uniforms(g, bound)
         # Remember the FULL declared binding so set_time() can re-bind with the new engine `time`
@@ -590,6 +690,7 @@ class TDBackend:
             'op': g, 'bound': bound, 'pass': p,
             'source': p.uniforms, 'specs': p.uniform_specs,
             'declared': declared, 'engine': True,
+            'viewport': p.viewport,
         })
 
         # std140 UNIFORM ARRAY (synth/remap `vec4 data[275]`): the frag declares a uniform array and
@@ -627,6 +728,8 @@ class TDBackend:
                         p.id, sampler, tex_id))
                     src = self._default_input_top()
             _try(lambda src=src, idx=idx: g.inputConnectors[idx].connect(src))
+        for idx, prior in enumerate(prior_inputs, start=len(input_order)):
+            _try(lambda prior=prior, idx=idx: g.inputConnectors[idx].connect(prior))
 
         # record the (resolved) render resolution per output texId — the producing GLSL TOP carries
         # it; a Render Select / feedback can't always report it, so we cache it for feedback sizing.
@@ -818,6 +921,9 @@ class TDBackend:
         if p.draw_mode == 'billboards':
             # depositDefocus clones compile with BLUR_LAYER 1, every other deposit with 0.
             vsrc = '#define BLUR_LAYER %d\n' % int(_defines_for_pass(p).get('BLUR_LAYER', 0)) + vsrc
+        if p.viewport is not None:
+            vsrc = _viewport_vertex_shader(vsrc)
+            fsrc = _viewport_deposit_shader(fsrc)
         mat = self.parent.create(_td('glslMAT'), tag + '_mat')
         self.ops.append(mat)
         vdat = self.parent.create(_td('textDAT'), tag + '_vert')
@@ -864,6 +970,10 @@ class TDBackend:
         # needed here before.
         merged = dict(engine_uniforms(self.width, self.height, self.time))
         merged.update(resolved_uniforms)
+        if p.viewport is not None:
+            box = _dim.resolve_viewport(p.viewport, self.width, self.height, resolved_uniforms)
+            merged['nmViewportBox'] = [box[k] for k in ('x', 'y', 'w', 'h')]
+            merged['nmTargetSize'] = [tw, th]
         bound = {k: v for k, v in merged.items() if k in declared}
         uniform_binder.bind_uniforms(mat, bound)
         self._effect_uniforms.append((mat, bound))
@@ -876,6 +986,7 @@ class TDBackend:
             'op': mat, 'bound': bound, 'pass': p,
             'source': p.uniforms, 'specs': p.uniform_specs,
             'declared': declared, 'engine': True,
+            'viewport': p.viewport, 'viewport_size': [tw, th] if p.viewport is not None else None,
         })
         _try(lambda: setattr(geo.par, 'material', mat))
 

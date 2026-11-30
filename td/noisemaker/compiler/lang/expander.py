@@ -769,6 +769,7 @@ class _Expander:
                 'countMode': None,
                 'blend': None,
                 'clear': None,
+                'viewport': pass_def.get('viewport'),
                 'repeat': None,
                 'defines': dict(defines),
                 'conditions': pass_def.get('conditions'),
