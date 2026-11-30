@@ -188,7 +188,7 @@ else:
 shard_index = os.environ.get('NM_SHARD_INDEX')
 shard_count = os.environ.get('NM_SHARD_COUNT')
 if shard_index is not None or shard_count is not None:
-    if not shard_index.isdigit() or not shard_count.isdigit():
+    if shard_index is None or shard_count is None or not shard_index.isdigit() or not shard_count.isdigit():
         print('shard: NM_SHARD_INDEX and NM_SHARD_COUNT must be integers')
         sys.exit(2)
     index, count = int(shard_index), int(shard_count)
