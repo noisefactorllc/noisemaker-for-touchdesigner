@@ -212,8 +212,7 @@ class ProcessTests(unittest.TestCase):
             outsider.kill()
             outsider.wait()
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Seatbelt only')
-    def test_group_cleanup_runs_inside_native_seatbelt(self):
+    def _group_cleanup_runs_inside_native_seatbelt(self):
         child_file = self.dir / 'child.pid'
         td = executable(self.dir, 'touchdesigner',
                         'import subprocess, sys\n'
@@ -243,6 +242,9 @@ class ProcessTests(unittest.TestCase):
             if child_file.exists():
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(int(child_file.read_text()), signal.SIGKILL)
+
+    if sys.platform == 'darwin':
+        test_group_cleanup_runs_inside_native_seatbelt = _group_cleanup_runs_inside_native_seatbelt
 
 
 LAUNCHER = '''import sys
