@@ -1129,10 +1129,17 @@ class TDBackend:
         _try(lambda: setattr(mat.par, 'sampler1top', nrm))
         # The reference triangles-branch GL state: DEPTH_TEST on with the strict LESS compare
         # (TD's MAT default is 'lessorequal'), depth writes on, and back-face culling (the MAT
-        # cullface menu; frontFace stays CCW). Blending stays off.
+        # cullface menu; frontFace stays CCW). Blending stays off. Assigned strictly — a missing
+        # or rejected parameter must stop the build, not silently leave the TD default — and
+        # verified by reading each parameter back from the operator.
         for _p, _v in (('depthtest', True), ('depthfunc', 'less'), ('depthwriting', True),
                        ('cullface', 'backfaces'), ('blending', False)):
-            _try(lambda _p=_p, _v=_v: setattr(mat.par, _p, _v))
+            setattr(mat.par, _p, _v)
+            _got = getattr(mat.par, _p)
+            if hasattr(_got, 'eval') and callable(_got.eval):
+                _got = _got.eval()
+            if _got != _v:
+                raise RuntimeError('%s: par %s is %r, expected %r' % (tag, _p, _got, _v))
         declared = uniform_binder.declared_uniform_names(vsrc + '\n' + fsrc)
         merged = dict(engine_uniforms(self.width, self.height, self.time))
         merged.update(resolved_uniforms)

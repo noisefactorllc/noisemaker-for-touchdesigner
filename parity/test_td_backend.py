@@ -816,6 +816,36 @@ class MeshRenderTrianglesBuildTests(unittest.TestCase):
         self.assertEqual(geo.children[0].par.divs, 3)
         self.assertEqual(geo.children[0].par.arc, "closed")
 
+    def test_missing_depth_par_stops_the_build_loudly(self):
+        # TD's glslMAT carries the depthfunc menu in the builds this port targets, but a
+        # silently skipped assignment would leave the TD default ('lessorequal') drawing —
+        # the reference pins strict LESS. A rejected parameter must stop the build.
+        import sys
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.runtime import td_backend
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        class _RejectingPar(_FakePar):
+            def __setattr__(self, name, value):
+                if name == "depthfunc":
+                    raise AttributeError("depthfunc")
+                super().__setattr__(name, value)
+
+        class _StrictParent(_FakeParent):
+            def create(self, kind, name):
+                op = _FakeOp(kind, name)
+                if kind == "glslMAT":
+                    op.par = _RejectingPar()
+                self.created.append(op)
+                return op
+
+        graph = RenderGraph.from_dict(compile_dsl(self.graph_source))
+        backend = td_backend.TDBackend(
+            _StrictParent(), str(REPO / "td" / "noisemaker" / "shaders" / "effects"))
+        with self.assertRaises(AttributeError):
+            with mock.patch.dict(sys.modules, {"td": _FakeTd("td")}):
+                backend.build(graph)
+
     def test_one_instance_per_three_position_texels(self):
         # A 2x4 positions texture = 8 texels = 2 complete triangles. The reference's draw count
         # leaves a 2-vertex partial triangle, which rasterizes nothing; the instanced draw parks
