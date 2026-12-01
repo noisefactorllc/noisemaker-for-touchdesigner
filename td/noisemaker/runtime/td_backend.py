@@ -595,6 +595,11 @@ class TDBackend:
 
     # -- effect pass -------------------------------------------------------
     def _build_effect(self, p, graph, resolved_uniforms=None):
+        if p.draw_mode == 'triangles':
+            # render/meshRender's mesh pass: a Geo COMP + GLSL MAT + Render TOP draw (like the
+            # deposit scatter), not a fullscreen GLSL TOP quad. Dispatched here so the repeat
+            # unrolling above keeps applying and the missing-frag TOP path is never reached.
+            return self._build_triangles(p, graph, resolved_uniforms)
         frag_path = os.path.join(self.shaders_root, p.namespace, p.func, '%s.frag' % p.prog_name)
         if not os.path.exists(frag_path):
             self._warn('missing frag %s for pass %s' % (frag_path, p.id))
@@ -1025,6 +1030,153 @@ class TDBackend:
                 _try(lambda _p=_p, _v=_v: setattr(cam.par, _p, _v))
             self._points_cam = cam
         return self._points_cam
+
+    def _build_triangles(self, p, graph, resolved_uniforms=None):
+        """drawMode triangles (render/meshRender): draw the mesh textures as real triangles.
+
+        The reference is a bufferless gl.drawArrays(gl.TRIANGLES, 0, meshPositions.w*h) whose
+        vertex shader texel-fetches meshPositions/meshNormals by gl_VertexID, with a depth test
+        (LESS, depth writes on), back-face culling (frontFace CCW, cullFace BACK), and blending
+        disabled (webgl2.js triangles branch). TD has no bufferless draw, so this is a Geo COMP
+        (one closed 3-gon Circle SOP instanced once per 3-vertex group) + GLSL MAT + Render TOP:
+        instance i corner c recovers the linear vertex id as TDInstanceID()*3 + gl_VertexID
+        (mesh_shaders.py), so each meshPositions texel becomes exactly one vertex and a trailing
+        partial triangle rasterizes nothing, matching the reference's draw truncation. Uncovered
+        pixels composite the pass's prior (the `clear` background); covered pixels are the frag's
+        opaque vec4(color, 1.0) overwrite."""
+        from . import mesh_shaders
+        if resolved_uniforms is None:
+            resolved_uniforms = automation.resolve_uniforms(
+                p.uniforms, p.uniform_specs, self.time, self.external_state)
+        pos_id = p.inputs.get('meshPositions')
+        nrm_id = p.inputs.get('meshNormals')
+        pos = self._resolve_read(pos_id) if pos_id else None
+        nrm = self._resolve_read(nrm_id) if nrm_id else None
+        if pos is None:
+            if pos_id:
+                self._warn('pass %s input meshPositions -> unresolved texId %s (bound default black)' % (
+                    p.id, pos_id))
+            pos = self._default_input_top()
+        if nrm is None:
+            if nrm_id:
+                self._warn('pass %s input meshNormals -> unresolved texId %s (bound default black)' % (
+                    p.id, nrm_id))
+            nrm = self._default_input_top()
+        # instance count = complete triangles in the positions texture (w*h texels / 3 vertices).
+        # An unbound mesh (the shared 1x1 default black TOP) yields one instance whose extra
+        # vertices the shader parks off-screen — the reference's draw of a 1-texel texture is
+        # 1 vertex, which also rasterizes nothing.
+        pw = ph = None
+        rw = self._tex_res.get(pos_id)
+        if rw and rw[0]:
+            pw, ph = int(rw[0]), int(rw[1] or 1)
+        if pw is None:
+            try:
+                pw = int(pos.par.resolutionw.eval())
+                ph = int(pos.par.resolutionh.eval())
+            except Exception:
+                pw = ph = 1
+        n_tri = max(1, (pw * ph) // 3)
+
+        out_id = p.outputs.get('fragColor') or next(iter(p.outputs.values()), None)
+        spec = graph.spec_for(out_id)
+        if spec is not None:
+            tw = int(_dim.resolve_dimension(spec.width, self.width, resolved_uniforms))
+            th = int(_dim.resolve_dimension(spec.height, self.height, resolved_uniforms))
+            fmt = FORMAT_MAP.get(spec.fmt, 'rgba16float')
+        else:
+            tw, th, fmt = self.width, self.height, 'rgba16float'
+        prior = self.tex_top.get(out_id)      # the `clear` background we draw over (or None)
+        if p.clear:
+            prior = None
+
+        tag = self._unique_name(p.id)
+        # -- geometry: one closed 3-gon (a triangle primitive), instanced once per complete
+        # triangle. This TD build has no Triangle SOP; the Circle SOP's polygon with 3 divisions
+        # is one closed 3-vertex polygon (host-probed), i.e. exactly the reference's per-triangle
+        # vertex triple, in one primitive each so the draw covers 3 unique vertices per triangle.
+        geo = self.parent.create(_td('geometryCOMP'), tag + '_geo')
+        self.ops.append(geo)
+        for _c in list(geo.children):             # a fresh Geo COMP ships a default torus1 SOP
+            _try(lambda _c=_c: _c.destroy())
+        tri = geo.create(_td('circleSOP'), tag + '_tri')
+        for _p, _v in (('type', 'poly'), ('divs', 3), ('arc', 'closed')):
+            _try(lambda _p=_p, _v=_v: setattr(tri.par, _p, _v))
+        for _f in ('render', 'display'):          # SOP positions are unused (the MAT writes
+            _try(lambda _f=_f: setattr(tri, _f, True))   # gl_Position from the mesh textures)
+        for _p, _v in (('instancing', True), ('instancecountmode', 'manual'),
+                       ('numinstances', n_tri)):
+            _try(lambda _p=_p, _v=_v: setattr(geo.par, _p, _v))
+
+        # -- material: the authority render.vert/render.frag math (mesh_shaders) --
+        vsrc, fsrc = mesh_shaders.shaders()
+        if p.viewport is not None:
+            vsrc = _viewport_vertex_shader(vsrc)
+            fsrc = _viewport_deposit_shader(fsrc)
+        mat = self.parent.create(_td('glslMAT'), tag + '_mat')
+        self.ops.append(mat)
+        vdat = self.parent.create(_td('textDAT'), tag + '_vert')
+        vdat.text = vsrc
+        pdat = self.parent.create(_td('textDAT'), tag + '_pix')
+        pdat.text = fsrc
+        self.ops.extend([vdat, pdat])
+        _try(lambda: setattr(mat.par, 'glslversion', '4.60'))
+        mat.par.vdat = vdat
+        mat.par.pdat = pdat
+        _try(lambda: setattr(mat.par, 'sampler0name', 'meshPositions'))
+        _try(lambda: setattr(mat.par, 'sampler0top', pos))
+        _try(lambda: setattr(mat.par, 'sampler1name', 'meshNormals'))
+        _try(lambda: setattr(mat.par, 'sampler1top', nrm))
+        # The reference triangles-branch GL state: DEPTH_TEST on with the strict LESS compare
+        # (TD's MAT default is 'lessorequal'), depth writes on, and back-face culling (the MAT
+        # cullface menu; frontFace stays CCW). Blending stays off.
+        for _p, _v in (('depthtest', True), ('depthfunc', 'less'), ('depthwriting', True),
+                       ('cullface', 'backfaces'), ('blending', False)):
+            _try(lambda _p=_p, _v=_v: setattr(mat.par, _p, _v))
+        declared = uniform_binder.declared_uniform_names(vsrc + '\n' + fsrc)
+        merged = dict(engine_uniforms(self.width, self.height, self.time))
+        merged.update(resolved_uniforms)
+        if p.viewport is not None:
+            box = _dim.resolve_viewport(p.viewport, self.width, self.height, resolved_uniforms)
+            merged['nmViewportBox'] = [box[k] for k in ('x', 'y', 'w', 'h')]
+            merged['nmTargetSize'] = [tw, th]
+        bound = {k: v for k, v in merged.items() if k in declared}
+        uniform_binder.bind_uniforms(mat, bound)
+        self._effect_uniforms.append((mat, bound))
+        # 'engine': True — the mesh shaders declare the engine global `aspect`; a False here would
+        # make refresh_uniforms re-bind from pass uniforms only and drop it (see _build_points).
+        self._dynamic_uniforms.append({
+            'op': mat, 'bound': bound, 'pass': p,
+            'source': p.uniforms, 'specs': p.uniform_specs,
+            'declared': declared, 'engine': True,
+            'viewport': p.viewport, 'viewport_size': [tw, th] if p.viewport is not None else None,
+        })
+        _try(lambda: setattr(geo.par, 'material', mat))
+
+        # -- render the mesh (transparent bg; covers the prior only where a triangle lands) --
+        rnd = self.parent.create(_td('renderTOP'), tag + '_render')
+        self.ops.append(rnd)
+        rnd.par.geometry = geo
+        rnd.par.camera = self._points_camera()
+        rnd.par.outputresolution = 'custom'
+        rnd.par.resolutionw = tw
+        rnd.par.resolutionh = th
+        rnd.par.format = fmt
+        for _p, _v in (('bgcolorr', 0), ('bgcolorg', 0), ('bgcolorb', 0), ('bgcolora', 0)):
+            _try(lambda _p=_p, _v=_v: setattr(rnd.par, _p, _v))
+        _try(lambda: setattr(rnd.par, 'antialias', 'aa1'))   # aa1 = 1x (off); '1' selects index 1 = aa2
+
+        # Covered pixels carry alpha 1, so the OVER composite is the reference's opaque overwrite
+        # there and the untouched clear background everywhere else.
+        out = rnd if prior is None else self._add_top(prior, rnd, tag + '_comp', tw, th, fmt, over=True)
+        self._prog_tops.setdefault(p.prog_name, []).append(rnd)
+        self._tex_res[out_id] = (tw, th)
+        self.tex_top[out_id] = out
+        if self.surfaces is not None:
+            self.surfaces.note_write(out_id, out)
+        self._warn('triangles %s: %dx%d positions tex -> %d instances -> %s %dx%d %s%s' % (
+            p.id, pw, ph, n_tri, out_id, tw, th, fmt, '' if prior is None else ' (+prior)'))
+        return out
 
     def _add_top(self, a, b, name, w, h, fmt, over=False):
         """A 2-input GLSL TOP that outputs a+b — the additive accumulation of the scattered points

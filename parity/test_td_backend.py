@@ -3,6 +3,7 @@
 
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -660,6 +661,233 @@ class TexturePolicyFieldsTests(unittest.TestCase):
         self.assertIsNone(spec.mipmaps)
         self.assertIsNone(spec.persistent)
         self.assertIsNone(spec.filter)
+
+
+class _FakeParVal:
+    """A TouchDesigner Par stand-in whose .eval() reads back the assigned value."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def eval(self):
+        return self._value
+
+
+class _FakePar:
+    """Records parameter assignments like a TD operator's par page."""
+
+    def __init__(self, **initial):
+        object.__setattr__(self, "_values", dict(initial))
+
+    def __getattr__(self, name):
+        try:
+            return object.__getattribute__(self, "_values")[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        self._values[name] = value
+
+
+class _FakeConnector:
+    def __init__(self):
+        self.targets = []
+
+    def connect(self, op):
+        self.targets.append(op)
+
+
+class _FakeOp:
+    """A TD operator stand-in: par page, input connectors, and COMP children."""
+
+    def __init__(self, kind, name, **par_initial):
+        self.kind = kind
+        self.name = name
+        self.par = _FakePar(**par_initial)
+        self.children = []
+        self.inputConnectors = [_FakeConnector() for _ in range(8)]
+
+    def create(self, kind, name):
+        op = _FakeOp(kind, name)
+        self.children.append(op)
+        return op
+
+    def destroy(self):
+        pass
+
+
+class _FakeParent:
+    def __init__(self):
+        self.created = []
+
+    def create(self, kind, name):
+        op = _FakeOp(kind, name)
+        self.created.append(op)
+        return op
+
+
+class _FakeTd(types.ModuleType):
+    """`import td` must succeed off-platform for the builder under test; every
+    TouchDesigner global resolves to its own name."""
+
+    def __getattr__(self, name):
+        return name
+
+
+class MeshRenderTrianglesBuildTests(unittest.TestCase):
+    """GAP-022: meshRender's drawMode-triangles pass builds its Geo/MAT/Render chain.
+
+    The reference draws render/meshRender's `render` program as a bufferless
+    gl.drawArrays(gl.TRIANGLES, 0, meshPositions.w*h) with a depth test, depth writes, and
+    back-face culling (webgl2.js triangles branch). The port must build an operator for that
+    pass with no "missing frag" warning, draw one vertex per meshPositions texel through the
+    authority's vertex/fragment math, and composite the opaque mesh color over the `clear`
+    background."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        program = json.load(open(REPO / "td" / "noisemaker" / "effects" / "render" / "meshRender.json"))
+        cls.graph_source = program["defaultProgram"]
+        cls.render_pass = next(p for p in RenderGraph.from_dict(compile_dsl(cls.graph_source)).passes
+                               if p.draw_mode == "triangles")
+
+    def _build(self, seed_tex_top=None):
+        import sys
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.runtime.render_graph import RenderGraph
+        from noisemaker.runtime import td_backend
+
+        graph = RenderGraph.from_dict(compile_dsl(self.graph_source))
+        parent = _FakeParent()
+        backend = td_backend.TDBackend(
+            parent, str(REPO / "td" / "noisemaker" / "shaders" / "effects"))
+        if seed_tex_top:
+            backend.tex_top.update(seed_tex_top)
+        with mock.patch.dict(sys.modules, {"td": _FakeTd("td")}):
+            backend.build(graph)
+        return backend
+
+    def _ops(self, backend):
+        return {op.name: op for op in backend.ops}
+
+    def _pass_op(self, backend, suffix):
+        tag = self.render_pass.id
+        matches = [op for name, op in self._ops(backend).items()
+                   if name.startswith(tag) and name.endswith(suffix)]
+        self.assertEqual(len(matches), 1, [op.name for op in backend.ops])
+        return matches[0]
+
+    def test_triangles_pass_builds_operator_chain_without_missing_frag_warning(self):
+        backend = self._build()
+
+        self.assertFalse(any("missing frag" in w for w in backend.warnings), backend.warnings)
+        geo = self._pass_op(backend, "_geo")
+        mat = self._pass_op(backend, "_mat")
+        rnd = self._pass_op(backend, "_render")
+        self.assertEqual((geo.kind, mat.kind, rnd.kind),
+                         ("geometryCOMP", "glslMAT", "renderTOP"))
+
+    def test_mat_carries_reference_draw_state_and_mesh_samplers(self):
+        backend = self._build()
+        mat = self._pass_op(backend, "_mat")
+        geo = self._pass_op(backend, "_geo")
+
+        # webgl2.js triangles branch: DEPTH_TEST with the strict LESS compare, depthMask(true),
+        # cullFace(BACK) with frontFace CCW, blending disabled. TD's MAT depthfunc defaults to
+        # 'lessorequal', so the strict compare is set explicitly; culling is the MAT cullface
+        # menu ('backfaces') — this TD build has no cullbackfaces par.
+        self.assertTrue(mat.par.depthtest)
+        self.assertEqual(mat.par.depthfunc, "less")
+        self.assertTrue(mat.par.depthwriting)
+        self.assertEqual(mat.par.cullface, "backfaces")
+        self.assertFalse(mat.par.blending)
+        self.assertEqual(mat.par.sampler0name, "meshPositions")
+        self.assertEqual(mat.par.sampler1name, "meshNormals")
+        # The MAT computes gl_Position from the mesh textures; the geo only supplies vertices.
+        self.assertIs(geo.par.material, mat)
+        self.assertEqual(geo.children[0].kind, "circleSOP")
+        # A closed 3-gon: one 3-vertex triangle primitive per instance (this TD build has no
+        # Triangle SOP; the Circle SOP polygon with 3 divisions is host-probed equivalent).
+        self.assertEqual(geo.children[0].par.type, "poly")
+        self.assertEqual(geo.children[0].par.divs, 3)
+        self.assertEqual(geo.children[0].par.arc, "closed")
+
+    def test_one_instance_per_three_position_texels(self):
+        # A 2x4 positions texture = 8 texels = 2 complete triangles. The reference's draw count
+        # leaves a 2-vertex partial triangle, which rasterizes nothing; the instanced draw parks
+        # its padding vertices off-screen in-shader.
+        positions = _FakeOp("glslTOP", "seeded_positions",
+                            resolutionw=_FakeParVal(2), resolutionh=_FakeParVal(4))
+        normals = _FakeOp("glslTOP", "seeded_normals")
+        backend = self._build(seed_tex_top={
+            "global_mesh0_positions_chain_0": positions,
+            "global_mesh0_normals_chain_0": normals,
+        })
+        geo = self._pass_op(backend, "_geo")
+        mat = self._pass_op(backend, "_mat")
+
+        self.assertEqual(geo.par.numinstances, 2)
+        self.assertTrue(geo.par.instancing)
+        self.assertEqual(geo.par.instancecountmode, "manual")
+        self.assertIs(mat.par.sampler0top, positions)
+        self.assertIs(mat.par.sampler1top, normals)
+
+    def test_unbound_mesh_falls_back_to_default_black_with_one_instance(self):
+        backend = self._build()
+        geo = self._pass_op(backend, "_geo")
+        mat = self._pass_op(backend, "_mat")
+        default_black = self._ops(backend)["nm_default_in"]
+
+        # 1x1 default black = 1 texel = a single vertex in the reference's draw: nothing
+        # rasterizes, so the port's one instance parks two of its three vertices off-screen.
+        self.assertEqual(geo.par.numinstances, 1)
+        self.assertIs(mat.par.sampler0top, default_black)
+        self.assertIs(mat.par.sampler1top, default_black)
+
+    def test_shaders_carry_the_reference_vertex_and_fragment_math(self):
+        backend = self._build()
+        vert = self._pass_op(backend, "_vert").text
+        pix = self._pass_op(backend, "_pix").text
+
+        # Vertex: the linear vertex id (the reference's gl_VertexID) texel-fetches both mesh
+        # textures; rotation, ortho projection, aspect, and NDC-Z depth match the authority.
+        self.assertIn("int vid = TDInstanceID() * 3 + gl_VertexID;", vert)
+        self.assertIn("vec4 posData = texelFetch(meshPositions, ivec2(x, y), 0);", vert)
+        self.assertIn("vec4 normalData = texelFetch(meshNormals, ivec2(x, y), 0);", vert)
+        self.assertIn("clipPos.x /= aspect;", vert)
+        self.assertIn("float ndcZ = (rotatedPos.z - nearZ) / (farZ - nearZ);", vert)
+        self.assertIn("gl_Position = vec4(clipPos, ndcZ, 1.0);", vert)
+        # Fragment: Blinn-Phong + rim + wireframe discard + 1/2.2 gamma, opaque alpha 1.
+        self.assertIn("vec3 specular = specularColor * specularFactor * specularIntensity;", pix)
+        self.assertIn("if (int(wireframe + 0.5) == 1) {", pix)
+        self.assertIn("discard;  // Discard interior pixels", pix)
+        self.assertIn("color = pow(color, vec3(1.0 / 2.2));", pix)
+        self.assertIn("TDOutputSwizzle(vec4(color, 1.0))", pix)
+
+    def test_mesh_render_composites_over_the_clear_background(self):
+        backend = self._build()
+        ops = self._ops(backend)
+        rnd = self._pass_op(backend, "_render")
+        clear_top = next(op for name, op in ops.items()
+                         if name.startswith("node_1_pass_0") and name.endswith(tuple(str(i) for i in range(10)))
+                         and op.kind == "glslTOP")
+        comp = backend.tex_top["node_1_out"]
+
+        # Render TOP: transparent background, graph resolution.
+        for par in ("bgcolorr", "bgcolorg", "bgcolorb", "bgcolora"):
+            self.assertEqual(getattr(rnd.par, par), 0)
+        self.assertEqual((rnd.par.resolutionw, rnd.par.resolutionh), (256, 256))
+        # The final output composites the mesh render OVER the clear pass: covered pixels are
+        # the frag's opaque vec4(color, 1.0); uncovered pixels keep the background.
+        self.assertEqual(comp.kind, "glslTOP")
+        self.assertIn("texture(sTD2DInputs[1], vUV.st)", comp.par.pixeldat.text)
+        self.assertIn("(1.0 - texture(sTD2DInputs[1], vUV.st).a)", comp.par.pixeldat.text)
+        self.assertIs(comp.inputConnectors[0].targets[0], clear_top)
+        self.assertIs(comp.inputConnectors[1].targets[0], rnd)
 
 
 if __name__ == "__main__":
