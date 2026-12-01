@@ -878,25 +878,78 @@ class MeshRenderTrianglesBuildTests(unittest.TestCase):
         self.assertIs(mat.par.sampler0top, default_black)
         self.assertIs(mat.par.sampler1top, default_black)
 
-    def test_shaders_carry_the_reference_vertex_and_fragment_math(self):
+    # Mechanical TD edits to the authority shaders, checked statement-for-statement below.
+    # Anything the MATs carry beyond these (and the TD prologue) must not exist: the test
+    # fails on an authority statement that is missing or silently rewritten.
+    _FRAG_SUBSTITUTIONS = {
+        "uniform int wireframe;":
+            "uniform float wireframe; // float (TD Vectors page is float-only); the reference declares int",
+        "if (wireframe == 1) {":
+            "if (int(wireframe + 0.5) == 1) {",
+        "out vec4 fragColor;":
+            "layout(location = 0) out vec4 fragColor;",
+        "fragColor = vec4(color, 1.0);":
+            "fragColor = TDOutputSwizzle(vec4(color, 1.0));",
+    }
+    _VERT_SUBSTITUTIONS = {
+        "uniform vec2 resolution;": None,  # dropped: declared-but-unused in the authority
+        "int x = gl_VertexID % texWidth;": "int x = vid % texWidth;",
+        "int y = gl_VertexID / texWidth;": "int y = vid / texWidth;",
+    }
+
+    def test_shaders_carry_the_complete_authority_math(self):
+        # Criterion 3 checks the criterion-2 math in full: every non-comment statement of the
+        # pinned authority render.vert/render.frag must appear in the built MAT's shaders,
+        # allowing only the enumerated mechanical TD edits above. The vendored fixtures are
+        # bound to the pin by their blob hashes (upstream 015fd5e2e1c1d19de8a531f073ef4d8483929848,
+        # tree 9cd475c8fefcfb223dbf5215bfa0efe36c705a5b, path shaders/effects/render/meshRender/glsl/).
+        import hashlib
+
+        for name, digest in (("render.vert",
+                              "a4baf8432c78f411ba28782c3f1276aa08c7448a4e748ce864a1c9178d34ddb9"),
+                             ("render.frag",
+                              "b39386c2cb0877e2381fd04c8fc9cb6e51f7126801f91faac11fb75e54d6c873")):
+            path = REPO / "parity" / "authority" / "meshRender" / name
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+
         backend = self._build()
         vert = self._pass_op(backend, "_vert").text
         pix = self._pass_op(backend, "_pix").text
-
-        # Vertex: the linear vertex id (the reference's gl_VertexID) texel-fetches both mesh
-        # textures; rotation, ortho projection, aspect, and NDC-Z depth match the authority.
+        # The reference's linear vertex id becomes the instanced id; the padding vertices the
+        # draw-count difference leaves must park off-screen, and the TD output convention wraps
+        # the fragment's final assignment (checked through the substitutions below).
         self.assertIn("int vid = TDInstanceID() * 3 + gl_VertexID;", vert)
-        self.assertIn("vec4 posData = texelFetch(meshPositions, ivec2(x, y), 0);", vert)
-        self.assertIn("vec4 normalData = texelFetch(meshNormals, ivec2(x, y), 0);", vert)
-        self.assertIn("clipPos.x /= aspect;", vert)
-        self.assertIn("float ndcZ = (rotatedPos.z - nearZ) / (farZ - nearZ);", vert)
-        self.assertIn("gl_Position = vec4(clipPos, ndcZ, 1.0);", vert)
-        # Fragment: Blinn-Phong + rim + wireframe discard + 1/2.2 gamma, opaque alpha 1.
-        self.assertIn("vec3 specular = specularColor * specularFactor * specularIntensity;", pix)
-        self.assertIn("if (int(wireframe + 0.5) == 1) {", pix)
-        self.assertIn("discard;  // Discard interior pixels", pix)
-        self.assertIn("color = pow(color, vec3(1.0 / 2.2));", pix)
-        self.assertIn("TDOutputSwizzle(vec4(color, 1.0))", pix)
+        self.assertIn("gl_Position = vec4(2.0, 2.0, 0.0, 1.0);", vert)
+
+        def statements(text):
+            out = []
+            for raw in text.splitlines():
+                line = " ".join(raw.strip().split())
+                if not line or line.startswith("//") or line.startswith("#") \
+                        or line.startswith("precision "):
+                    continue
+                out.append(line)
+            return out
+
+        for stage, src, substitutions in (
+                ("vertex", vert, self._VERT_SUBSTITUTIONS),
+                ("fragment", pix, self._FRAG_SUBSTITUTIONS)):
+            built = set(statements(src))
+            for line in statements((REPO / "parity" / "authority" / "meshRender" /
+                                    ("render.%s" % ("vert" if stage == "vertex" else "frag")))
+                                   .read_text()):
+                replacement = substitutions.get(line, line)
+                if replacement is None:
+                    self.assertNotIn(line, built,
+                                     "%s shader kept the dropped authority statement %r" % (stage, line))
+                elif replacement != line:
+                    self.assertNotIn(line, built,
+                                     "%s shader kept the unsubstituted %r" % (stage, line))
+                    self.assertIn(replacement, built,
+                                  "%s shader lost the substituted %r" % (stage, line))
+                else:
+                    self.assertIn(line, built,
+                                  "%s shader is missing authority statement %r" % (stage, line))
 
     def test_mesh_render_composites_over_the_clear_background(self):
         backend = self._build()
