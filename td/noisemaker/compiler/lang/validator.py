@@ -5,7 +5,7 @@ Produces `{plans, diagnostics, render, searchNamespaces}` where each plan is
 `{chain:[step], write, write3d, final, states}` and each step is
 `{op, args, from, temp[, builtin]}`. Step args are NATIVE values (number / bool / [r,g,b] /
 {kind,name} surface / oscillator config) — the C# ArgValue/StepArgs/JsonValue ceremony collapses
-to Python dicts; Clone is copy.deepcopy (the reference's JSON deep-clone).
+to Python dicts; cloning follows the reference's JSON deep-clone.
 
 PARITY-CRITICAL behaviors replicated (reference/02):
   - GLOBAL monotonic tempIndex across all plans; the effect step's temp is allocated AFTER arg
@@ -19,7 +19,6 @@ PARITY-CRITICAL behaviors replicated (reference/02):
 Unimplemented paths raise UnsupportedDsl (mirrors hlsl NotImplementedException) — FAIL LOUDLY:
   if/elif/else, break/continue/return, Func, state-value args.
 """
-import copy
 import json
 import math
 
@@ -35,6 +34,19 @@ def _literal_text(value):
     if isinstance(value, float) and math.isfinite(value) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def _json_clone(value):
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == 0:
+            return 0.0
+    if isinstance(value, dict):
+        return {key: _json_clone(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_clone(item) for item in value]
+    return value
 
 
 class UnsupportedDsl(Exception):
@@ -176,14 +188,17 @@ class _Validator:
             return "{" + s[:30] + ("..." if len(s) > 30 else "") + "}"
         if node.get('name'):
             return node['name']
-        if node.get('value'):
-            return _literal_text(node['value'])
+        value = node.get('value')
+        if value and not (isinstance(value, float) and math.isnan(value)):
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return _jsnum(value)
+            return _literal_text(value)
         return "[" + str(t) + "]"
 
     # --- vars / symbols (reference/02 §3) -------------------------------
 
     def _declare_var(self, v):
-        expr = self._substitute(copy.deepcopy(v['expr']), [v['name']])
+        expr = self._substitute(_json_clone(v['expr']), [v['name']])
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
             if head is not None:
@@ -296,7 +311,7 @@ class _Validator:
             return {'type': K.Number, 'value': 0, '_automationInvalid': True}
         if t == K.Ident and node['name'] in self._symbols:
             result = self._substitute(
-                copy.deepcopy(self._symbols[node['name']]), resolving + [node['name']]
+                _json_clone(self._symbols[node['name']]), resolving + [node['name']]
             )
             if result is not None:
                 self._set_var_ref(result, node['name'])
@@ -1310,9 +1325,10 @@ class _Validator:
 
     @staticmethod
     def _clamp(value, d):
-        if d.has_min and value < d.min:
+        comparable = 0 if value is None else value
+        if d.has_min and comparable < d.min:
             return d.min
-        if d.has_max and value > d.max:
+        if d.has_max and comparable > d.max:
             return d.max
         return value
 
@@ -1421,6 +1437,10 @@ def _clamp01(x):
 
 def _jsnum(v):
     """Format a number like JS String(n) for diagnostic messages (12.0 -> '12')."""
+    if v is None:
+        return 'null'
+    if isinstance(v, float) and not math.isfinite(v):
+        return 'NaN' if math.isnan(v) else ('Infinity' if v > 0 else '-Infinity')
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
     return str(v)

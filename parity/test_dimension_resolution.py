@@ -63,6 +63,50 @@ class ResolveDimensionTests(unittest.TestCase):
         self.assertEqual(resolve_dimension('6.25%', 256), 16)
         self.assertEqual(resolve_dimension({'scale': 0.5}, 256), 128)
 
+    def test_nonfinite_powers_and_screen_divide_edge_cases(self):
+        wrapper = FuncWrapper()
+        # JS Math.pow(NaN, 0) === 1 must be preserved for both nonnumeric uniform and paramDefault.
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'power': 0, 'default': 64}, 256, {'n': wrapper}),
+            1,
+        )
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'paramDefault': wrapper, 'power': 0}, 256, {}),
+            1,
+        )
+        # Negative base with fractional exponent -> NaN -> falls back to default / paramDefault.
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'power': 0.5, 'default': 64}, 256, {'n': -4}),
+            64,
+        )
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'paramDefault': 9, 'power': 0.5}, 256, {'n': -4}),
+            3,
+        )
+        # Overflowing power -> Infinity -> falls back to default / paramDefault.
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'power': 1000, 'default': 128}, 256, {'n': 10}),
+            128,
+        )
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'paramDefault': 2, 'power': 3}, 256, {'n': 1e308}),
+            8,
+        )
+        # Numeric-string screenDivide coerces via JS Number().
+        self.assertEqual(
+            resolve_dimension({'screenDivide': 'zoom', 'default': 4}, 256, {'zoom': '2'}),
+            128,
+        )
+        # Zero screenDivide falls back cleanly without raising ZeroDivisionError.
+        self.assertEqual(
+            resolve_dimension({'screenDivide': 'zoom', 'default': 4}, 256, {'zoom': 0}),
+            64,
+        )
+        self.assertEqual(
+            resolve_dimension({'screenDivide': 'zoom', 'default': 0}, 256, {'zoom': 0}),
+            256,
+        )
+
 
 class EngineUniformReciprocalsTests(unittest.TestCase):
     def test_reciprocals_default_to_the_resolution(self):

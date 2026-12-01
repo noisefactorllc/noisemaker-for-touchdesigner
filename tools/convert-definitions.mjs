@@ -129,11 +129,18 @@ function projectTextures (textures, is3D) {
   const out = {}
   for (const [id, spec] of Object.entries(textures)) {
     const t = {}
+    const volume = Boolean(is3D || spec.is3D)
     if (spec.width !== undefined) t.width = spec.width
     if (spec.height !== undefined) t.height = spec.height
     if (spec.depth !== undefined) t.depth = spec.depth
-    if (is3D || spec.is3D) t.is3D = true
+    if (volume) t.is3D = true
     t.format = spec.format || 'rgba16f'
+    if (volume) {
+      if (spec.filter !== undefined) t.filter = spec.filter
+    } else {
+      if (spec.mipmaps !== undefined) t.mipmaps = spec.mipmaps
+      if (spec.persistent !== undefined) t.persistent = spec.persistent
+    }
     out[id] = t
   }
   return out

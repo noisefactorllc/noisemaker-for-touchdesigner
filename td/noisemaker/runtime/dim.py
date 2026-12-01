@@ -43,6 +43,28 @@ def _js_number(value):
     return float('nan')
 
 
+def _js_pow(base, exp):
+    """JS `Math.pow(Number(base), Number(exp))` without Python ValueError/OverflowError."""
+    b = _js_number(base)
+    e = _js_number(exp)
+    if e == 0.0:
+        return 1.0
+    if math.isnan(b) or math.isnan(e):
+        return float('nan')
+    if abs(b) == 1.0 and math.isinf(e):
+        return float('nan')
+    if b == 0.0 and e < 0.0:
+        return float('inf')
+    try:
+        return math.pow(b, e)
+    except ValueError:
+        return float('nan')
+    except OverflowError:
+        if b < 0.0 and math.isfinite(e) and e.is_integer() and int(e) % 2 != 0:
+            return float('-inf')
+        return float('inf')
+
+
 def resolve_dimension(spec, screen_size, uniforms=None):
     """Resolve a Dim spec to a concrete int pixel size. `screen_size` is the axis
     size (width for width, height for height). `uniforms` supplies `{param}` lookups."""
@@ -72,9 +94,9 @@ def resolve_dimension(spec, screen_size, uniforms=None):
             # JS applies the transforms through Number() coercion, so a Func
             # wrapper or AST node becomes NaN instead of raising.
             if spec.get('multiply') is not None:
-                value = _js_number(value) * spec['multiply']
+                value = _js_number(value) * _js_number(spec['multiply'])
             if spec.get('power') is not None:
-                value = math.pow(_js_number(value), spec['power'])
+                value = _js_pow(value, spec['power'])
             if has_transform and uniforms.get(param) is None and spec.get('default') is not None:
                 value = spec['default']
             # Func wrappers and other nonnumeric authored values are not
@@ -87,16 +109,25 @@ def resolve_dimension(spec, screen_size, uniforms=None):
                 else:
                     value = param_default
                     if spec.get('multiply') is not None:
-                        value = _js_number(value) * spec['multiply']
+                        value = _js_number(value) * _js_number(spec['multiply'])
                     if spec.get('power') is not None:
-                        value = math.pow(_js_number(value), spec['power'])
-            return max(1, int(math.floor(_js_number(value))))
+                        value = _js_pow(value, spec['power'])
+            final_val = _js_number(value)
+            if not math.isfinite(final_val):
+                return max(1, int(screen_size))
+            return max(1, int(math.floor(final_val)))
 
         if spec.get('screenDivide') is not None:
-            divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
-            if not math.isfinite(_js_number(divisor)):
-                divisor = _nullish(spec.get('default'), 1)
-            return max(1, _js_round(screen_size / divisor))  # NOTE: round, not floor
+            raw_divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
+            divisor = _js_number(raw_divisor)
+            if not math.isfinite(divisor) or divisor == 0.0:
+                divisor = _js_number(_nullish(spec.get('default'), 1))
+            if not math.isfinite(divisor) or divisor == 0.0:
+                return max(1, int(screen_size))
+            ratio = screen_size / divisor
+            if not math.isfinite(ratio):
+                return max(1, int(screen_size))
+            return max(1, _js_round(ratio))  # NOTE: round, not floor
 
         if spec.get('scale') is not None:
             computed = int(math.floor(screen_size * spec['scale']))

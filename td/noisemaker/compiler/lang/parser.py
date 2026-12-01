@@ -964,7 +964,14 @@ class _Parser:
             right = self._parse_unary()
             l = self._to_number(node)
             r = self._to_number(right)
-            node = ast.number(l * r if op == T.STAR else l / r)
+            if op == T.STAR:
+                value = l * r
+            elif r == 0:
+                value = (math.nan if l == 0 or math.isnan(l) else
+                         math.copysign(math.inf, math.copysign(1, l) * math.copysign(1, r)))
+            else:
+                value = l / r
+            node = ast.number(value)
         return node
 
     def _parse_unary(self):

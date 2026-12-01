@@ -74,8 +74,13 @@ def _num_default(def_):
 
 def _js_number_string(v):
     """JS String(number): integer-valued doubles print without '.0'."""
-    if isinstance(v, float) and v.is_integer() and not math.isinf(v):
-        return str(int(v))
+    if isinstance(v, float):
+        if math.isnan(v):
+            return "NaN"
+        if math.isinf(v):
+            return "-Infinity" if v < 0 else "Infinity"
+        if v.is_integer():
+            return str(int(v))
     if isinstance(v, int):
         return str(v)
     return repr(v)
@@ -551,7 +556,9 @@ class _Expander:
                 value = _num_default(def_)
                 if global_name in step['args']:
                     av = step['args'][global_name]
-                    if isinstance(av, bool):
+                    if av is None:
+                        value = None
+                    elif isinstance(av, bool):
                         value = 1 if av else 0
                     elif _is_number(av):
                         value = av
@@ -564,7 +571,7 @@ class _Expander:
         # global. (hlsl re-sorts by define name — a latent bug invisible to its 12-program corpus.)
         suffix = []
         for k, v in pairs:
-            defines[k] = int(v)
+            defines[k] = int(v) if math.isfinite(v) else None
             sv = ("true" if v != 0.0 else "false") if k in bool_defines else _js_number_string(float(v))
             suffix.append("__" + k + "_" + sv)
         return defines, raw_values, "".join(suffix)
@@ -698,7 +705,7 @@ class _Expander:
             if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
                 continue
             v = _arg_to_uniform(arg)
-            if v is not None:
+            if v is not None or arg is None:
                 pipe[uniform_name] = v
 
     # --- per-pass expansion (reference/03 §4.9) -------------------------
@@ -710,12 +717,17 @@ class _Expander:
             return
 
         define_keys = set()
+        null_defines = {}
         globals_ = effect_def.globals
         if isinstance(globals_, dict):
             for gk, gv in globals_.items():
                 if _str_of(gv, 'define') is None:
                     continue
                 define_keys.add(gk)
+                if gk in step['args'] and step['args'][gk] is None:
+                    # The reference normalizer promotes a null define uniform to zero,
+                    # while the program's defines and suffix omit it.
+                    null_defines[_str_of(gv, 'define')] = 0
                 un = _str_of(gv, 'uniform')
                 if un is not None:
                     define_keys.add(un)
@@ -769,7 +781,7 @@ class _Expander:
                 'countMode': None,
                 'blend': None,
                 'repeat': None,
-                'defines': dict(defines),
+                'defines': {**defines, **null_defines},
                 'conditions': pass_def.get('conditions'),
                 'uniforms': {},
                 'uniformSpecs': {},
@@ -852,7 +864,7 @@ class _Expander:
                 if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
                     continue
                 v = _arg_to_uniform(arg)
-                if v is not None:
+                if v is not None or arg is None:
                     p['uniforms'][uniform_name] = v
                     pipe[uniform_name] = v
 

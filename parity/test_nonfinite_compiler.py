@@ -1,0 +1,109 @@
+"""Non-finite arithmetic and JSON-cloned bindings in the DSL compiler."""
+
+import math
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
+
+from noisemaker.compiler.lang.effect_registry import EffectRegistry
+from noisemaker.compiler.lang.lexer import lex
+from noisemaker.compiler.lang.parser import parse
+from noisemaker.compiler.lang.validator import validate
+
+
+class NonFiniteCompilerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.registry = EffectRegistry.load_from_directory()
+
+    def compile(self, call, declarations='', search='synth, filter, classicNoisedeck'):
+        source = 'search %s\n%s%s.write(o0)\nrender(o0)\n' % (search, declarations, call)
+        return validate(parse(lex(source), self.registry), self.registry)
+
+    def value(self, result, name):
+        return next(step['args'][name] for plan in result['plans']
+                    for step in plan['chain'] if name in step['args'])
+
+    def test_inline_division_obeys_ieee_signs_and_nan(self):
+        for expression, expected, text in (
+            ('1 / 0', 100, 'Infinity'),
+            ('-1 / 0', 1, '-Infinity'),
+            ('1 / -0', 1, '-Infinity'),
+            ('-1 / -0', 100, 'Infinity'),
+            ('0 / 0', math.nan, 'NaN'),
+            ('(0 / 0) / 0', math.nan, 'NaN'),
+        ):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(scaleX: %s)' % expression)
+                actual = self.value(result, 'scaleX')
+                if math.isnan(expected):
+                    self.assertTrue(math.isnan(actual))
+                else:
+                    self.assertEqual(expected, actual)
+                self.assertEqual([('S002', "Argument out of range for 'scaleX' in noise() "
+                                  '(got %s, clamped to %s)' % (text, 'NaN' if text == 'NaN' else expected),
+                                  '[Number]' if text == 'NaN' else text)],
+                                 [(d['code'], d['message'], d['identifier']) for d in result['diagnostics']])
+
+    def test_let_nonfinite_clones_to_null_before_numeric_clamping(self):
+        for expression in ('1 / 0', '-1 / 0', '0 / 0'):
+            for parameter, expected in (('scaleX', 1), ('octaves', 1), ('speed', None), ('loopOffset', None)):
+                with self.subTest(expression=expression, parameter=parameter):
+                    result = self.compile('noise(%s: x)' % parameter, 'let x = %s\n' % expression)
+                    self.assertEqual(expected, self.value(result, parameter))
+                    diagnostics = result['diagnostics']
+                    if expected is None:
+                        self.assertEqual([], diagnostics)
+                    else:
+                        self.assertEqual([('S002', "Argument out of range for '%s' in noise() "
+                                          '(got null, clamped to 1)' % parameter, '[Number]')],
+                                         [(d['code'], d['message'], d['identifier']) for d in diagnostics])
+
+    def test_let_clone_reaches_boolean_color_vector_and_array_paths(self):
+        cases = (
+            ('noise(ridges: x)', 'let x = 1 / 0\n', 'ridges', True),
+            ('media(imageSize: x)', 'let x = vec2(1 / 0, -0)\n', 'imageSize', [None, 0]),
+            ('cellNoise(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset', [None, 0, 3]),
+            ('media(imageSize: x)', 'let x = [1 / 0, -0]\n', 'imageSize', [None, 0]),
+            ('solid(color: x)', 'let x = [1 / 0, -0, 3, 1]\n', 'color', [None, 0, 3, 1]),
+        )
+        for call, declarations, parameter, expected in cases:
+            with self.subTest(call=call):
+                result = self.compile(call, declarations)
+                self.assertEqual(expected, self.value(result, parameter))
+                self.assertEqual([], result['diagnostics'])
+        color = self.compile('solid(color: x)', 'let x = 1 / 0\n')
+        self.assertEqual([('S002', '[Number]')], [(d['code'], d['identifier']) for d in color['diagnostics']])
+
+    def test_zero_sign_and_finite_controls(self):
+        for expression, expected in (('-0', -0.0), ('2 / 4', 0.5), ('-4 / 2', -2.0)):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(speed: %s)' % expression)
+                actual = self.value(result, 'speed')
+                self.assertEqual(expected, actual)
+                self.assertEqual(math.copysign(1, expected), math.copysign(1, actual))
+                self.assertEqual([], result['diagnostics'])
+        cloned = self.compile('noise(speed: x)', 'let z = -0\nlet x = z\n')
+        self.assertEqual(1, math.copysign(1, self.value(cloned, 'speed')))
+        self.assertEqual([], cloned['diagnostics'])
+        chained = self.compile('noise(scaleX: x)', 'let z = 1 / 0\nlet x = z\n')
+        self.assertEqual(1, self.value(chained, 'scaleX'))
+
+    def test_zero_min_and_unbounded_parameters_keep_nonfinite_semantics(self):
+        for expression in ('1 / 0', '-1 / 0', '0 / 0'):
+            with self.subTest(expression=expression):
+                result = self.compile('noise().adjust(brightness: x)', 'let x = %s\n' % expression)
+                self.assertIsNone(self.value(result, 'brightness'))
+                self.assertEqual([], result['diagnostics'])
+        infinite = self.compile('noise(loopOffset: 1 / 0)')
+        self.assertEqual(math.inf, self.value(infinite, 'loopOffset'))
+        self.assertEqual([], infinite['diagnostics'])
+        nan = self.compile('noise(loopOffset: 0 / 0)')
+        self.assertTrue(math.isnan(self.value(nan, 'loopOffset')))
+        self.assertEqual([('S002', '[Number]')], [(d['code'], d['identifier']) for d in nan['diagnostics']])
+
+
+if __name__ == '__main__':
+    unittest.main()
