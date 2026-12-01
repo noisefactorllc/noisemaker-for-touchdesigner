@@ -879,7 +879,10 @@ class MeshRenderTrianglesBuildTests(unittest.TestCase):
         self.assertIs(mat.par.sampler1top, default_black)
 
     # Mechanical TD edits to the authority shaders, checked statement-for-statement below.
-    # Anything the MATs carry beyond these (and the TD prologue) must not exist: the test
+    # The test checks coverage in one direction: every authority statement must appear in
+    # the built MAT, either verbatim or through one of these substitutions. It does not
+    # forbid extra TD-mechanics statements: the test itself requires two beyond the
+    # authority set (the instanced vertex id and the off-screen parking line). It still
     # fails on an authority statement that is missing or silently rewritten.
     _FRAG_SUBSTITUTIONS = {
         "uniform int wireframe;":
