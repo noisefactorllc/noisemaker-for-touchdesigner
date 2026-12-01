@@ -32,12 +32,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { referenceRoot } from './reference-root.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-// Reference engine root from NM_REFERENCE_ROOT (no default — no sibling assumed on clone).
-const REFERENCE_ROOT = referenceRoot()
-const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
-const OUT_DIR = process.env.NM_OUT_DIR
-  ? resolve(process.env.NM_OUT_DIR)
-  : resolve(__dirname, '..', 'td', 'noisemaker', 'effects')
 
 // Namespaces, mirrored from shaders/scripts/generate-shader-manifest.mjs.
 const NAMESPACES = [
@@ -45,18 +39,24 @@ const NAMESPACES = [
   'mixer', 'points', 'render', 'synth', 'synth3d'
 ]
 
-// Bootstrap metadata — the `starter` flag is computed by the reference manifest
-// generator (shaders/scripts/generate-shader-manifest.mjs isStarterEffect) and is
-// the SINGLE SOURCE OF TRUTH (reference/02 §1.3 STARTER_OPS <- registerStarterOps).
-// We DO NOT re-derive it; we project it straight from shaders/effects/manifest.json,
-// keyed "<namespace>/<dirname>". The C# loader keys on the explicit `starter` field.
-const MANIFEST_PATH = join(EFFECTS_DIR, 'manifest.json')
-let MANIFEST
-try {
-  MANIFEST = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'))
-} catch (err) {
-  process.stderr.write(`[convert] FATAL: cannot read manifest ${MANIFEST_PATH} — ${err?.message || err}\n`)
-  process.exit(1)
+function parseCliArgs (argv) {
+  let dryRun = false
+  const positional = []
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg.startsWith('-')) {
+      process.stderr.write(`[convert] unknown option: ${arg}\n`)
+      process.exit(2)
+    } else {
+      positional.push(arg)
+    }
+  }
+  if (positional.length > 1) {
+    process.stderr.write(`[convert] unexpected extra argument: ${positional[1]}\n`)
+    process.exit(2)
+  }
+  return { dryRun, filter: positional[0] || null }
 }
 
 // ---------------------------------------------------------------------------
@@ -146,7 +146,7 @@ function projectTextures (textures, is3D) {
   return out
 }
 
-function convertEffect (instance, namespace, name) {
+function convertEffect (instance, namespace, name, manifest) {
   const func = instance.func || name
   const def = {
     name: instance.name || func,
@@ -157,7 +157,7 @@ function convertEffect (instance, namespace, name) {
   // keyed "<namespace>/<dirname>"; default false (an effect absent from the manifest
   // is not a registered starter, matching canvas.js loadManifest).
   const mkey = `${namespace}/${name}`
-  const mentry = MANIFEST[mkey]
+  const mentry = manifest[mkey]
   if (mentry === undefined) {
     process.stderr.write(`[convert] WARN: ${mkey} not in manifest — starter defaults to false\n`)
   }
@@ -214,9 +214,9 @@ async function loadInstance (defPath) {
   return (typeof d === 'function') ? new d() : d
 }
 
-function* enumerateEffects (filter) {
+function* enumerateEffects (effectsDir, filter) {
   for (const namespace of NAMESPACES) {
-    const nsDir = join(EFFECTS_DIR, namespace)
+    const nsDir = join(effectsDir, namespace)
     if (!existsSync(nsDir)) continue
     for (const entry of readdirSync(nsDir).sort()) {
       const effectDir = join(nsDir, entry)
@@ -230,15 +230,34 @@ function* enumerateEffects (filter) {
 }
 
 async function main () {
-  const argv = process.argv.slice(2)
-  const dryRun = argv.includes('--dry-run')
-  const filter = argv.find(a => !a.startsWith('--')) || null
+  const { dryRun, filter } = parseCliArgs(process.argv.slice(2))
 
-  let written = 0
+  // Reference engine root from NM_REFERENCE_ROOT (no default — no sibling assumed on clone).
+  const referenceDir = referenceRoot()
+  const effectsDir = join(referenceDir, 'shaders', 'effects')
+  const outDir = process.env.NM_OUT_DIR
+    ? resolve(process.env.NM_OUT_DIR)
+    : resolve(__dirname, '..', 'td', 'noisemaker', 'effects')
+
+  // Bootstrap metadata — the `starter` flag is computed by the reference manifest
+  // generator (shaders/scripts/generate-shader-manifest.mjs isStarterEffect) and is
+  // the SINGLE SOURCE OF TRUTH (reference/02 §1.3 STARTER_OPS <- registerStarterOps).
+  // We DO NOT re-derive it; we project it straight from shaders/effects/manifest.json,
+  // keyed "<namespace>/<dirname>". The C# loader keys on the explicit `starter` field.
+  const manifestPath = join(effectsDir, 'manifest.json')
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch (err) {
+    process.stderr.write(`[convert] FATAL: cannot read manifest ${manifestPath} — ${err?.message || err}\n`)
+    process.exit(1)
+  }
+
   let failed = 0
   const errors = []
+  const pending = []
 
-  for (const { namespace, name, defPath } of enumerateEffects(filter)) {
+  for (const { namespace, name, defPath } of enumerateEffects(effectsDir, filter)) {
     let instance
     try {
       instance = await loadInstance(defPath)
@@ -253,20 +272,27 @@ async function main () {
       continue
     }
     const func = instance.func || name
-    const def = convertEffect(instance, namespace, name)
-    const outNsDir = join(OUT_DIR, namespace)
+    const def = convertEffect(instance, namespace, name, manifest)
+    const outNsDir = join(outDir, namespace)
     const outPath = join(outNsDir, `${func}.json`)
-    if (!dryRun) {
-      mkdirSync(outNsDir, { recursive: true })
-      writeFileSync(outPath, JSON.stringify(def, null, 2) + '\n')
-    }
-    written++
-    process.stderr.write(`[convert] ${namespace}/${name} -> Effects/${namespace}/${func}.json${dryRun ? ' (dry-run)' : ''}\n`)
+    pending.push({ namespace, name, func, outNsDir, outPath, content: JSON.stringify(def, null, 2) + '\n' })
   }
 
-  process.stderr.write(`\n[convert] ${dryRun ? 'would write' : 'wrote'} ${written} effect(s), ${failed} failed.\n`)
-  for (const e of errors) process.stderr.write(`  ! ${e}\n`)
-  if (failed > 0 && written === 0) process.exit(1)
+  if (failed > 0) {
+    process.stderr.write(`\n[convert] converted ${pending.length} effect(s), ${failed} failed; aborting without writing.\n`)
+    for (const e of errors) process.stderr.write(`  ! ${e}\n`)
+    process.exit(1)
+  }
+
+  for (const item of pending) {
+    if (!dryRun) {
+      mkdirSync(item.outNsDir, { recursive: true })
+      writeFileSync(item.outPath, item.content)
+    }
+    process.stderr.write(`[convert] ${item.namespace}/${item.name} -> Effects/${item.namespace}/${item.func}.json${dryRun ? ' (dry-run)' : ''}\n`)
+  }
+
+  process.stderr.write(`\n[convert] ${dryRun ? 'would write' : 'wrote'} ${pending.length} effect(s), 0 failed.\n`)
 }
 
 if (basename(process.argv[1] || '') === 'convert-definitions.mjs') {
