@@ -904,7 +904,7 @@ class MeshRenderTrianglesBuildTests(unittest.TestCase):
         # Criterion 3 checks the criterion-2 math in full: every non-comment statement of the
         # pinned authority render.vert/render.frag must appear in the built MAT's shaders,
         # allowing only the enumerated mechanical TD edits above. The vendored fixtures are
-        # bound to the pin by their blob hashes (upstream fbfd91bafd522b2c0abd9de4baff8b091a97afd7,
+        # bound to the pin by their blob hashes (upstream fbe0ff3f41dc78cb8956fb2003f870f50a083fa9,
         # tree b3531cb8b70019d5c1c3a8281a312b5d7b635f01, path shaders/effects/render/meshRender/glsl/).
         import hashlib
 
