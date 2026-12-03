@@ -55,8 +55,11 @@ class ValidatorContractTests(unittest.TestCase):
             'noise(scaleX: scale).write(o1)\nrender(o1)\n'
         )
         self.assertEqual([], result['diagnostics'])
-        self.assertEqual([10, 20], [plan['chain'][0]['args']['scaleX']
-                                  for plan in result['plans']])
+        # The reference keeps each let-read's variable reference on the
+        # clamped numeric value ({_varRef, value}, validator.js resolveArgs).
+        self.assertEqual(
+            [{'_varRef': 'scale', 'value': 10}, {'_varRef': 'scale', 'value': 20}],
+            [plan['chain'][0]['args']['scaleX'] for plan in result['plans']])
 
     def test_read_before_later_let_has_one_located_diagnostic(self):
         result = validate_dsl(
@@ -396,7 +399,8 @@ class ValidatorContractTests(unittest.TestCase):
                 result = validate_dsl(
                     'search synth\nlet %s = 2\nnoise(scaleX: %s).write(o0)\nrender(o0)' % (name, name))
                 self.assertEqual([], result['diagnostics'], name)
-                self.assertEqual(2, result['plans'][0]['chain'][0]['args']['scaleX'], name)
+                self.assertEqual({'_varRef': name, 'value': 2},
+                                 result['plans'][0]['chain'][0]['args']['scaleX'], name)
         # A prototype-property name is still a plain member segment.
         self.assertEqual(
             ['IDENT', 'DOT', 'IDENT', 'EOF'], [t.type for t in lex('oscKind.toString')])

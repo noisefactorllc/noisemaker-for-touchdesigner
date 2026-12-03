@@ -992,7 +992,7 @@ class _Parser:
             right = self._parse_unary()
             l = self._to_number(node)
             r = self._to_number(right)
-            node = ast.number(l * r if op == T.STAR else l / r, node.get('loc'))
+            node = ast.number(l * r if op == T.STAR else _div_ieee754(l, r), node.get('loc'))
         return node
 
     def _parse_unary(self):
@@ -1172,3 +1172,19 @@ def _hex_pair(pair):
 def _parse_float_js(lexeme):
     """JS parseFloat on a lexeme with no sign/exponent — plain float()."""
     return float(lexeme)
+
+
+def _div_ieee754(l, r):
+    """IEEE-754 division with the JS engine's semantics for a zero divisor.
+
+    Python raises ZeroDivisionError where the reference (JavaScript) evaluates
+    `l / r` to a non-finite value: `1 / 0` -> Infinity, `-1 / 0` -> -Infinity,
+    `0 / 0` -> NaN. The zero divisor's sign (signed zero included) is part of
+    the result: `1 / -0` -> -Infinity, `-1 / -0` -> Infinity. A NaN or
+    zero-signed-zero dividend gives NaN regardless of the divisor's sign.
+    """
+    if r == 0:
+        if l != l or l == 0:
+            return float('nan')
+        return math.copysign(math.inf, math.copysign(1.0, l) * math.copysign(1.0, r))
+    return l / r

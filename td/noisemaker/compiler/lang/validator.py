@@ -5,7 +5,8 @@ Produces `{plans, diagnostics, render, searchNamespaces}` where each plan is
 `{chain:[step], write, write3d, final, states}` and each step is
 `{op, args, from, temp[, builtin]}`. Step args are NATIVE values (number / bool / [r,g,b] /
 {kind,name} surface / oscillator config) — the C# ArgValue/StepArgs/JsonValue ceremony collapses
-to Python dicts; Clone is copy.deepcopy (the reference's JSON deep-clone).
+to Python dicts; Clone is a JSON round-trip, `_json_roundtrip` (the reference's
+`JSON.parse(JSON.stringify(node))` deep-clone, which maps a non-finite number to null).
 
 PARITY-CRITICAL behaviors replicated (reference/02):
   - GLOBAL monotonic tempIndex across all plans; the effect step's temp is allocated AFTER arg
@@ -19,7 +20,6 @@ PARITY-CRITICAL behaviors replicated (reference/02):
 Unimplemented paths raise UnsupportedDsl (mirrors hlsl NotImplementedException) — FAIL LOUDLY:
   if/elif/else, break/continue/return, Func, state-value args.
 """
-import copy
 import json
 import math
 import re
@@ -33,9 +33,34 @@ def _literal_text(value):
     """Match JavaScript's literal display in automation diagnostics."""
     if isinstance(value, bool):
         return 'true' if value else 'false'
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        return str(int(value))
+    if isinstance(value, float):
+        if math.isnan(value):
+            return 'NaN'
+        if math.isinf(value):
+            return 'Infinity' if value > 0 else '-Infinity'
+        if value.is_integer():
+            return str(int(value))
     return str(value)
+
+
+def _json_roundtrip(value):
+    """The reference's deep clone: `JSON.parse(JSON.stringify(value))`.
+
+    Diffs against the reference goldens are JSON comparisons, so the values
+    the reference clone maps to null must map to None here: a non-finite
+    float becomes None, a tuple (not a JSON type) becomes a list, and
+    dicts/lists/str/int/bool/None clone recursively with their identity
+    replaced. Passing the plans through this helper again at the end of
+    validate() applies the same mapping the reference dump tool applies with
+    its outer JSON.stringify.
+    """
+    if isinstance(value, dict):
+        return {k: _json_roundtrip(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_roundtrip(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 class UnsupportedDsl(Exception):
@@ -130,7 +155,7 @@ class _Validator:
         self._declare_vars_before(float('inf'))
 
         return {
-            'plans': plans,
+            'plans': _json_roundtrip(plans),
             'diagnostics': self._diagnostics,
             'render': render,
             'searchNamespaces': list(self._search_order),
@@ -177,14 +202,17 @@ class _Validator:
             return "{" + s[:30] + ("..." if len(s) > 30 else "") + "}"
         if node.get('name'):
             return node['name']
-        if node.get('value'):
-            return _literal_text(node['value'])
+        value = node.get('value')
+        # JavaScript falsiness: NaN is falsy, so a Number node holding NaN
+        # has no identifier and falls through to the type bracket below.
+        if value and not (isinstance(value, float) and math.isnan(value)):
+            return _literal_text(value)
         return "[" + str(t) + "]"
 
     # --- vars / symbols (reference/02 §3) -------------------------------
 
     def _declare_var(self, v):
-        expr = self._substitute(copy.deepcopy(v['expr']), [v['name']])
+        expr = self._substitute(_json_roundtrip(v['expr']), [v['name']])
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
             if head is not None:
@@ -297,7 +325,7 @@ class _Validator:
             return {'type': K.Number, 'value': 0, '_automationInvalid': True}
         if t == K.Ident and node['name'] in self._symbols:
             result = self._substitute(
-                copy.deepcopy(self._symbols[node['name']]), resolving + [node['name']]
+                _json_roundtrip(self._symbols[node['name']]), resolving + [node['name']]
             )
             if result is not None:
                 self._set_var_ref(result, node['name'])
@@ -1027,7 +1055,12 @@ class _Validator:
             if clamped != value:
                 self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
                                 + "() (got " + _jsnum(value) + ", clamped to " + _jsnum(clamped) + ")")
-            args[arg_key] = clamped
+            arg = clamped
+            # The reference keeps a let-bound read's variable reference on the
+            # clamped value ({_varRef, value}) for unparser round-trip.
+            if node.get('_varRef'):
+                arg = {'_varRef': node['_varRef'], 'value': clamped}
+            args[arg_key] = arg
             return
         if t == K.Func:
             raise UnsupportedDsl("Func numeric params ((state)=>...) are not implemented in the first-cut "
@@ -1339,6 +1372,14 @@ class _Validator:
 
     @staticmethod
     def _clamp(value, d):
+        if value is None:
+            # The reference's `clamp(value, min, max)` on null: the `<`/`>`
+            # comparisons coerce null to 0; an unclamped null stays null.
+            if d.has_min and d.min is not None and 0 < d.min:
+                return d.min
+            if d.has_max and d.max is not None and 0 > d.max:
+                return d.max
+            return None
         if d.has_min and value < d.min:
             return d.min
         if d.has_max and value > d.max:
@@ -1450,6 +1491,13 @@ def _clamp01(x):
 
 def _jsnum(v):
     """Format a number like JS String(n) for diagnostic messages (12.0 -> '12')."""
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
+    if v is None:
+        return 'null'
+    if isinstance(v, float):
+        if math.isnan(v):
+            return 'NaN'
+        if math.isinf(v):
+            return 'Infinity' if v > 0 else '-Infinity'
+        if v.is_integer():
+            return str(int(v))
     return str(v)
