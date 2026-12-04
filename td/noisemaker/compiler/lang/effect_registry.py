@@ -98,7 +98,7 @@ def _bool(obj, key):
 
 
 def _parse_choices(choices):
-    """{name: number | str} dict; skip keys ending ':' (UI separators) and booleans/nulls."""
+    """{name: number} dict; skip keys ending ':' (UI separators) and non-numeric values."""
     if not isinstance(choices, dict):
         return None
     out = {}

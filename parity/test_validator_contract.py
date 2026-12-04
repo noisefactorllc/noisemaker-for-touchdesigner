@@ -1380,7 +1380,6 @@ class ValidatorContractTests(unittest.TestCase):
                 self.assertEqual([], res["diagnostics"])
                 self.assertEqual(key, res["plans"][0]["chain"][1]["args"]["justify"])
 
-        # Unknown bare identifiers still emit S001 and fall back to default.
         for param, default in (("font", "Nunito"), ("justify", "center")):
             with self.subTest(invalid_param=param):
                 res = validate_dsl(
@@ -1392,7 +1391,6 @@ class ValidatorContractTests(unittest.TestCase):
                 )
                 self.assertEqual(default, res["plans"][0]["chain"][1]["args"][param])
 
-        # String choices never register as numeric project enums (must not crash numeric clamping).
         numeric_ref = validate_dsl(
             "search synth\nnoise(scaleX: filter.text.font.sansSerif).write(o0)\nrender(o0)\n"
         )
