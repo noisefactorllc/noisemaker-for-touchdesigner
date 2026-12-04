@@ -98,7 +98,7 @@ def _bool(obj, key):
 
 
 def _parse_choices(choices):
-    """{name: number} dict; skip keys ending ':' (UI separators) and non-numeric values."""
+    """{name: number | str} dict; skip keys ending ':' (UI separators) and booleans/nulls."""
     if not isinstance(choices, dict):
         return None
     out = {}
@@ -107,7 +107,7 @@ def _parse_choices(choices):
             continue
         if isinstance(v, bool):
             continue
-        if isinstance(v, (int, float)):
+        if isinstance(v, (int, float, str)):
             out[k] = v
     return out
 
@@ -271,11 +271,16 @@ class EffectRegistry:
 
                 choices = _parse_choices(g.get('choices'))
                 if choices and enum_path is None and ns is not None:
-                    # choices with no explicit enum: synthesize an enum path and register the
-                    # choices as project enums (canvas.js parity).
-                    enum_path = ns + '.' + func + '.' + key
-                    for cname, cval in choices.items():
-                        enums.register_choice([ns, func, key, cname], cval)
+                    numeric_choices = {
+                        cname: cval for cname, cval in choices.items()
+                        if isinstance(cval, (int, float)) and not isinstance(cval, bool)
+                    }
+                    if numeric_choices:
+                        # choices with no explicit enum: synthesize an enum path and register the
+                        # numeric choices as project enums (canvas.js parity).
+                        enum_path = ns + '.' + func + '.' + key
+                        for cname, cval in numeric_choices.items():
+                            enums.register_choice([ns, func, key, cname], cval)
 
                 pd = ParamDef()
                 pd.name = key

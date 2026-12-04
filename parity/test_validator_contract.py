@@ -1335,6 +1335,72 @@ class ValidatorContractTests(unittest.TestCase):
         mixed = parse(lex("search synth\nlet a = midi(1, channel: 2)"))
         self.assertEqual(mixed["vars"][0]["expr"]["channel"]["value"], 2)
 
+    def test_string_choice_identifiers_resolve_and_do_not_pollute_numeric_enums(self):
+        registry = EffectRegistry.load_from_directory()
+        text_op = registry.get_op("filter.text")
+        by_name = {arg.name: arg for arg in text_op.args}
+        self.assertEqual(
+            by_name["font"].choices,
+            {
+                "nunito": "Nunito",
+                "sansSerif": "sans-serif",
+                "serif": "serif",
+                "monospace": "monospace",
+                "cursive": "cursive",
+                "fantasy": "fantasy",
+            },
+        )
+        self.assertEqual(
+            by_name["justify"].choices,
+            {"left": "left", "center": "center", "right": "right"},
+        )
+        self.assertIsNone(by_name["font"].enum_path)
+        self.assertIsNone(by_name["justify"].enum_path)
+
+        for key, expected in (
+            ("nunito", "Nunito"),
+            ("sansSerif", "sans-serif"),
+            ("serif", "serif"),
+            ("monospace", "monospace"),
+            ("cursive", "cursive"),
+            ("fantasy", "fantasy"),
+        ):
+            with self.subTest(font=key):
+                res = validate_dsl(
+                    f'search synth, filter\nsolid().text(text: "hi", font: {key}).write(o0)\nrender(o0)\n'
+                )
+                self.assertEqual([], res["diagnostics"])
+                self.assertEqual(expected, res["plans"][0]["chain"][1]["args"]["font"])
+
+        for key in ("left", "center", "right"):
+            with self.subTest(justify=key):
+                res = validate_dsl(
+                    f'search synth, filter\nsolid().text(text: "hi", justify: {key}).write(o0)\nrender(o0)\n'
+                )
+                self.assertEqual([], res["diagnostics"])
+                self.assertEqual(key, res["plans"][0]["chain"][1]["args"]["justify"])
+
+        # Unknown bare identifiers still emit S001 and fall back to default.
+        for param, default in (("font", "Nunito"), ("justify", "center")):
+            with self.subTest(invalid_param=param):
+                res = validate_dsl(
+                    f'search synth, filter\nsolid().text(text: "hi", {param}: bogus).write(o0)\nrender(o0)\n'
+                )
+                self.assertEqual(
+                    [("S001", f"Invalid choice 'bogus' for string parameter '{param}'", "bogus")],
+                    [(d["code"], d["message"], d.get("identifier")) for d in res["diagnostics"]],
+                )
+                self.assertEqual(default, res["plans"][0]["chain"][1]["args"][param])
+
+        # String choices never register as numeric project enums (must not crash numeric clamping).
+        numeric_ref = validate_dsl(
+            "search synth\nnoise(scaleX: filter.text.font.sansSerif).write(o0)\nrender(o0)\n"
+        )
+        self.assertEqual(
+            ["S001"],
+            [d["code"] for d in numeric_ref["diagnostics"]],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
