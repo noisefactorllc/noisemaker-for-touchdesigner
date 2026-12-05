@@ -102,6 +102,10 @@ def _arg_to_uniform(arg):
         return None
     if _is_surface(arg) and _is_colormode_surface_kind(arg['kind']):
         return None
+    if isinstance(arg, dict) and 'value' in arg:
+        # Reference expander.js (`isObjectArg && arg.value !== undefined ? arg.value : arg`):
+        # a let-bound read ({"_varRef", "value"}) contributes its clamped value — null included.
+        return arg['value']
     return arg
 
 
@@ -551,7 +555,13 @@ class _Expander:
                 value = _num_default(def_)
                 if global_name in step['args']:
                     av = step['args'][global_name]
-                    if isinstance(av, bool):
+                    if isinstance(av, dict) and 'value' in av:
+                        # Reference expander.js define selection unwraps a let-bound read and
+                        # distinguishes an explicit null (define omitted) from absence (default).
+                        av = av['value']
+                    if av is None:
+                        value = None
+                    elif isinstance(av, bool):
                         value = 1 if av else 0
                     elif _is_number(av):
                         value = av
@@ -697,9 +707,9 @@ class _Expander:
                 continue
             if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
                 continue
-            v = _arg_to_uniform(arg)
-            if v is not None:
-                pipe[uniform_name] = v
+            # Reference expander.js assigns every non-texture arg, null included — an
+            # explicit null uniform must override the declared default.
+            pipe[uniform_name] = _arg_to_uniform(arg)
 
     # --- per-pass expansion (reference/03 §4.9) -------------------------
 
@@ -710,12 +720,21 @@ class _Expander:
             return
 
         define_keys = set()
+        null_defines = {}
         globals_ = effect_def.globals
         if isinstance(globals_, dict):
             for gk, gv in globals_.items():
                 if _str_of(gv, 'define') is None:
                     continue
                 define_keys.add(gk)
+                if gk in step['args']:
+                    av = step['args'][gk]
+                    if isinstance(av, dict) and 'value' in av:
+                        av = av['value']
+                    if av is None:
+                        # The reference exporter promotes a null define uniform to 0 in the
+                        # pass defines, while the program entry and its suffix omit it.
+                        null_defines[_str_of(gv, 'define')] = 0
                 un = _str_of(gv, 'uniform')
                 if un is not None:
                     define_keys.add(un)
@@ -771,7 +790,7 @@ class _Expander:
                 'clear': None,
                 'viewport': pass_def.get('viewport'),
                 'repeat': None,
-                'defines': dict(defines),
+                'defines': {**defines, **null_defines},
                 'conditions': pass_def.get('conditions'),
                 'uniforms': {},
                 'uniformSpecs': {},
@@ -858,9 +877,9 @@ class _Expander:
                 if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
                     continue
                 v = _arg_to_uniform(arg)
-                if v is not None:
-                    p['uniforms'][uniform_name] = v
-                    pipe[uniform_name] = v
+                # Reference expander.js assigns every non-texture arg, null included.
+                p['uniforms'][uniform_name] = v
+                pipe[uniform_name] = v
 
             # pass-level uniform wiring (step 8)
             pass_uniforms = pass_def.get('uniforms')

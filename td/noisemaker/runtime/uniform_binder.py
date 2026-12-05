@@ -20,6 +20,11 @@ Two things to CONFIRM at bring-up (Task 2.3) — localized to this module if the
 VEC_COMPONENTS = ('valuex', 'valuey', 'valuez', 'valuew')
 
 
+def _float_component(value, default=0.0):
+    """Null numeric components convert at the upload boundary (reference WebGL2 binding)."""
+    return default if value is None else float(value)
+
+
 def declared_uniform_names(frag_text):
     """Scalar/vector uniform names declared in a .frag (samplers excluded) — so we bind only
     what the shader uses and keep the Vectors slot count minimal. Array uniforms (`name[N]`) are
@@ -65,7 +70,7 @@ def pack_uniforms_with_layout(uniforms, layout):
             packed[base] = float(value)
         elif isinstance(value, (list, tuple)):
             for i in range(min(len(value), len(comps))):
-                packed[slot * 4 + comp_off[comps[i]]] = float(value[i])
+                packed[slot * 4 + comp_off[comps[i]]] = _float_component(value[i])
     return packed
 
 
@@ -105,12 +110,16 @@ def bind_uniform_array(glsl_top, name, packed):
 
 def _as_components(value):
     """Normalize a uniform value to a list of 1–4 floats."""
+    if value is None:
+        return [0.0]
     if isinstance(value, bool):
         return [1.0 if value else 0.0]
     if isinstance(value, (int, float)):
         return [float(value)]
     if isinstance(value, (list, tuple)):
-        comps = [float(x) for x in value][:4]
+        # WebGL2 vector binding defaults a null w component to one.
+        comps = [_float_component(x, 1.0 if i == 3 else 0.0)
+                 for i, x in enumerate(value)][:4]
         return comps or [0.0]
     # Unknown (e.g. an unresolved oscillator object) — skip rather than crash.
     return None
@@ -144,7 +153,7 @@ def bind_uniforms(glsl_top, values):
     for name, value in values.items():
         order = _matrix_order(value)
         if order:
-            matrices.append((name, order, [float(x) for x in value]))
+            matrices.append((name, order, [_float_component(x) for x in value]))
             continue
         comps = _as_components(value)
         if comps is not None:
