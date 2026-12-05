@@ -115,26 +115,61 @@ VPY="$VENV/bin/python"
 export PATH="$VENV/bin:$PATH"
 "$VPY" -c 'import numpy, sys; print("venv:", sys.executable, sys.version.split()[0], "numpy", numpy.__version__)'
 
-echo "== reference checkout"
-git -c init.defaultBranch=main init --quiet "$REF"
-fetched=0
-for attempt in 1 2 3; do
-  if git -C "$REF" fetch --quiet --depth 1 "$NM_REFERENCE_REPO" "$REF_SHA"; then
-    fetched=1
-    break
-  fi
-  echo "fetch attempt $attempt failed"
-  if [[ $attempt -lt 3 ]]; then sleep $((attempt * 5)); fi
-done
-if [[ $fetched -ne 1 ]]; then
-  pin_hint
-  fail "cannot fetch $REF_SHA from $NM_REFERENCE_REPO"
+# The gates' program set: parity/corpus/*.dsl + parity/programs/*.dsl. When
+# NM_CHANGED_FILES is set, only programs that exercise the changed paths run:
+# a changed .dsl program runs on itself; a change under td/noisemaker/compiler/
+# (the shared parser/validator), to a gate script (parity/compiler/check_*.py),
+# to a reference dump tool (tools/dump-*.mjs, which feeds every gate), or to the
+# gate runner itself exercises every program; a change to an effect
+# definition (td/noisemaker/effects/) exercises the programs that call that
+# effect; other changed files (shaders, tests) exercise no DSL program, so the
+# gates are skipped. With the variable unset the full set runs.
+GATE_FILES=()
+while IFS= read -r f; do GATE_FILES+=("$f"); done < <("$VPY" <<'PY'
+import os
+import sys
+sys.path.insert(0, 'parity')
+import nm_changed_files
+changed = [l.strip() for l in os.environ.get('NM_CHANGED_FILES', '').splitlines() if l.strip()]
+selected = nm_changed_files.select_gate_programs(changed)
+if selected:
+    print('\n'.join(selected))
+PY
+)
+EXPECTED="${#GATE_FILES[@]}"
+GATES_SKIPPED=0
+if [[ "$EXPECTED" -eq 0 && -n "${NM_CHANGED_FILES:-}" ]]; then
+  echo "== compiler gates: no DSL program exercises the changed paths; skipped"
+  GATES_SKIPPED=1
+elif [[ "$EXPECTED" -eq 0 ]]; then
+  fail "no DSL programs found under parity/corpus or parity/programs"
 fi
-git -C "$REF" config core.symlinks false
-git -C "$REF" -c core.symlinks=false -c advice.detachedHead=false checkout --quiet FETCH_HEAD
-GOT_SHA="$(git -C "$REF" rev-parse HEAD)"
-[[ "$GOT_SHA" == "$REF_SHA" ]] || fail "reference checkout is $GOT_SHA, expected $REF_SHA"
-echo "reference checked out at $GOT_SHA"
+
+# The reference checkout feeds only the compiler gates. Skip its fetch when the
+# gates are skipped (changed-path runs whose paths no DSL program exercises):
+# every unit test still runs, and the whole-suite run keeps its full setup.
+if [[ "$GATES_SKIPPED" -eq 0 ]]; then
+  echo "== reference checkout"
+  git -c init.defaultBranch=main init --quiet "$REF"
+  fetched=0
+  for attempt in 1 2 3; do
+    if git -C "$REF" fetch --quiet --depth 1 "$NM_REFERENCE_REPO" "$REF_SHA"; then
+      fetched=1
+      break
+    fi
+    echo "fetch attempt $attempt failed"
+    if [[ $attempt -lt 3 ]]; then sleep $((attempt * 5)); fi
+  done
+  if [[ $fetched -ne 1 ]]; then
+    pin_hint
+    fail "cannot fetch $REF_SHA from $NM_REFERENCE_REPO"
+  fi
+  git -C "$REF" config core.symlinks false
+  git -C "$REF" -c core.symlinks=false -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+  GOT_SHA="$(git -C "$REF" rev-parse HEAD)"
+  [[ "$GOT_SHA" == "$REF_SHA" ]] || fail "reference checkout is $GOT_SHA, expected $REF_SHA"
+  echo "reference checked out at $GOT_SHA"
+fi
 
 # The unit phase runs in the background, in parallel with the compiler gates:
 # the operator limit is one invocation within 300 seconds, and the full gate
@@ -220,36 +255,6 @@ PY
   echo "$?" > "$LOGS/unit.rc"
 ) > "$LOGS/unit.log" 2>&1 &
 UNIT_PID=$!
-
-# The gates' program set: parity/corpus/*.dsl + parity/programs/*.dsl. When
-# NM_CHANGED_FILES is set, only programs that exercise the changed paths run:
-# a changed .dsl program runs on itself; a change under td/noisemaker/compiler/
-# (the shared parser/validator), to a gate script (parity/compiler/check_*.py),
-# to a reference dump tool (tools/dump-*.mjs, which feeds every gate), or to the
-# gate runner itself exercises every program; a change to an effect
-# definition (td/noisemaker/effects/) exercises the programs that call that
-# effect; other changed files (shaders, tests) exercise no DSL program, so the
-# gates are skipped. With the variable unset the full set runs.
-GATE_FILES=()
-while IFS= read -r f; do GATE_FILES+=("$f"); done < <("$VPY" - <<'PY'
-import os
-import sys
-sys.path.insert(0, 'parity')
-import nm_changed_files
-changed = [l.strip() for l in os.environ.get('NM_CHANGED_FILES', '').splitlines() if l.strip()]
-selected = nm_changed_files.select_gate_programs(changed)
-if selected:
-    print('\n'.join(selected))
-PY
-)
-EXPECTED="${#GATE_FILES[@]}"
-GATES_SKIPPED=0
-if [[ "$EXPECTED" -eq 0 && -n "${NM_CHANGED_FILES:-}" ]]; then
-  echo "== compiler gates: no DSL program exercises the changed paths; skipped"
-  GATES_SKIPPED=1
-elif [[ "$EXPECTED" -eq 0 ]]; then
-  fail "no DSL programs found under parity/corpus or parity/programs"
-fi
 
 # Each gate runs in its own background job writing to its own log; the wait
 # below bounds the worker count at one unit phase plus three gates. Exit codes
