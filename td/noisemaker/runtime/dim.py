@@ -92,9 +92,7 @@ def _js_pow(base, exp):
 
 def resolve_dimension(spec, screen_size, uniforms=None):
     """Resolve a Dim spec to a concrete int pixel size. `screen_size` is the axis
-    size (width for width, height for height). `uniforms` supplies `{param}` lookups.
-    Degenerate `{screenDivide}` specs return the reference's JS number instead of
-    an int: +/-Infinity for a zero divisor, NaN for an uncoercible one."""
+    size (width for width, height for height). `uniforms` supplies `{param}` lookups."""
     uniforms = uniforms or {}
 
     # 1. number -> max(1, floor)
