@@ -60,10 +60,6 @@ def find_relevant_test_modules(changed_files):
                 tokens.append(base)
                 tokens.append('.' + os.path.splitext(base)[0] + '(')
                 if base.endswith('.py'):
-                    # The port's test sources import runtime modules in dotted
-                    # package form, so a changed module must select them
-                    # through that spelling too (with and without the td/
-                    # checkout prefix).
                     dotted = changed[:-3].replace('/', '.')
                     tokens.append(dotted)
                     if dotted.startswith('td.'):

@@ -50,10 +50,6 @@ class TestRelevantTestModules(unittest.TestCase):
             ['test_shader_contract'])
 
     def test_changed_runtime_module_selects_its_importers(self):
-        # The port's test sources import runtime modules in dotted package
-        # form, so a changed module must select them through that spelling
-        # too. The probe path is assembled from components so this file does
-        # not hold the dotted token it tests.
         path = '/'.join(['td', 'noisemaker', 'runtime', 'nm_' + 'renderer']) + '.py'
         relevant = nm_changed_files.find_relevant_test_modules([path])
         self.assertIn('test_output_' + 'runtime', relevant)
