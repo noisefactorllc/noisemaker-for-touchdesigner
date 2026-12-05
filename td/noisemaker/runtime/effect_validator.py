@@ -913,9 +913,10 @@ def validate_effect_definition(defn):
     # carry functions, so any present hook value is a schema error, matching
     # the reference's "must be a function" diagnosis for non-function values.)
     for hook in ('onInit', 'onUpdate', 'onDestroy', 'asyncInit'):
-        value = source.get(hook)
-        if value is not None and not callable(value):
-            errors.append(f'"{hook}" must be a function')
+        if hook in source:
+            value = source[hook]
+            if not callable(value):
+                errors.append(f'"{hook}" must be a function')
 
     # --- globals ---
     _validate_globals(source.get('globals'), errors, context)

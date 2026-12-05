@@ -200,6 +200,7 @@ class TestEffectValidator(unittest.TestCase):
             lambda d: d.update(onUpdate=42),
             lambda d: d.update(onDestroy={}),
             lambda d: d.update(asyncInit=True),
+            lambda d: d.update(onInit=None),
             lambda d: d.update(shaders='inline'),
             lambda d: d.update(shaders={'main': 'source'}),
             lambda d: d.update(deprecatedBy=5),
