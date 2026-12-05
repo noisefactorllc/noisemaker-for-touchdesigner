@@ -124,10 +124,26 @@ class NMRenderer:
 
     # -- internal ----------------------------------------------------------
     def _build(self, graph):
+        # Candidate-first swap (the reference's swapGraph contract): the replacement
+        # builds BEFORE the accepted pipeline is touched. A failed build refuses the
+        # swap — the accepted graph stays installed and current, and only the
+        # candidate's own partial operators are reclaimed.
+        candidate = Pipeline(self.owner, self.shaders_root, width=self.width, height=self.height,
+                             time=self.time, midi_state=self._midi_state,
+                             audio_state=self._audio_state)
+        try:
+            candidate.build(graph)
+        except BaseException:
+            try:
+                candidate.teardown()
+            except Exception:
+                pass
+            raise
         if self.pipeline is not None:
-            self.pipeline.teardown()
+            try:
+                self.pipeline.teardown()
+            except Exception:
+                pass
         self._graph = graph
-        self.pipeline = Pipeline(self.owner, self.shaders_root, width=self.width, height=self.height,
-                                 time=self.time, midi_state=self._midi_state,
-                                 audio_state=self._audio_state)
-        return self.pipeline.build(graph)
+        self.pipeline = candidate
+        return candidate.output

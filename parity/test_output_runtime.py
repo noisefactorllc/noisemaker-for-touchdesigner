@@ -561,6 +561,54 @@ class PipelineAndRendererTests(unittest.TestCase):
         renderer.pipeline.set_audio_state.assert_called_once_with(audio)
         renderer.pipeline.set_time.assert_called_once_with(0.75)
 
+    def _swap_renderer(self, accepted_pipeline, accepted_graph):
+        renderer = NMRenderer.__new__(NMRenderer)
+        renderer.pipeline = accepted_pipeline
+        renderer._graph = accepted_graph
+        renderer.owner = "owner"
+        renderer.shaders_root = "shaders"
+        renderer.width = 256
+        renderer.height = 256
+        renderer.time = 0.25
+        renderer._midi_state = None
+        renderer._audio_state = None
+        return renderer
+
+    def test_renderer_build_swaps_only_after_the_candidate_builds(self):
+        accepted = mock.Mock()
+        candidate = mock.Mock()
+        candidate.output = object()
+        renderer = self._swap_renderer(accepted, "accepted-graph")
+        order = []
+        accepted.teardown.side_effect = lambda: order.append("accepted-teardown")
+        candidate.build.side_effect = lambda graph: order.append("candidate-build")
+
+        with mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                        mock.Mock(return_value=candidate)) as pipeline_cls:
+            output = renderer._build("candidate-graph")
+
+        pipeline_cls.assert_called_once()
+        self.assertEqual(order, ["candidate-build", "accepted-teardown"])
+        self.assertIs(renderer.pipeline, candidate)
+        self.assertEqual("candidate-graph", renderer._graph)
+        self.assertIs(output, candidate.output)
+
+    def test_renderer_build_refusal_keeps_the_accepted_pipeline_and_reclaims_the_candidate(self):
+        accepted = mock.Mock()
+        candidate = mock.Mock()
+        renderer = self._swap_renderer(accepted, "accepted-graph")
+        candidate.build.side_effect = RuntimeError("candidate build failed")
+
+        with mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                        mock.Mock(return_value=candidate)):
+            with self.assertRaises(RuntimeError):
+                renderer._build("candidate-graph")
+
+        candidate.teardown.assert_called_once()
+        accepted.teardown.assert_not_called()
+        self.assertIs(renderer.pipeline, accepted)
+        self.assertEqual("accepted-graph", renderer._graph)
+
 
 if __name__ == "__main__":
     unittest.main()
