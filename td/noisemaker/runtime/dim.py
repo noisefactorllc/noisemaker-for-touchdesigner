@@ -13,7 +13,32 @@ import math
 
 def _js_round(x):
     # JS Math.round: round half toward +Infinity (NOT Python round-half-even).
+    # NaN and +/-Infinity pass through (Python floor would raise instead).
+    if math.isnan(x):
+        return float('nan')
+    if math.isinf(x):
+        return x
     return int(math.floor(x + 0.5))
+
+
+def _js_max(a, b):
+    # JS Math.max: NaN propagates (Python max() returns the other operand).
+    if math.isnan(a) or math.isnan(b):
+        return float('nan')
+    return max(a, b)
+
+
+def _js_div(numerator, denominator):
+    """JS `/` on Number()-coerced operands, without Python ZeroDivisionError."""
+    n = _js_number(numerator)
+    d = _js_number(denominator)
+    if math.isnan(n) or math.isnan(d):
+        return float('nan')
+    if d == 0.0:
+        if n == 0.0:
+            return float('nan')
+        return math.copysign(float('inf'), math.copysign(1.0, n) * math.copysign(1.0, d))
+    return n / d
 
 
 def _nullish(value, fallback):
@@ -67,7 +92,9 @@ def _js_pow(base, exp):
 
 def resolve_dimension(spec, screen_size, uniforms=None):
     """Resolve a Dim spec to a concrete int pixel size. `screen_size` is the axis
-    size (width for width, height for height). `uniforms` supplies `{param}` lookups."""
+    size (width for width, height for height). `uniforms` supplies `{param}` lookups.
+    Degenerate `{screenDivide}` specs return the reference's JS number instead of
+    an int: +/-Infinity for a zero divisor, NaN for an uncoercible one."""
     uniforms = uniforms or {}
 
     # 1. number -> max(1, floor)
@@ -118,16 +145,13 @@ def resolve_dimension(spec, screen_size, uniforms=None):
             return max(1, int(math.floor(final_val)))
 
         if spec.get('screenDivide') is not None:
-            raw_divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
-            divisor = _js_number(raw_divisor)
-            if not math.isfinite(divisor) or divisor == 0.0:
-                divisor = _js_number(_nullish(spec.get('default'), 1))
-            if not math.isfinite(divisor) or divisor == 0.0:
-                return max(1, int(screen_size))
-            ratio = screen_size / divisor
-            if not math.isfinite(ratio):
-                return max(1, int(screen_size))
-            return max(1, _js_round(ratio))  # NOTE: round, not floor
+            divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
+            if not math.isfinite(_js_number(divisor)):
+                divisor = _nullish(spec.get('default'), 1)
+            # The fallback keeps the spec default RAW (JS `?? 1`), so a
+            # non-numeric default divides as NaN and a zero divisor divides
+            # as +/-Infinity — exactly like `Math.round(screenSize / divisor)`.
+            return _js_max(1, _js_round(_js_div(screen_size, divisor)))  # NOTE: round, not floor
 
         if spec.get('scale') is not None:
             computed = int(math.floor(screen_size * spec['scale']))

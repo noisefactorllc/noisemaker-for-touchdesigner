@@ -11,6 +11,7 @@ The engine-global checks pin `aspectInv`/`invFullResolution` (reference/04
 §10.1), the CPU-computed reciprocals shaders multiply by instead of dividing.
 """
 
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -97,14 +98,18 @@ class ResolveDimensionTests(unittest.TestCase):
             resolve_dimension({'screenDivide': 'zoom', 'default': 4}, 256, {'zoom': '2'}),
             128,
         )
-        # Zero screenDivide falls back cleanly without raising ZeroDivisionError.
+        # Zero screenDivide divides to Infinity like the reference, without ZeroDivisionError.
         self.assertEqual(
             resolve_dimension({'screenDivide': 'zoom', 'default': 4}, 256, {'zoom': 0}),
-            64,
+            float('inf'),
         )
         self.assertEqual(
             resolve_dimension({'screenDivide': 'zoom', 'default': 0}, 256, {'zoom': 0}),
-            256,
+            float('inf'),
+        )
+        # The fallback keeps the spec default raw: a non-numeric default divides as NaN.
+        self.assertTrue(
+            math.isnan(resolve_dimension({'screenDivide': 'zoom', 'default': 'slow'}, 256, {})),
         )
 
 
