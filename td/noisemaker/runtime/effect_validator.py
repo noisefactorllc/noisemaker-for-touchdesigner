@@ -47,9 +47,9 @@ UI_KEYS = ['label', 'control', 'category', 'hidden', 'hint', 'format',
 ENABLED_BY_OPS = ['eq', 'neq', 'lt', 'gt', 'gte', 'lte', 'in', 'notIn']
 
 GLOBAL_SPEC_KEYS = [
-    'type', 'default', 'uniform', 'define', 'choices', 'enum',
+    'type', 'default', 'uniform', 'define', 'choices', 'enum', 'displayOrder',
     'min', 'max', 'step', 'zero', 'randMin', 'randMax', 'randChance', 'randChoices',
-    'colorModeUniform', 'ui',
+    'colorModeUniform', 'inheritsSeed', 'unset', 'ui',
 ]
 
 PASS_KEYS = [

@@ -515,6 +515,14 @@ class Contracts2xTests(unittest.TestCase):
         bad_cg = dict(valid_v2, cooperatingGroups='not-a-list')
         self.assertTrue(effect_validator.validate_effect_definition(bad_cg))
 
+        # 2.x global metadata fields: displayOrder, inheritsSeed, unset
+        with_global_meta = dict(valid_v2, globals={
+            'mode': {'type': 'int', 'default': 0, 'choices': {'a': 0, 'b': 1}, 'displayOrder': ['a', 'b'], 'uniform': 'mode'},
+            'seed': {'type': 'int', 'default': 1, 'min': 1, 'max': 100, 'inheritsSeed': True, 'uniform': 'seed'},
+            'tex': {'type': 'surface', 'default': 'none', 'unset': 'black'},
+        })
+        self.assertEqual([], effect_validator.validate_effect_definition(with_global_meta))
+
     def test_emitter_state_size_preserved_on_2x_and_legacy_under_shaders_1(self):
         emit_def = {
             'name': 'emitSt',
