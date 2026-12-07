@@ -10,6 +10,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
 
 from noisemaker.compiler import compile_dsl
+from noisemaker.compiler.dsl_compiler import CompileError
+from noisemaker.compiler.lang.effect_registry import EffectRegistry
+from noisemaker.compiler.lang.expander import expand
 from noisemaker.runtime import uniform_binder
 
 
@@ -24,7 +27,6 @@ class NullExpansionTests(unittest.TestCase):
     def test_null_uniforms_survive_nonfinite_let_bindings(self):
         for expression in ('1 / 0', '-1 / 0', '0 / 0'):
             for call, effect, parameter in (
-                ('noise(speed: x)', 'noise', 'speed'),
                 ('noise().adjust(brightness: x)', 'adjust', 'brightness'),
                 ('noise().adjust(rotation: x)', 'adjust', 'rotation'),
             ):
@@ -33,15 +35,30 @@ class NullExpansionTests(unittest.TestCase):
                     uniforms = self.effect_pass(graph, effect)['uniforms']
                     self.assertIn(parameter, uniforms)
                     self.assertIsNone(uniforms[parameter])
+            # Discrete int parameter rejects non-finite let binding with S016.
+            with self.subTest(expression=expression, parameter='speed'):
+                with self.assertRaises(CompileError) as ctx:
+                    self.compile('noise(speed: x)', 'let x = %s\n' % expression)
+                self.assertEqual(['S016'], [d['code'] for d in ctx.exception.diagnostics])
 
     def test_null_define_omits_program_suffix_and_normalizes_pass_value(self):
+        # 2.x validator rejects non-finite int loopOffset with S016.
         for expression in ('1 / 0', '-1 / 0', '0 / 0'):
             with self.subTest(expression=expression):
-                graph = self.compile('noise(loopOffset: x)', 'let x = %s\n' % expression)
-                render_pass = self.effect_pass(graph, 'noise')
-                self.assertNotIn('__LOOP_OFFSET_', render_pass['program'])
-                self.assertEqual(0, render_pass['defines']['LOOP_OFFSET'])
-                self.assertNotIn('loopOffset', render_pass['uniforms'])
+                with self.assertRaises(CompileError) as ctx:
+                    self.compile('noise(loopOffset: x)', 'let x = %s\n' % expression)
+                self.assertEqual(['S016'], [d['code'] for d in ctx.exception.diagnostics])
+        # Expander still omits suffix and normalizes an explicit null define to 0.
+        reg = EffectRegistry.load_from_directory()
+        plan = {
+            'plans': [{'chain': [{'op': 'synth.noise', 'args': {'loopOffset': None}, 'from': None, 'temp': 0}],
+                       'write': {'kind': 'output', 'name': 'o0'}, 'write3d': None, 'final': 0, 'states': []}],
+            'render': 'o0',
+        }
+        render_pass = expand(plan, reg)['passes'][0]
+        self.assertNotIn('__LOOP_OFFSET_', render_pass['program'])
+        self.assertEqual(0, render_pass['defines']['LOOP_OFFSET'])
+        self.assertNotIn('loopOffset', render_pass['uniforms'])
 
     def test_absent_and_finite_arguments_keep_defaults_and_values(self):
         for call, effect, parameter, expected in (
@@ -87,11 +104,11 @@ class NullExpansionTests(unittest.TestCase):
                          [getattr(target.par, 'vec0' + c) for c in uniform_binder.VEC_COMPONENTS])
 
     def test_scalar_binding_preserves_explicit_null_as_zero(self):
-        graph = self.compile('noise(speed: x)', 'let x = 1 / 0\n')
-        value = self.effect_pass(graph, 'noise')['uniforms']['speed']
+        graph = self.compile('noise().adjust(brightness: x)', 'let x = 1 / 0\n')
+        value = self.effect_pass(graph, 'adjust')['uniforms']['brightness']
         target = SimpleNamespace(par=SimpleNamespace())
-        self.assertEqual(1, uniform_binder.bind_uniforms(target, {'speed': value}))
-        self.assertEqual('speed', target.par.vec0name)
+        self.assertEqual(1, uniform_binder.bind_uniforms(target, {'brightness': value}))
+        self.assertEqual('brightness', target.par.vec0name)
         self.assertEqual(0, target.par.vec0valuex)
 
     def test_matrix_components_convert_null_without_changing_finite_values(self):

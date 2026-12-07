@@ -94,6 +94,7 @@ class _Parser:
         self._strict_subchain_arguments = self._options.get('subchainArguments') == 'strict'
         self._current = 0
         self._program_search_order = None         # None until `search` parsed
+        self._program_shaders = None              # None unless `shaders` pragma present
         self._program_namespace = {'imports': [], 'default': None}
 
     # --- cursor helpers -------------------------------------------------
@@ -208,6 +209,9 @@ class _Parser:
                     raise self._parser_error_at("P004", "'search' directive must appear before other statements", t)
                 self._parse_search_directive()
                 continue
+            if self._is_shaders_directive_start():
+                self._parse_shaders_directive(plans, vars_, render)
+                continue
             if self._peek().type == T.RENDER:
                 if render is not None:
                     t = self._peek()
@@ -237,6 +241,8 @@ class _Parser:
             while self._peek().type == T.SEMICOLON:
                 self._advance()
 
+        if self._is_shaders_directive_start():
+            self._parse_shaders_directive(plans, vars_, render)
         self._expect(T.EOF, "Expected end of input")
         if not self._program_search_order:
             last = self._tokens[-1] if self._tokens else None
@@ -256,11 +262,61 @@ class _Parser:
             meta['default'] = {'name': d['name'], 'source': d['source'], 'explicit': d['explicit']}
 
         program = {'type': K.Program, 'plans': plans, 'render': render, 'namespace': meta}
+        if self._program_shaders is not None:
+            program['shaders'] = self._program_shaders
         if vars_:
             program['vars'] = vars_
         if trailing_comments:
             program['trailingComments'] = trailing_comments
         return program
+
+    def _is_shaders_directive_start(self):
+        t = self._peek()
+        if t is None or t.type != T.IDENT or t.lexeme != 'shaders':
+            return False
+        nxt = self._token_at(self._current + 1)
+        nxt_type = nxt.type if nxt is not None else None
+        return nxt_type not in (T.LPAREN, T.DOT)
+
+    @staticmethod
+    def _is_valid_shaders_version(version):
+        parts = version.split('.')
+        if not (1 <= len(parts) <= 3):
+            return False
+        if parts[0] != '1':
+            return False
+        for p in parts[1:]:
+            if not (p == '0' or (len(p) > 0 and p[0] != '0' and p.isdigit())):
+                return False
+        return True
+
+    def _parse_shaders_directive(self, plans, vars_, render):
+        t = self._advance()  # consume 'shaders'
+        if self._program_shaders is not None:
+            raise self._parser_error_at("P014", "Only one shaders directive is allowed per program", t)
+        if plans or vars_ or render is not None:
+            raise self._parser_error_at("P014", "'shaders' directive must appear before other statements", t)
+        if self._program_search_order is None:
+            raise self._parser_error_at("P014", "'shaders' directive must follow the search directive", t)
+        first = self._peek()
+        if first.type != T.NUMBER or first.line != t.line:
+            raise self._parser_error_at("P014", "The shaders version must be a 1.x version (1, 1.0, or 1.0.353)", first)
+        prev = self._advance()
+        version = prev.lexeme
+        while (self._peek().type == T.NUMBER
+               and self._peek().lexeme.startswith('.')
+               and self._peek().line == prev.line
+               and self._peek().col == prev.col + len(prev.lexeme)):
+            prev = self._advance()
+            version += prev.lexeme
+        trailing = self._peek()
+        if trailing.line == t.line and trailing.type not in (T.EOF, T.SEMICOLON, T.COMMENT):
+            raise self._parser_error_at("P014", "Unexpected token '%s' in shaders directive" % trailing.lexeme, trailing)
+        if not self._is_valid_shaders_version(version):
+            raise self._parser_error_at("P014", "The shaders version '%s' must be a 1.x version (1, 1.0, or 1.0.353)" % version, first)
+        self._program_shaders = {'value': version, 'loc': ast.loc(t.line, t.col)}
+        while self._peek().type == T.SEMICOLON:
+            self._advance()
 
     def _parse_search_directive(self):
         if self._program_search_order is not None:
@@ -340,6 +396,9 @@ class _Parser:
         if self._peek().type == T.SEARCH:
             t = self._peek()
             raise self._parser_error_at("P004", "'search' directive is only allowed at the start of the program", t)
+        if self._is_shaders_directive_start():
+            t = self._peek()
+            raise self._parser_error_at("P014", "'shaders' directive must appear before other statements", t)
         if self._peek().type == T.LET:
             self._advance()
             name = self._expect(T.IDENT, "Expected identifier").lexeme
@@ -432,6 +491,18 @@ class _Parser:
             calls.append(call)
         return calls
 
+    def _parse_optional_write_id(self):
+        t1 = self._token_at(self._current + 1)
+        t2 = self._token_at(self._current + 2)
+        if (self._peek().type == T.COMMA
+                and t1 is not None and t1.type == T.IDENT and t1.lexeme == '_id'
+                and t2 is not None and t2.type == T.COLON):
+            self._advance()
+            kw = {}
+            self._parse_kwarg(kw)
+            return kw.get('_id')
+        return None
+
     def _parse_write_call(self):
         tok = self._peek()
         token_type = tok.type
@@ -461,8 +532,12 @@ class _Parser:
                     "write() requires an explicit surface reference (e.g., o0, o1, xyz0, vel0, rgba0, mesh0, none)",
                     p,
                 )
+            elem_id = self._parse_optional_write_id()
             self._expect(T.RPAREN, "Expect ')'")
-            return {'type': K.Write, 'surface': surface, 'loc': ast.loc(token_line, token_col)}
+            node = {'type': K.Write, 'surface': surface, 'loc': ast.loc(token_line, token_col)}
+            if elem_id is not None:
+                node['_id'] = elem_id
+            return node
 
         # WRITE3D
         self._advance()
@@ -488,8 +563,12 @@ class _Parser:
         else:
             p = self._peek()
             raise self._parser_error_at("P005", "Expected geo reference in write3d()", p)
+        elem_id = self._parse_optional_write_id()
         self._expect(T.RPAREN, "Expect ')'")
-        return {'type': K.Write3D, 'tex3d': tex3d, 'geo': geo, 'loc': ast.loc(token_line, token_col)}
+        node = {'type': K.Write3D, 'tex3d': tex3d, 'geo': geo, 'loc': ast.loc(token_line, token_col)}
+        if elem_id is not None:
+            node['_id'] = elem_id
+        return node
 
     def _parse_subchain_call(self):
         tok = self._peek()
@@ -653,7 +732,7 @@ class _Parser:
         kwargs = {}
         keyword = False
         positional = False
-        allow_mixed = name_token.lexeme in ("midi", "audio")
+        allow_mixed = name_token.lexeme in ("midi", "audio", "read", "read3d")
         if self._peek().type != T.RPAREN:
             while True:
                 if self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
@@ -703,6 +782,8 @@ class _Parser:
             skip = kwargs.get('_skip') if kwargs is not None else None
             if skip is not None and skip.get('type') == K.Boolean and skip.get('value') is True:
                 node['_skip'] = True
+            if kwargs is not None and '_id' in kwargs:
+                node['_id'] = kwargs['_id']
             return node
         if nm == "read3d":
             tex3d = args[0] if len(args) > 0 else (kwargs.get('tex3d') if kwargs is not None else None)
@@ -711,6 +792,8 @@ class _Parser:
             skip = kwargs.get('_skip') if kwargs is not None else None
             if skip is not None and skip.get('type') == K.Boolean and skip.get('value') is True:
                 node['_skip'] = True
+            if kwargs is not None and '_id' in kwargs:
+                node['_id'] = kwargs['_id']
             return node
         return call
 

@@ -74,7 +74,7 @@ class EffectDefinition:
     __slots__ = ('name', 'namespace', 'func', 'starter', 'globals', 'passes', 'textures',
                  'textures3d', 'shaders', 'uniform_layout', 'uniform_layouts', 'external_texture',
                  'output_tex', 'output_tex3d', 'output_geo', 'output_xyz', 'output_vel',
-                 'output_rgba', 'raw')
+                 'output_rgba', 'cooperating_groups', 'raw')
 
     def __init__(self):
         for s in self.__slots__:
@@ -231,7 +231,18 @@ class EffectRegistry:
         e.func = _str(definition, 'func')
         e.starter = self._derive_starter(definition)
         e.globals = definition.get('globals')
-        e.passes = definition.get('passes')
+        raw_passes = definition.get('passes')
+        if definition.get('format') == 'noisemaker-portable-effect' and isinstance(raw_passes, dict):
+            norm_passes = []
+            for pname, pspec in raw_passes.items():
+                if isinstance(pspec, dict):
+                    p = dict(pspec)
+                    if 'name' not in p:
+                        p['name'] = pname
+                    norm_passes.append(p)
+            e.passes = norm_passes
+        else:
+            e.passes = raw_passes
         e.textures = definition.get('textures')
         e.textures3d = definition.get('textures3d')
         e.shaders = definition.get('shaders')
@@ -244,6 +255,8 @@ class EffectRegistry:
         e.output_xyz = _str(definition, 'outputXyz')
         e.output_vel = _str(definition, 'outputVel')
         e.output_rgba = _str(definition, 'outputRgba')
+        cg = definition.get('cooperatingGroups')
+        e.cooperating_groups = cg if isinstance(cg, list) else None
         e.raw = definition
 
         ns = e.namespace
@@ -341,9 +354,13 @@ class EffectRegistry:
     @staticmethod
     def _reads_pipeline_input(definition):
         passes = definition.get('passes')
-        if not isinstance(passes, list):
+        if isinstance(passes, dict):
+            pass_iter = passes.values()
+        elif isinstance(passes, list):
+            pass_iter = passes
+        else:
             return False  # no passes => starter
-        for p in passes:
+        for p in pass_iter:
             if not isinstance(p, dict):
                 continue
             inputs = p.get('inputs')

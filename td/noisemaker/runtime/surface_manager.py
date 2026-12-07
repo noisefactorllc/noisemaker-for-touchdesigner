@@ -34,7 +34,7 @@ def _in_td():
         return False
 
 
-_STATE_NODE_RE = re.compile(r'^(xyz|vel|rgba|points_trail)_node_\d+$')
+_STATE_NODE_RE = re.compile(r'^(xyz|vel|rgba|points_trail|life_data|[a-z]+_base_color)_(?:node_\d+|id_[A-Za-z][A-Za-z0-9_]*@.+)$')
 
 
 def parse_global_name(tex_id):

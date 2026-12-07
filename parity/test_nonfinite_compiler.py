@@ -49,17 +49,18 @@ class NonFiniteCompilerTests(unittest.TestCase):
 
     def test_let_nonfinite_clones_to_null_before_numeric_clamping(self):
         for expression in ('1 / 0', '-1 / 0', '0 / 0'):
-            for parameter, expected in (('scaleX', 1), ('octaves', 1), ('speed', None), ('loopOffset', None)):
+            with self.subTest(expression=expression, parameter='scaleX'):
+                result = self.compile('noise(scaleX: x)', 'let x = %s\n' % expression)
+                self.assertEqual(1, self.value(result, 'scaleX'))
+                self.assertEqual([('S002', "Argument out of range for 'scaleX' in noise() "
+                                  '(got null, clamped to 1)', '[Number]')],
+                                 [(d['code'], d['message'], d['identifier']) for d in result['diagnostics']])
+            # 2.x discrete integer contract: non-finite/null int args emit S016 and fall back to default.
+            for parameter, default_val in (('octaves', 2), ('speed', 25), ('loopOffset', 300)):
                 with self.subTest(expression=expression, parameter=parameter):
                     result = self.compile('noise(%s: x)' % parameter, 'let x = %s\n' % expression)
-                    self.assertEqual(expected, self.value(result, parameter))
-                    diagnostics = result['diagnostics']
-                    if expected is None:
-                        self.assertEqual([], diagnostics)
-                    else:
-                        self.assertEqual([('S002', "Argument out of range for '%s' in noise() "
-                                          '(got null, clamped to 1)' % parameter, '[Number]')],
-                                         [(d['code'], d['message'], d['identifier']) for d in diagnostics])
+                    self.assertEqual(default_val, self.value(result, parameter))
+                    self.assertEqual(['S016'], [d['code'] for d in result['diagnostics']])
 
     def test_let_clone_reaches_boolean_color_vector_and_array_paths(self):
         cases = (
@@ -78,15 +79,23 @@ class NonFiniteCompilerTests(unittest.TestCase):
         self.assertEqual([('S002', '[Number]')], [(d['code'], d['identifier']) for d in color['diagnostics']])
 
     def test_zero_sign_and_finite_controls(self):
+        # Float parameter preserves -0.0 and fractional quotients verbatim.
         for expression, expected in (('-0', -0.0), ('2 / 4', 0.5), ('-4 / 2', -2.0)):
             with self.subTest(expression=expression):
-                result = self.compile('noise(speed: %s)' % expression)
-                actual = self.value(result, 'speed')
+                result = self.compile('noise().adjust(rotation: %s)' % expression)
+                actual = self.value(result, 'rotation')
                 self.assertEqual(expected, actual)
                 self.assertEqual(math.copysign(1, expected), math.copysign(1, actual))
                 self.assertEqual([], result['diagnostics'])
-        cloned = self.compile('noise(speed: x)', 'let z = -0\nlet x = z\n')
-        self.assertEqual(1, math.copysign(1, self.value(cloned, 'speed')))
+        # Discrete integer parameter normalizes -0 to 0 and rounds halves toward +inf.
+        for expression, expected in (('-0', 0), ('2 / 4', 1), ('-4 / 2', -2)):
+            with self.subTest(int_expression=expression):
+                result = self.compile('noise(speed: %s)' % expression)
+                actual = self.value(result, 'speed')
+                self.assertEqual(expected, actual)
+                self.assertEqual([], result['diagnostics'])
+        cloned = self.compile('noise().adjust(rotation: x)', 'let z = -0\nlet x = z\n')
+        self.assertEqual(1, math.copysign(1, self.value(cloned, 'rotation')))
         self.assertEqual([], cloned['diagnostics'])
         chained = self.compile('noise(scaleX: x)', 'let z = 1 / 0\nlet x = z\n')
         self.assertEqual(1, self.value(chained, 'scaleX'))
@@ -97,12 +106,12 @@ class NonFiniteCompilerTests(unittest.TestCase):
                 result = self.compile('noise().adjust(brightness: x)', 'let x = %s\n' % expression)
                 self.assertIsNone(self.value(result, 'brightness'))
                 self.assertEqual([], result['diagnostics'])
-        infinite = self.compile('noise(loopOffset: 1 / 0)')
-        self.assertEqual(math.inf, self.value(infinite, 'loopOffset'))
-        self.assertEqual([], infinite['diagnostics'])
-        nan = self.compile('noise(loopOffset: 0 / 0)')
-        self.assertTrue(math.isnan(self.value(nan, 'loopOffset')))
-        self.assertEqual([('S002', '[Number]')], [(d['code'], d['identifier']) for d in nan['diagnostics']])
+        # Integer parameter loopOffset rejects non-finite values with S016 and falls back to default (300).
+        for expr in ('1 / 0', '0 / 0'):
+            with self.subTest(loopOffset=expr):
+                res = self.compile('noise(loopOffset: %s)' % expr)
+                self.assertEqual(300, self.value(res, 'loopOffset'))
+                self.assertEqual(['S016'], [d['code'] for d in res['diagnostics']])
 
 
 if __name__ == '__main__':

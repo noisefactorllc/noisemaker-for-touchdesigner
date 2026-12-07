@@ -1172,8 +1172,10 @@ def _defines_for_pass(p):
 
 
 def _assemble_effect_source(frag_text, defines):
-    """Prepend define overrides without modifying the original fragment source."""
-    bool_keys = _bool_define_keys(frag_text)
+    """Expand shared #includes and prepend define overrides without modifying original source."""
+    from .shader_includes import expand_shader_includes
+    expanded = expand_shader_includes(frag_text)
+    bool_keys = _bool_define_keys(expanded)
     header = ''.join(
         '#define %s %s\n' % (
             key,
@@ -1182,7 +1184,7 @@ def _assemble_effect_source(frag_text, defines):
         )
         for key, value in defines.items()
     )
-    return header + frag_text
+    return header + expanded
 
 
 def _try(fn):

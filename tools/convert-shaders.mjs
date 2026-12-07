@@ -49,9 +49,72 @@ import { referenceRoot } from './reference-root.mjs'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const REFERENCE_ROOT = referenceRoot()
 const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+const SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
 const OUT_DIR = process.env.NM_OUT_DIR
   ? resolve(process.env.NM_OUT_DIR)
   : resolve(__dirname, '..', 'td', 'noisemaker', 'shaders', 'effects')
+
+const SHARED_INCLUDE_TARGET_RE = /^shared\/([A-Za-z0-9_-]+\.glsl)$/
+
+function expandSharedIncludes (src, stack = new Set()) {
+  if (!src.includes('#') || !src.includes('include')) return src
+  let out = ''
+  let i = 0
+  const n = src.length
+  let atLineStart = true
+  let inBlock = false
+  let chunkStart = 0
+  while (i < n) {
+    const c = src[i]
+    const d = src[i + 1] || ''
+    if (inBlock) {
+      if (c === '*' && d === '/') { inBlock = false; i += 2 } else { if (c === '\n') atLineStart = true; i++ }
+    } else if (c === '/' && d === '*') {
+      inBlock = true; atLineStart = false; i += 2
+    } else if (c === '/' && d === '/') {
+      const nl = src.indexOf('\n', i + 2)
+      if (nl >= 0) { atLineStart = true; i = nl + 1 } else { i = n }
+    } else if (c === '\n') {
+      atLineStart = true; i++
+    } else if (c === ' ' || c === '\t' || c === '\r') {
+      i++
+    } else if (c === '#' && atLineStart) {
+      const nl = src.indexOf('\n', i)
+      const end = nl >= 0 ? nl : n
+      const raw = src.slice(i, end)
+      if (/^#\s*include(?![A-Za-z0-9_])/.test(raw)) {
+        const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/, '')
+        const m = /^#\s*include\s+"([^"\r\n]+)"\s*$/.exec(stripped)
+        if (!m) throw new Error(`Malformed #include directive: ${raw}`)
+        const target = m[1]
+        const tm = SHARED_INCLUDE_TARGET_RE.exec(target)
+        if (!tm || target.includes('..') || target.includes('\\')) {
+          throw new Error(`Forbidden #include target '${target}' (only shared/<name>.glsl is allowed)`)
+        }
+        if (stack.has(target)) throw new Error(`Cyclic #include detected for '${target}'`)
+        const fullPath = join(SHARED_DIR, tm[1])
+        if (!existsSync(fullPath)) throw new Error(`Missing #include target '${target}'`)
+        const content = readFileSync(fullPath, 'utf8')
+        if (/(?:^|\n)[ \t]*#\s*version(?![A-Za-z0-9_])/.test(content)) {
+          throw new Error(`Shared header '${target}' must not contain #version`)
+        }
+        stack.add(target)
+        const expanded = expandSharedIncludes(content, stack)
+        stack.delete(target)
+        out += src.slice(chunkStart, i) + expanded
+        if (expanded && !expanded.endsWith('\n') && nl >= 0) out += '\n'
+        chunkStart = nl >= 0 ? nl + 1 : n
+        if (nl >= 0) { atLineStart = true; i = nl + 1 } else { i = n }
+      } else {
+        atLineStart = false; i++
+      }
+    } else {
+      atLineStart = false; i++
+    }
+  }
+  if (chunkStart < n) out += src.slice(chunkStart)
+  return out
+}
 
 const NAMESPACES = [
   'classicNoisedeck', 'filter', 'filter3d',
@@ -62,6 +125,7 @@ const NAMESPACES = [
 // The transpile. Pure string surgery; never touches the math.
 // ---------------------------------------------------------------------------
 function transpile (src, { flipY }) {
+  src = expandSharedIncludes(src)
   const notes = []
   let lines = src.split('\n')
 

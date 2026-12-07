@@ -29,6 +29,7 @@ _TABLE = {
     'P008': ("Unknown subchain argument key", SEVERITY_WARNING, STAGE_PARSER),
     'P009': ("Duplicate subchain argument key", SEVERITY_WARNING, STAGE_PARSER),
     'P010': ("Missing ',' between subchain arguments", SEVERITY_WARNING, STAGE_PARSER),
+    'P014': ("Invalid shaders directive", SEVERITY_ERROR, STAGE_PARSER),
     'S001': ("Unknown identifier", SEVERITY_ERROR, STAGE_SEMANTIC),
     'S002': ("Argument out of range", SEVERITY_WARNING, STAGE_SEMANTIC),
     'S003': ("Variable used before assignment", SEVERITY_ERROR, STAGE_SEMANTIC),
@@ -37,6 +38,10 @@ _TABLE = {
     'S006': ("Starter chain missing write() call", SEVERITY_ERROR, STAGE_SEMANTIC),
     'S007': ("Deprecated parameter alias", SEVERITY_WARNING, STAGE_SEMANTIC),
     'S008': ("Deprecated effect", SEVERITY_WARNING, STAGE_SEMANTIC),
+    'S009': ("Too many positional arguments", SEVERITY_WARNING, STAGE_SEMANTIC),
+    'S010': ("Duplicate element id", SEVERITY_WARNING, STAGE_SEMANTIC),
+    'S011': ("Duplicate element id in let", SEVERITY_ERROR, STAGE_SEMANTIC),
+    'S016': ("Invalid integer parameter value", SEVERITY_ERROR, STAGE_SEMANTIC),
     'R001': ("Runtime error", SEVERITY_ERROR, STAGE_RUNTIME),
 }
 

@@ -27,6 +27,8 @@ from .validator import UnsupportedDsl
 from ..graph import dim as dimmod
 
 _SURFACE_REF_PATTERN = re.compile(r"^(?:o|vol|geo|xyz|vel|rgba)[0-7]$")
+_LEGACY_1X_SHADERS_RE = re.compile(r'^1(?:\.(?:0|[1-9][0-9]*)){0,2}$')
+_GROUP_OWNER_ROLES = frozenset(['owner', 'writer', 'host-filled'])
 
 # Particle-pipeline textures scope to the particle pipeline, not the chain; each
 # behavior's `global_<behavior>_base_color` state texture is one too (reference
@@ -37,8 +39,55 @@ _COLORMODE_SURFACE_KINDS = frozenset([
 ])
 
 
+def element_state_key(identity, op):
+    return 'id_' + identity + '@' + op
+
+
+def _is_legacy_1x_edition(validated):
+    if not isinstance(validated, dict):
+        return False
+    val = validated.get('shaders')
+    if isinstance(val, dict):
+        val = val.get('value')
+    return isinstance(val, str) and _LEGACY_1X_SHADERS_RE.match(val) is not None
+
+
+def _find_cooperating_group_resource(effect_def, tex_name):
+    if effect_def is None or not isinstance(tex_name, str):
+        return None
+    groups = getattr(effect_def, 'cooperating_groups', None)
+    if isinstance(groups, list):
+        for entry in groups:
+            if not isinstance(entry, dict):
+                continue
+            resources = entry.get('resources')
+            if isinstance(resources, dict) and tex_name in resources:
+                return {
+                    'group': entry.get('group'),
+                    'role': entry.get('role'),
+                    'resourceRole': resources[tex_name],
+                }
+        return None
+    # Legacy fallback for bundled 1.x definitions that predate explicit cooperatingGroups.
+    func = getattr(effect_def, 'func', None)
+    ns = getattr(effect_def, 'namespace', None)
+    if ns == 'render' and func == 'loopBegin' and tex_name == 'global_accum':
+        return {'group': 'loop', 'role': 'writer', 'resourceRole': 'read-write'}
+    if ns == 'render' and func == 'loopEnd' and tex_name == 'global_accum':
+        return {'group': 'loop', 'role': 'reader', 'resourceRole': 'read-write'}
+    if ns == 'render' and func == 'meshLoader' and tex_name.startswith('global_mesh'):
+        return {'group': 'mesh', 'role': 'writer', 'resourceRole': 'write'}
+    if ns == 'render' and func == 'meshRender' and tex_name.startswith('global_mesh'):
+        return {'group': 'mesh', 'role': 'reader', 'resourceRole': 'read'}
+    if _is_particle_tex(tex_name):
+        creates = isinstance(effect_def.textures, dict) and 'global_xyz' in effect_def.textures
+        return {'group': 'particles', 'role': 'owner' if creates else 'participant', 'resourceRole': 'read-write'}
+    return None
+
+
 def expand(validated, reg):
-    return _Expander(validated['plans'], validated.get('render'), reg)._run()
+    return _Expander(validated['plans'], validated.get('render'), reg,
+                     legacy_1x=_is_legacy_1x_edition(validated))._run()
 
 
 # --- native value predicates / helpers ----------------------------------
@@ -183,10 +232,11 @@ def _parse_texture_spec(s):
 
 
 class _Expander:
-    def __init__(self, plans, render, reg):
+    def __init__(self, plans, render, reg, legacy_1x=False):
         self._plans = plans
         self._render = render
         self._reg = reg
+        self._legacy_1x = bool(legacy_1x)
         self._passes = []
         self._errors = []
         self._programs = {}        # id -> {uniformLayout, defines}
@@ -199,6 +249,10 @@ class _Expander:
         self._active_loop_group_id = 0
         self._active_loop_iterations = 0
         self._current_particle_pipeline_id = None
+        self._current_particle_height_tex = None
+        self._current_particle_diffuse_tex = None
+        self._current_particle_field_active = 0
+        self._current_particle_diffuse_active = 0
         self._current_input_xyz = None
         self._current_input_vel = None
         self._current_input_rgba = None
@@ -207,13 +261,25 @@ class _Expander:
         self._written_volumes = {}    # exported volume -> source sizing uniform
         self._read_volumes = {}       # reader sizing scope -> volume and preceding writer
         self._exported_textures = {}  # exported atlas -> source texture
-        # Per-plan / per-step state for per-instance scoping (reference cf95f49c expander.js)
+        # Per-plan / per-step state for per-instance scoping (reference cf95f49c + 2.x expander.js)
         self._global_texture_users = {}
         self._seen_effects = set()
+        self._seen_private_globals = {}
+        self._node_private_scopes = {}
+        self._chain_cooperating_groups = {}
         self._size_param_owners = {}
         self._instance_scope_id = None
+        self._state_key = None
+        self._state_id = None
+        self._current_effect_def = None
+        self._creates_particle_textures = False
+        self._inline_bound_inputs = {}
+        self._step_color_mode_uniforms = {}
+        self._inherits_upstream_volume_size = False
+        self._owns_volume_size = False
         self._owned_textures = set()
         self._current_node_id = None
+        self._element_keys = {}
 
     def _run(self):
         for plan_index, plan in enumerate(self._plans):
@@ -300,16 +366,21 @@ class _Expander:
         pipe = {}  # pipelineUniforms: name -> value
         chain_scope_id = "chain_" + str(plan_index)
         self._current_particle_pipeline_id = None
+        self._current_particle_height_tex = None
+        self._current_particle_diffuse_tex = None
+        self._current_particle_field_active = 0
+        self._current_particle_diffuse_active = 0
         self._current_input_xyz = self._current_input_vel = self._current_input_rgba = None
         self._current_input_3d = self._current_input_geo = None
 
         chain = plan['chain']
-        # Per-plan state for per-instance scoping (reference cf95f49c expander.js):
-        # globals deliberately shared by different effects keep their chain scope; a
-        # repeated stateful effect's private state textures and the chain-scoped sizing
-        # params its private state reads from get per-instance scopes instead.
-        self._global_texture_users = self._collect_global_texture_users(chain)
+        # Per-plan state: explicit cooperatingGroups + isolated private globals on 2.x;
+        # shared-global user scan under `shaders 1*` legacy editions.
+        self._chain_cooperating_groups = ({} if self._legacy_1x
+                                          else self._collect_chain_cooperating_groups(chain, chain_scope_id))
+        self._global_texture_users = self._collect_global_texture_users(chain) if self._legacy_1x else {}
         self._seen_effects = set()
+        self._seen_private_globals = {}
         self._size_param_owners = {}
         for step_pos, step in enumerate(chain):
             op = step['op']
@@ -432,13 +503,27 @@ class _Expander:
                 continue
 
             node_id = "node_" + str(temp)
-            # Preserve legacy IDs for the first instance. Repeated private state
-            # gets a node suffix; cooperating effects retain the shared chain scope.
-            if id(effect_def) in self._seen_effects:
-                self._instance_scope_id = chain_scope_id + "_" + node_id
+            raw_id = args.get('_id')
+            identity = raw_id if (isinstance(raw_id, str) and not step.get('idDuplicate')) else None
+            state_key = element_state_key(identity, effect_name) if identity is not None else None
+            state_id = state_key if state_key is not None else node_id
+            self._state_key = state_key
+            self._state_id = state_id
+            self._current_effect_def = effect_def
+            self._node_private_scopes = {}
+            if state_key is not None:
+                self._element_keys[identity] = {'op': effect_name, 'key': state_key}
+            # Preserve legacy IDs for the first instance under shaders 1*.
+            if self._legacy_1x:
+                if state_key is not None:
+                    self._instance_scope_id = state_key
+                elif id(effect_def) in self._seen_effects:
+                    self._instance_scope_id = chain_scope_id + "_" + node_id
+                else:
+                    self._instance_scope_id = chain_scope_id
+                self._seen_effects.add(id(effect_def))
             else:
-                self._instance_scope_id = chain_scope_id
-            self._seen_effects.add(id(effect_def))
+                self._instance_scope_id = state_key if state_key is not None else chain_scope_id
             # Read-only globals can be external uploads, whose bindings retain chain IDs.
             owned_textures = set()
             if isinstance(effect_def.textures, dict):
@@ -455,9 +540,67 @@ class _Expander:
             scoped_param_map = {}
 
             textures = effect_def.textures
-            if isinstance(textures, dict) and 'global_xyz' in textures:
-                self._current_particle_pipeline_id = node_id
+            creates_particle_textures = isinstance(textures, dict) and 'global_xyz' in textures
+            self._creates_particle_textures = creates_particle_textures
+            if creates_particle_textures:
+                self._current_particle_pipeline_id = state_id
                 self._current_input_xyz = self._current_input_vel = self._current_input_rgba = None
+
+            # 2.x inline starter input binding: bind upstream texture to first unset matching input.
+            inline_bound_inputs = {}
+            if not self._legacy_1x and step.get('inlineStarter') and step.get('from') is not None:
+                prev_node_id = "node_" + str(step['from'])
+                upstream_2d = self._texture_map.get(prev_node_id + "_out") or current_input
+                upstream_3d = self._texture_map.get(prev_node_id + "_out3d") or self._current_input_3d
+                upstream_geo = self._texture_map.get(prev_node_id + "_outGeo") or self._current_input_geo
+                authored_set = set(step.get('authoredInputs') or [])
+                bound_2d = False
+                bound_3d = False
+                bound_geo = False
+                if isinstance(effect_def.globals, dict):
+                    for gname, gdef in effect_def.globals.items():
+                        if not isinstance(gdef, dict) or gname in authored_set:
+                            continue
+                        gtype = gdef.get('type')
+                        if gtype == 'surface' and not bound_2d and upstream_2d is not None:
+                            inline_bound_inputs[gname] = upstream_2d
+                            bound_2d = True
+                        elif gtype == 'volume' and not bound_3d and upstream_3d is not None:
+                            inline_bound_inputs[gname] = upstream_3d
+                            bound_3d = True
+                        elif gtype == 'geometry' and not bound_geo and upstream_geo is not None:
+                            inline_bound_inputs[gname] = upstream_geo
+                            bound_geo = True
+            self._inline_bound_inputs = inline_bound_inputs
+
+            declares_volume_size = isinstance(effect_def.globals, dict) and 'volumeSize' in effect_def.globals
+            self._inherits_upstream_volume_size = bool(
+                declares_volume_size
+                and self._current_input_3d is not None
+                and not step.get('inlineStarter')
+                and 'volumeSize' in pipe
+            )
+            self._owns_volume_size = bool(declares_volume_size and not self._inherits_upstream_volume_size)
+
+            if creates_particle_textures:
+                self._current_particle_height_tex = None
+                self._current_particle_diffuse_tex = None
+                self._current_particle_field_active = 0
+                self._current_particle_diffuse_active = 0
+                pipe.pop('fieldActive', None)
+                pipe.pop('diffuseActive', None)
+                height_resolved = (inline_bound_inputs.get('heightTex')
+                                   or (self._resolve_surface_arg(args.get('heightTex'), current_input)
+                                       if 'heightTex' in args else None))
+                if height_resolved is not None:
+                    self._current_particle_height_tex = height_resolved
+                    self._current_particle_field_active = 1
+                diffuse_resolved = (inline_bound_inputs.get('diffuseTex')
+                                    or (self._resolve_surface_arg(args.get('diffuseTex'), current_input)
+                                        if 'diffuseTex' in args else None))
+                if diffuse_resolved is not None:
+                    self._current_particle_diffuse_tex = diffuse_resolved
+                    self._current_particle_diffuse_active = 1
 
             defines, raw_define_values, define_suffix = self._build_defines(effect_def, step)
             self._collect_programs(effect_def, node_id, define_suffix, defines)
@@ -468,9 +611,9 @@ class _Expander:
                 key = "node_" + str(step['from']) + "_out"
                 current_input = self._texture_map.get(key)
 
-            self._apply_global_defaults(effect_def, step, pipe)
-
+            self._step_color_mode_uniforms = {}
             colormode_controlled = set()
+            self._apply_global_defaults(effect_def, step, pipe, colormode_controlled)
             self._args_first_pass(effect_def, step, pipe, colormode_controlled)
             self._args_second_pass(effect_def, step, pipe, colormode_controlled)
 
@@ -489,7 +632,7 @@ class _Expander:
                             current_input = self._texture_map[prev]
                 else:
                     vtid = (self._scope_chain_tex(internal_tex, chain_scope_id)
-                            if internal_tex.startswith("global_") else node_id + "_" + internal_tex)
+                            if internal_tex.startswith("global_") else state_id + "_" + internal_tex)
                     self._texture_map[node_id + "_out"] = vtid
                     current_input = vtid
             if (node_id + "_out3d") in self._texture_map:
@@ -500,9 +643,9 @@ class _Expander:
                 self._current_input_vel = self._texture_map[node_id + "_outVel"]
             if (node_id + "_outRgba") in self._texture_map:
                 self._current_input_rgba = self._texture_map[node_id + "_outRgba"]
-            self._current_input_xyz = self._apply_agent_passthrough(effect_def.output_xyz, node_id + "_outXyz", node_id, chain_scope_id, "inputXyz", self._current_input_xyz)
-            self._current_input_vel = self._apply_agent_passthrough(effect_def.output_vel, node_id + "_outVel", node_id, chain_scope_id, "inputVel", self._current_input_vel)
-            self._current_input_rgba = self._apply_agent_passthrough(effect_def.output_rgba, node_id + "_outRgba", node_id, chain_scope_id, "inputRgba", self._current_input_rgba)
+            self._current_input_xyz = self._apply_agent_passthrough(effect_def.output_xyz, node_id + "_outXyz", state_id, chain_scope_id, "inputXyz", self._current_input_xyz)
+            self._current_input_vel = self._apply_agent_passthrough(effect_def.output_vel, node_id + "_outVel", state_id, chain_scope_id, "inputVel", self._current_input_vel)
+            self._current_input_rgba = self._apply_agent_passthrough(effect_def.output_rgba, node_id + "_outRgba", state_id, chain_scope_id, "inputRgba", self._current_input_rgba)
             if effect_def.output_tex3d is not None and (node_id + "_out3d") not in self._texture_map:
                 internal_tex = effect_def.output_tex3d
                 if internal_tex == "inputTex3d":
@@ -510,7 +653,7 @@ class _Expander:
                         self._texture_map[node_id + "_out3d"] = self._current_input_3d
                 else:
                     vtid = (self._scope_chain_tex(internal_tex, chain_scope_id)
-                            if internal_tex.startswith("global_") else node_id + "_" + internal_tex)
+                            if internal_tex.startswith("global_") else state_id + "_" + internal_tex)
                     self._texture_map[node_id + "_out3d"] = vtid
                     self._current_input_3d = vtid
             if effect_def.output_geo is not None:
@@ -519,7 +662,7 @@ class _Expander:
                     if self._current_input_geo is not None:
                         self._texture_map[node_id + "_outGeo"] = self._current_input_geo
                 else:
-                    vgid = node_id + "_" + geo_tex
+                    vgid = state_id + "_" + geo_tex
                     self._texture_map[node_id + "_outGeo"] = vgid
                     self._current_input_geo = vgid
 
@@ -605,14 +748,14 @@ class _Expander:
         if not isinstance(textures, dict):
             return
         for tex_name, spec_json in textures.items():
-            is_particle = _is_particle_tex(tex_name)
+            group_decl = None if self._legacy_1x else _find_cooperating_group_resource(effect_def, tex_name)
+            is_particle = (_is_particle_tex(tex_name) if self._legacy_1x
+                           else (group_decl is not None and group_decl['group'] == 'particles'))
             particle_scoped = is_particle and self._current_particle_pipeline_id is not None
-            if particle_scoped:
-                virtual_tex_id = tex_name + "_" + self._current_particle_pipeline_id
-            elif tex_name.startswith("global_"):
+            if tex_name.startswith("global_"):
                 virtual_tex_id = self._scope_chain_tex(tex_name, chain_scope_id)
             else:
-                virtual_tex_id = node_id + "_" + tex_name
+                virtual_tex_id = self._state_id + "_" + tex_name
             spec = _parse_texture_spec(spec_json)
             has_param_ref = dimmod.dim_references_param(spec['width']) or dimmod.dim_references_param(spec['height'])
             should_scope = (particle_scoped
@@ -621,14 +764,16 @@ class _Expander:
                             or has_param_ref)
             scope_suffix = self._current_particle_pipeline_id if particle_scoped else chain_scope_id
             if should_scope:
-                # The sizing params of private state get per-instance scopes; shared chain
-                # state keeps the legacy chain-scoped name (reference cf95f49c expander.js
-                # scopeDimSpec: chainSizeParam + claimSizeParam).
+                # The sizing params of private state get per-instance (or `_id:`) scopes;
+                # shared chain state keeps the legacy chain-scoped name.
                 is_private_tex = not tex_name.startswith("global_") or self._is_private_global(tex_name)
 
                 def _claim(scoped_param, inherit):
                     if particle_scoped or inherit:
                         return scoped_param
+                    if self._state_key is not None and is_private_tex:
+                        prefix = scoped_param[:-(len(scope_suffix) + 1)] if scoped_param.endswith("_" + scope_suffix) else scoped_param
+                        return prefix + "_" + self._state_key
                     return self._claim_size_param(scoped_param, is_private_tex)
 
                 def _dim_scope(d):
@@ -656,14 +801,14 @@ class _Expander:
             return
         for tex_name, spec_json in textures3d.items():
             virtual_tex_id = (self._scope_chain_tex(tex_name, chain_scope_id)
-                              if tex_name.startswith("global_") else node_id + "_" + tex_name)
+                              if tex_name.startswith("global_") else self._state_id + "_" + tex_name)
             spec = _parse_texture_spec(spec_json)
             spec['is3D'] = True
             self._texture_specs[virtual_tex_id] = spec
 
     # --- globals defaults + colorMode (reference/03 §4.7) ---------------
 
-    def _apply_global_defaults(self, effect_def, step, pipe):
+    def _apply_global_defaults(self, effect_def, step, pipe, colormode_controlled):
         globals_ = effect_def.globals
         if not isinstance(globals_, dict):
             return
@@ -671,38 +816,67 @@ class _Expander:
             uniform = _str_of(def_, 'uniform')
             dflt = def_.get('default')
             if uniform is not None and dflt is not None:
-                if uniform not in pipe:
+                reset_own_volume = (uniform == 'volumeSize' and self._owns_volume_size)
+                if reset_own_volume or uniform not in pipe:
                     val = _resolve_default_uniform(def_, dflt)
                     if val is not None:
                         pipe[uniform] = val
             type_ = _str_of(def_, 'type')
             colormode_uniform = _str_of(def_, 'colorModeUniform')
             if type_ == "surface" and colormode_uniform is not None:
-                if global_name not in step['args']:
+                if global_name in self._inline_bound_inputs:
+                    self._step_color_mode_uniforms[colormode_uniform] = 1
+                    if not self._is_particle_forwarded_flag(global_name, colormode_uniform):
+                        pipe[colormode_uniform] = 1
+                    colormode_controlled.add(colormode_uniform)
+                elif self._should_inherit_particle_surface(effect_def, step, global_name):
+                    if global_name == 'heightTex' and colormode_uniform == 'fieldActive':
+                        self._step_color_mode_uniforms['fieldActive'] = self._current_particle_field_active
+                    elif global_name == 'diffuseTex' and colormode_uniform == 'diffuseActive':
+                        self._step_color_mode_uniforms['diffuseActive'] = self._current_particle_diffuse_active
+                elif global_name not in step['args']:
                     is_none = isinstance(dflt, str) and dflt == "none"
-                    pipe[colormode_uniform] = 0 if is_none else 1
+                    active_val = 0 if is_none else 1
+                    self._step_color_mode_uniforms[colormode_uniform] = active_val
+                    if not self._is_particle_forwarded_flag(global_name, colormode_uniform):
+                        pipe[colormode_uniform] = active_val
 
     # --- args two passes (reference/03 §4.8) ----------------------------
 
     def _args_first_pass(self, effect_def, step, pipe, colormode_controlled):
         for arg_name, arg in step['args'].items():
-            if _is_surface(arg) and _is_colormode_surface_kind(arg['kind']):
+            if self._should_inherit_particle_surface(effect_def, step, arg_name):
                 colormode_uniform = self._global_colormode_uniform(effect_def, arg_name)
                 if colormode_uniform is not None:
-                    is_none = arg['name'] == "none"
-                    pipe[colormode_uniform] = 0 if is_none else 1
+                    colormode_controlled.add(colormode_uniform)
+                continue
+            is_surface_val = (_is_surface(arg) and _is_colormode_surface_kind(arg['kind'])) or (
+                isinstance(arg, str) and isinstance(effect_def.globals, dict)
+                and isinstance(effect_def.globals.get(arg_name), dict)
+                and effect_def.globals[arg_name].get('type') == 'surface'
+            )
+            if is_surface_val:
+                colormode_uniform = self._global_colormode_uniform(effect_def, arg_name)
+                if colormode_uniform is not None:
+                    is_none = (arg_name not in self._inline_bound_inputs) and (
+                        arg == "none" or (_is_surface(arg) and arg['name'] == "none")
+                    )
+                    active_val = 0 if is_none else 1
+                    self._step_color_mode_uniforms[colormode_uniform] = active_val
+                    if not self._is_particle_forwarded_flag(arg_name, colormode_uniform):
+                        pipe[colormode_uniform] = active_val
                     colormode_controlled.add(colormode_uniform)
 
     def _args_second_pass(self, effect_def, step, pipe, colormode_controlled):
         for arg_name, arg in step['args'].items():
             if _is_surface(arg) and _is_colormode_surface_kind(arg['kind']):
                 continue
-            if arg_name == "_skip":
+            if arg_name in ("_skip", "_id", "_seed"):
                 continue
             uniform_name = self._global_uniform_name(effect_def, arg_name) or arg_name
             if uniform_name in colormode_controlled:
                 continue
-            if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
+            if uniform_name == "volumeSize" and self._inherits_upstream_volume_size:
                 continue
             v = _arg_to_uniform(arg)
             if v is not None or arg is None:
@@ -789,7 +963,9 @@ class _Expander:
                 'outputs': {},
                 'scopedParams': None,
             }
-            if self._current_input_3d is not None and "volumeSize" in pipe:
+            if self._state_key is not None:
+                p['stateId'] = self._state_key
+            if self._inherits_upstream_volume_size:
                 p['inheritsVolumeSize'] = True
             db = pass_def.get('drawBuffers')
             if _is_number(db):
@@ -815,8 +991,11 @@ class _Expander:
                 raise UnsupportedDsl("compute/MRT pass fields (entryPoint/workgroups/storage*) are not "
                                      "implemented in the first-cut Expander (reference/03 §2.1).")
 
-            # pass.uniforms = pipeline minus this effect's define-globals
+            # pass.uniforms = pipeline + per-step colorMode overrides minus this effect's define-globals
             for uk, uv in pipe.items():
+                if uk not in define_keys:
+                    p['uniforms'][uk] = uv
+            for uk, uv in self._step_color_mode_uniforms.items():
                 if uk not in define_keys:
                     p['uniforms'][uk] = uv
 
@@ -854,14 +1033,14 @@ class _Expander:
             for arg_name, arg in step['args'].items():
                 if _is_surface(arg) and _is_colormode_surface_kind(arg['kind']):
                     continue
-                if arg_name == "_skip":
+                if arg_name in ("_skip", "_id", "_seed"):
                     continue
                 uniform_name = self._global_uniform_name(effect_def, arg_name) or arg_name
                 if self._is_colormode_controlled(effect_def, uniform_name):
                     continue
                 if arg_name in define_keys or uniform_name in define_keys:
                     continue
-                if uniform_name == "volumeSize" and self._current_input_3d is not None and "volumeSize" in pipe:
+                if uniform_name == "volumeSize" and self._inherits_upstream_volume_size:
                     continue
                 v = _arg_to_uniform(arg)
                 if v is not None or arg is None:
@@ -945,7 +1124,18 @@ class _Expander:
                 else:
                     p['inputs'][uniform_name] = cur if cur is not None else "global_inputTex"
             elif effect_def.external_texture is not None and tex_ref == effect_def.external_texture:
-                p['inputs'][uniform_name] = tex_ref + "_step_" + str(step['temp'])
+                p['inputs'][uniform_name] = (
+                    (self._state_key + "_" + tex_ref) if self._state_key is not None
+                    else (tex_ref + "_step_" + str(step['temp']))
+                )
+            elif tex_ref in self._inline_bound_inputs:
+                p['inputs'][uniform_name] = self._inline_bound_inputs[tex_ref]
+            elif (self._should_inherit_particle_surface(effect_def, step, tex_ref)
+                  and ((tex_ref == 'heightTex' and self._current_particle_height_tex is not None)
+                       or (tex_ref == 'diffuseTex' and self._current_particle_diffuse_tex is not None))):
+                p['inputs'][uniform_name] = (self._current_particle_height_tex
+                                             if tex_ref == 'heightTex'
+                                             else self._current_particle_diffuse_tex)
             elif tex_ref in step['args']:
                 arg = step['args'][tex_ref]
                 if arg is None:
@@ -983,7 +1173,7 @@ class _Expander:
             elif tex_ref == "outputTex":
                 p['inputs'][uniform_name] = node_id + "_out"
             else:
-                p['inputs'][uniform_name] = node_id + "_" + tex_ref
+                p['inputs'][uniform_name] = self._state_id + "_" + tex_ref
 
     def _map_outputs(self, pass_def, step, node_id, plan, i, pass_count, step_pos, p, chain_scope_id):
         outputs = pass_def.get('outputs')
@@ -1032,7 +1222,7 @@ class _Expander:
             elif tex_ref.startswith("feedback_"):
                 virtual_tex = tex_ref
             else:
-                virtual_tex = node_id + "_" + tex_ref
+                virtual_tex = self._state_id + "_" + tex_ref
             p['outputs'][attachment] = virtual_tex
 
     # --- palette expansion (reference/03 §4.9 step 9 / §7) --------------
@@ -1119,19 +1309,137 @@ class _Expander:
                 return True
         return False
 
+    def _resolve_surface_arg(self, arg, current_input):
+        if arg is None:
+            return None
+        if _is_surface(arg):
+            kind = arg.get('kind')
+            name = arg.get('name')
+            if kind == 'temp':
+                return self._texture_map.get("node_" + str(arg['index']) + "_out")
+            if kind == 'pipeline' and name in ('inputTex', 'inputColor'):
+                return current_input if current_input is not None else name
+            if kind in ('output', 'source', 'vol', 'geo', 'xyz', 'vel', 'rgba'):
+                return None if name == 'none' else ("global_" + name)
+            return None
+        if isinstance(arg, str):
+            return None if arg == 'none' else _resolve_global_surface_ref(arg)
+        return None
+
+    def _is_particle_forwarded_flag(self, global_name, uniform_name):
+        return bool(self._current_particle_pipeline_id) and (
+            (global_name == 'heightTex' and uniform_name == 'fieldActive')
+            or (global_name == 'diffuseTex' and uniform_name == 'diffuseActive')
+        )
+
+    def _is_explicit_surface_arg(self, effect_def, step, param_name):
+        if param_name in self._inline_bound_inputs:
+            return True
+        if param_name not in step['args']:
+            return False
+        raw_kw = step.get('rawKwargs')
+        if isinstance(raw_kw, dict) and param_name in raw_kw:
+            return True
+        global_def = effect_def.globals.get(param_name) if isinstance(effect_def.globals, dict) else None
+        arg = step['args'][param_name]
+        def_val = global_def.get('default') if isinstance(global_def, dict) else None
+        if def_val == 'none':
+            return not (arg == 'none' or (_is_surface(arg) and arg.get('name') == 'none'))
+        if def_val in ('inputTex', 'inputColor'):
+            return not (arg == def_val or (_is_surface(arg) and arg.get('kind') == 'pipeline' and arg.get('name') == def_val))
+        return True
+
+    def _should_inherit_particle_surface(self, effect_def, step, param_name):
+        return (
+            bool(self._current_particle_pipeline_id)
+            and not self._creates_particle_textures
+            and param_name in ('heightTex', 'diffuseTex')
+            and isinstance(effect_def.globals, dict)
+            and isinstance(effect_def.globals.get(param_name), dict)
+            and effect_def.globals[param_name].get('type') == 'surface'
+            and not self._is_explicit_surface_arg(effect_def, step, param_name)
+        )
+
+    def _collect_chain_cooperating_groups(self, chain, chain_scope_id):
+        groups = {}
+        for step in chain:
+            if step.get('builtin', False) or step['args'].get('_skip') is True:
+                continue
+            eff = self._reg.get_effect(step['op'])
+            if eff is None:
+                continue
+            raw_id = step['args'].get('_id')
+            identity = raw_id if (isinstance(raw_id, str) and not step.get('idDuplicate')) else None
+            state_key = element_state_key(identity, step['op']) if identity is not None else None
+            entries = getattr(eff, 'cooperating_groups', None)
+            if not isinstance(entries, list):
+                # Legacy bundled 1.x fallback for render.loopBegin/loopEnd and meshLoader/meshRender
+                entries = []
+                if eff.namespace == 'render' and eff.func == 'loopBegin':
+                    entries = [{'group': 'loop', 'role': 'writer'}]
+                elif eff.namespace == 'render' and eff.func == 'loopEnd':
+                    entries = [{'group': 'loop', 'role': 'reader'}]
+                elif eff.namespace == 'render' and eff.func == 'meshLoader':
+                    entries = [{'group': 'mesh', 'role': 'writer'}]
+                elif eff.namespace == 'render' and eff.func == 'meshRender':
+                    entries = [{'group': 'mesh', 'role': 'reader'}]
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                grp = entry.get('group')
+                if not grp or grp == 'particles':
+                    continue
+                is_owner = entry.get('role') in _GROUP_OWNER_ROLES
+                existing = groups.get(grp)
+                if existing is None:
+                    groups[grp] = {
+                        'group': grp,
+                        'scopeId': state_key if (is_owner and state_key) else chain_scope_id,
+                        'ownerStep': step['temp'] if is_owner else None,
+                    }
+                elif is_owner and existing['ownerStep'] is None:
+                    if state_key:
+                        existing['scopeId'] = state_key
+                    existing['ownerStep'] = step['temp']
+        return groups
+
+    def _private_global_scope(self, tex_name, chain_scope_id):
+        if self._state_key is not None:
+            return self._state_key
+        if tex_name in self._node_private_scopes:
+            return self._node_private_scopes[tex_name]
+        claimant = self._seen_private_globals.get(tex_name)
+        if claimant is None or claimant == self._current_node_id:
+            self._seen_private_globals[tex_name] = self._current_node_id
+            scope = chain_scope_id
+        else:
+            scope = chain_scope_id + "_" + self._current_node_id
+        self._node_private_scopes[tex_name] = scope
+        return scope
+
     def _scope_particle_tex(self, name):
         if self._current_particle_pipeline_id is not None and _is_particle_tex(name):
             return name + "_" + self._current_particle_pipeline_id
         return name
 
     def _scope_chain_tex(self, tex_name, chain_scope_id):
-        # Particle scoping takes priority over private state and shared chain state
-        # (reference cf95f49c expander.js scopeChainTex).
-        if _is_particle_tex(tex_name):
-            return self._scope_particle_tex(tex_name)
-        if tex_name.startswith("global_"):
-            return tex_name + "_" + self._global_scope(tex_name, chain_scope_id)
-        return tex_name
+        if self._legacy_1x:
+            if _is_particle_tex(tex_name):
+                return self._scope_particle_tex(tex_name)
+            if tex_name.startswith("global_"):
+                return tex_name + "_" + self._global_scope(tex_name, chain_scope_id)
+            return tex_name
+        if not tex_name.startswith("global_"):
+            return tex_name
+        group_decl = _find_cooperating_group_resource(self._current_effect_def, tex_name)
+        if group_decl is not None:
+            if group_decl['group'] == 'particles':
+                scope = self._current_particle_pipeline_id or self._private_global_scope(tex_name, chain_scope_id)
+                return tex_name + "_" + scope
+            group_info = self._chain_cooperating_groups.get(group_decl['group'])
+            scope = group_info['scopeId'] if group_info is not None else chain_scope_id
+            return tex_name + "_" + scope
+        return tex_name + "_" + self._private_global_scope(tex_name, chain_scope_id)
 
     def _collect_global_texture_users(self, chain):
         """Find globals deliberately shared by different effects in a chain
@@ -1175,11 +1483,13 @@ class _Expander:
         return users
 
     def _is_private_global(self, tex_name):
-        """A global texture this effect owns and no OTHER effect in the chain touches."""
-        if tex_name not in self._owned_textures:
-            return False
-        users = self._global_texture_users.get(tex_name)
-        return users is not None and len(users) == 1
+        """A global texture this effect owns and does not share via cooperatingGroups (or 1.x users)."""
+        if self._legacy_1x:
+            if tex_name not in self._owned_textures:
+                return False
+            users = self._global_texture_users.get(tex_name)
+            return users is not None and len(users) == 1
+        return _find_cooperating_group_resource(self._current_effect_def, tex_name) is None
 
     def _global_scope(self, tex_name, chain_scope_id):
         if self._is_private_global(tex_name):

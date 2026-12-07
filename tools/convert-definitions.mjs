@@ -171,7 +171,12 @@ function convertEffect (instance, namespace, name, manifest) {
   if (instance.uniformLayout) def.uniformLayout = instance.uniformLayout
   if (instance.uniformLayouts) def.uniformLayouts = instance.uniformLayouts
   def.globals = projectGlobals(instance.globals)
-  def.passes = (instance.passes || []).map(projectPass)
+  const rawPasses = Array.isArray(instance.passes)
+    ? instance.passes
+    : (instance.passes && typeof instance.passes === 'object'
+        ? Object.entries(instance.passes).map(([name, pass]) => (pass && typeof pass === 'object' && pass.name === undefined ? { name, ...pass } : pass))
+        : [])
+  def.passes = rawPasses.map(projectPass)
   def.textures = projectTextures(instance.textures, false) || {}
 
   // 3D volume textures, when present, carry is3D.
@@ -204,11 +209,20 @@ function convertEffect (instance, namespace, name, manifest) {
   // validator's source.externalTexture / source.externalMesh lookup.
   if (instance.externalTexture !== undefined) def.externalTexture = instance.externalTexture
   if (instance.externalMesh !== undefined) def.externalMesh = instance.externalMesh
+  if (Array.isArray(instance.cooperatingGroups)) def.cooperatingGroups = instance.cooperatingGroups
+  if (instance.tiling !== undefined) def.tiling = instance.tiling
+  if (instance.tilingReason !== undefined) def.tilingReason = instance.tilingReason
+  if (instance.samplingRadius !== undefined) def.samplingRadius = instance.samplingRadius
+  if (instance.loopLevel !== undefined) def.loopLevel = instance.loopLevel
+  if (instance.displayOrder !== undefined) def.displayOrder = instance.displayOrder
 
   return def
 }
 
 async function loadInstance (defPath) {
+  if (defPath.endsWith('.json')) {
+    return JSON.parse(readFileSync(defPath, 'utf8'))
+  }
   const mod = await import(pathToFileURL(defPath).href)
   const d = mod.default
   return (typeof d === 'function') ? new d() : d
@@ -221,7 +235,9 @@ function* enumerateEffects (effectsDir, filter) {
     for (const entry of readdirSync(nsDir).sort()) {
       const effectDir = join(nsDir, entry)
       if (!statSync(effectDir).isDirectory()) continue
-      const defPath = join(effectDir, 'definition.js')
+      const jsonPath = join(effectDir, 'definition.json')
+      const jsPath = join(effectDir, 'definition.js')
+      const defPath = existsSync(jsonPath) ? jsonPath : jsPath
       if (!existsSync(defPath)) continue
       if (filter && `${namespace}/${entry}` !== filter) continue
       yield { namespace, name: entry, defPath }

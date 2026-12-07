@@ -21,10 +21,15 @@ Unimplemented paths raise UnsupportedDsl (mirrors hlsl NotImplementedException) 
 """
 import json
 import math
+import re
 
+from . import discrete_int
 from . import enum_paths
 from . import enums
 from .ast import NodeKind as K
+
+_ELEMENT_ID_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*$')
+_LEGACY_1X_SHADERS_RE = re.compile(r'^1(?:\.(?:0|[1-9][0-9]*)){0,2}$')
 
 
 def _literal_text(value):
@@ -116,9 +121,19 @@ class _Validator:
         self._top_level_vars = []
         self._next_var = 0
         self._pending_lets = set()
+        # 2.x shaders pragma edition and element identity (`_id:`) tracking.
+        self._is_legacy_1x = False
+        self._element_id_records = {}
+        self._let_id_uses = set()
+        self._let_id_origins = 0
 
     def _run(self, ast):
         render = ast['render']['name'] if ast.get('render') else None
+        shaders_meta = ast.get('shaders')
+        shaders_value = (shaders_meta.get('value') if isinstance(shaders_meta, dict)
+                         else (shaders_meta if isinstance(shaders_meta, str) else None))
+        self._is_legacy_1x = (isinstance(shaders_value, str)
+                              and _LEGACY_1X_SHADERS_RE.match(shaders_value) is not None)
         ns_meta = ast.get('namespace')
         self._search_order = ns_meta.get('searchOrder') if ns_meta else None
         if not self._search_order:
@@ -139,13 +154,78 @@ class _Validator:
             if p is not None:
                 plans.append(p)
         self._declare_vars_before(float('inf'))
+        self._settle_element_ids(plans)
 
-        return {
+        result = {
             'plans': plans,
             'diagnostics': self._diagnostics,
             'render': render,
             'searchNamespaces': list(self._search_order),
         }
+        if shaders_value is not None:
+            result['shaders'] = shaders_value
+        return result
+
+    def _mark_let_ids(self, node):
+        if isinstance(node, list):
+            for item in node:
+                self._mark_let_ids(item)
+            return
+        if not isinstance(node, dict):
+            return
+        for holder in (node, node.get('kwargs')):
+            if isinstance(holder, dict):
+                id_node = holder.get('_id')
+                if isinstance(id_node, dict) and id_node.get('_letIdOrigin') is None:
+                    self._let_id_origins += 1
+                    id_node['_letIdOrigin'] = self._let_id_origins
+        for value in node.values():
+            self._mark_let_ids(value)
+
+    def _record_element_id(self, id_node, element, args):
+        if id_node is None:
+            return
+        at = id_node if (isinstance(id_node, dict) and isinstance(id_node.get('loc'), dict)) else element
+        if (not isinstance(id_node, dict)
+                or id_node.get('type') != K.String
+                or id_node.get('_varRef') is not None
+                or not isinstance(id_node.get('value'), str)
+                or _ELEMENT_ID_RE.match(id_node['value']) is None):
+            self._push_diag("S001", at, "_id: takes a string literal of letters, digits and '_' that starts with a letter")
+            return
+        id_val = id_node['value']
+        args['_id'] = id_val
+        origin = id_node.get('_letIdOrigin')
+        if origin is not None:
+            if origin in self._let_id_uses:
+                self._push_diag("S011", at, '_id: "%s" is in a \'let\' value used more than once, so its uses would share one id' % id_val)
+                return
+            self._let_id_uses.add(origin)
+        self._element_id_records[id(args)] = {'id': id_val, 'at': at}
+
+    def _reject_value_id(self, node):
+        if isinstance(node, dict) and node.get('_id') is not None:
+            id_node = node['_id']
+            at = id_node if (isinstance(id_node, dict) and isinstance(id_node.get('loc'), dict)) else node
+            self._push_diag("S001", at, "_id: names a chain element, and a 'read()' or 'read3d()' passed as a value is not one")
+
+    def _settle_element_ids(self, plans):
+        steps = []
+        for plan in plans:
+            for step in plan.get('chain') or []:
+                if isinstance(step, dict) and id(step.get('args')) in self._element_id_records:
+                    steps.append(step)
+        by_id = {}
+        for step in steps:
+            rec = dict(self._element_id_records[id(step['args'])])
+            rec['step'] = step
+            by_id.setdefault(rec['id'], []).append(rec)
+        for id_val, records in by_id.items():
+            records.sort(key=lambda r: r['step']['temp'])
+            for rec in records[1:]:
+                rec['step']['idDuplicate'] = True
+                self._push_diag("S010", rec['at'],
+                                'Duplicate _id: "%s": another element, compiled before this one, keeps it' % id_val)
 
     # --- diagnostics ----------------------------------------------------
 
@@ -198,7 +278,9 @@ class _Validator:
     # --- vars / symbols (reference/02 §3) -------------------------------
 
     def _declare_var(self, v):
-        expr = self._substitute(_json_clone(v['expr']), [v['name']])
+        cloned_expr = _json_clone(v['expr'])
+        self._mark_let_ids(cloned_expr)
+        expr = self._substitute(cloned_expr, [v['name']])
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
             if head is not None:
@@ -350,7 +432,7 @@ class _Validator:
 
     @staticmethod
     def _set_var_ref(n, name):
-        if n.get('type') in (K.Number, K.Ident, K.Member, K.Oscillator, K.Midi, K.Audio):
+        if n.get('type') in (K.Number, K.String, K.Ident, K.Member, K.Oscillator, K.Midi, K.Audio):
             n['_varRef'] = name
 
     def _resolve_call(self, call):
@@ -490,6 +572,8 @@ class _Validator:
                 rd_args = {'tex': surface}
                 if original.get('_skip'):
                     rd_args['_skip'] = True
+                if original.get('_id') is not None:
+                    self._record_element_id(self._substitute(original.get('_id')), original, rd_args)
                 chain.append(self._step('_read', rd_args, None, rd_idx, builtin=True,
                                         comments=original.get('leadingComments')))
                 current = rd_idx
@@ -511,6 +595,8 @@ class _Validator:
                 rd3_args = {'tex3d': tex3d, 'geo': geo}
                 if original.get('_skip'):
                     rd3_args['_skip'] = True
+                if original.get('_id') is not None:
+                    self._record_element_id(self._substitute(original.get('_id')), original, rd3_args)
                 chain.append(self._step('_read3d', rd3_args, None, rd3_idx, builtin=True,
                                         comments=original.get('leadingComments')))
                 current = rd3_idx
@@ -527,7 +613,10 @@ class _Validator:
                     continue
                 wr_idx = self._temp_index
                 self._temp_index += 1
-                chain.append(self._step('_write', {'tex': surface}, current, wr_idx, builtin=True,
+                wr_args = {'tex': surface}
+                if original.get('_id') is not None:
+                    self._record_element_id(self._substitute(original.get('_id')), original, wr_args)
+                chain.append(self._step('_write', wr_args, current, wr_idx, builtin=True,
                                         comments=original.get('leadingComments')))
                 current = wr_idx
                 continue
@@ -544,7 +633,10 @@ class _Validator:
                     continue
                 wr3_idx = self._temp_index
                 self._temp_index += 1
-                chain.append(self._step('_write3d', {'tex3d': tex3d, 'geo': geo}, current, wr3_idx,
+                wr3_args = {'tex3d': tex3d, 'geo': geo}
+                if original.get('_id') is not None:
+                    self._record_element_id(self._substitute(original.get('_id')), original, wr3_args)
+                chain.append(self._step('_write3d', wr3_args, current, wr3_idx,
                                         builtin=True, comments=original.get('leadingComments')))
                 current = wr3_idx
                 continue
@@ -642,9 +734,10 @@ class _Validator:
                 self._push_diag("S005", original)
                 continue
             starter_has_input = is_starter and current is not None
-            from_input = None if starter_has_input else current
-            if starter_has_input:
+            if starter_has_input and self._is_legacy_1x:
                 self._push_diag("S005", original)
+            from_input = None if (starter_has_input and self._is_legacy_1x) else current
+            authored_inputs = [] if (starter_has_input and not self._is_legacy_1x) else None
 
             args = {}
             # Resolve deprecated param aliases (reference validator.js: S007) before
@@ -653,7 +746,8 @@ class _Validator:
             if kw:
                 for alias_warning in self._reg.resolve_param_aliases(op_name, kw):
                     self._push_diag("S007", call, alias_warning)
-            arg_sources = self._resolve_args(chain, spec, call, op_name, original, args, write_name)
+            arg_sources = self._resolve_args(chain, spec, call, op_name, original, args, write_name,
+                                             authored_inputs=authored_inputs)
 
             idx = self._temp_index
             self._temp_index += 1
@@ -661,6 +755,19 @@ class _Validator:
                               comments=original.get('leadingComments'))
             if arg_sources is not None:
                 step['argSources'] = arg_sources
+            if starter_has_input and not self._is_legacy_1x:
+                step['inlineStarter'] = True
+                if authored_inputs:
+                    step['authoredInputs'] = authored_inputs
+            if kw is not None:
+                explicit_none_surfaces = {}
+                for k in ('heightTex', 'diffuseTex'):
+                    if k in kw:
+                        av = args.get(k)
+                        if av == 'none' or (isinstance(av, dict) and av.get('name') == 'none'):
+                            explicit_none_surfaces[k] = True
+                if explicit_none_surfaces:
+                    step['rawKwargs'] = explicit_none_surfaces
             chain.append(step)
             current = idx
         return current
@@ -674,7 +781,7 @@ class _Validator:
 
     # --- argument resolution (reference/02 §6) --------------------------
 
-    def _resolve_args(self, chain, spec, call, op_name, original, args, write_name):
+    def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, authored_inputs=None):
         kw = call.get('kwargs')
         seen = set()
         spec_args = spec.args
@@ -688,12 +795,15 @@ class _Validator:
         while i < len(spec_args):
             d = spec_args[i]
             if kw is not None and d.name in kw:
-                node = kw[d.name]
+                raw_node = kw[d.name]
             elif i < len(call['args']):
-                node = call['args'][i]
+                raw_node = call['args'][i]
             else:
-                node = None
-            node = self._substitute(node)
+                raw_node = None
+            if (authored_inputs is not None and raw_node is not None
+                    and d.type in ('surface', 'volume', 'geometry')):
+                authored_inputs.append(d.name)
+            node = self._substitute(raw_node)
             arg_key = d.name
 
             # color-splat special case (reference/02 §6)
@@ -759,6 +869,10 @@ class _Validator:
                 self._resolve_numeric_arg(d, node, call, args, arg_key)
             i += 1
 
+        # _id meta-arg (2.x element identity)
+        if kw is not None and "_id" in kw:
+            self._record_element_id(self._substitute(kw["_id"]), call, args)
+            seen.add("_id")
         # _skip meta-arg (reference/02 §6.14)
         if kw is not None and "_skip" in kw:
             skip_node = kw["_skip"]
@@ -773,6 +887,8 @@ class _Validator:
 
     # 6.1 surface
     def _resolve_surface_arg(self, chain, d, node, call, args, arg_key, write_name):
+        if node is not None and node.get('type') in (K.Read, K.Read3D):
+            self._reject_value_id(node)
         if node is not None and node.get('type') == K.String:
             self._push_diag("S001", node, "String literal not allowed for surface parameter '" + d.name + "'")
             dflt = self._to_surface({'type': K.Ident, 'name': d.default}) if isinstance(d.default, str) else None
@@ -947,6 +1063,8 @@ class _Validator:
             args[arg_key] = ({'kind': kind, 'name': d.default} if isinstance(d.default, str) else None)
             return
         value = None
+        if node is not None and node.get('type') in (K.Read, K.Read3D):
+            self._reject_value_id(node)
         if node is not None and node.get('type') == K.Read3D and node.get('tex3d') is not None and node.get('geo') is None:
             nm = self._surface_name(node['tex3d'])
             if nm is not None and self._matches_pattern(nm, pat):
@@ -997,6 +1115,24 @@ class _Validator:
         args[arg_key] = self._default_arg(d)
 
     # 6.10 numeric
+    def _coerce_discrete_int_arg(self, raw, d, node, call):
+        min_v = d.min if d.has_min else None
+        max_v = d.max if d.has_max else None
+        ok, coerced, rounded, clamped, reason = discrete_int.coerce_discrete_int(raw, min_v, max_v)
+        if not ok:
+            if reason == 'non_finite':
+                detail = ("Integer parameter '%s' in %s() requires a finite number (got %s)"
+                          % (d.name, call['name'], _jsnum(raw)))
+            else:
+                detail = ("Integer parameter '%s' in %s() must round to an exact integer within |value| < %d (got %s)"
+                          % (d.name, call['name'], discrete_int.EXACT_INT_LIMIT, _jsnum(raw)))
+            self._push_diag("S016", node, detail)
+            return self._default_arg(d)
+        if clamped:
+            self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
+                            + "() (got " + _jsnum(rounded) + ", clamped to " + _jsnum(coerced) + ")")
+        return coerced
+
     def _resolve_numeric_arg(self, d, node, call, args, arg_key):
         if node is None:
             self._numeric_default(d, args, arg_key)
@@ -1009,6 +1145,9 @@ class _Validator:
             return
         if t == K.Number or t == K.Boolean:
             value = (1 if node['value'] else 0) if t == K.Boolean else node['value']
+            if d.type == 'int':
+                args[arg_key] = self._coerce_discrete_int_arg(value, d, node, call)
+                return
             clamped = self._clamp(value, d)
             if clamped != value:
                 self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
@@ -1024,6 +1163,9 @@ class _Validator:
         if t == K.Member:
             cur = self._resolve_enum_number(node['path'])
             if cur is not None:
+                if d.type == 'int':
+                    args[arg_key] = self._coerce_discrete_int_arg(cur, d, node, call)
+                    return
                 v = self._clamp(cur, d)
                 if v != cur:
                     self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
@@ -1042,14 +1184,17 @@ class _Validator:
             path = (list(prefix) + [node['name']]) if prefix is not None else [node['name']]
             resolved = self._resolve_enum_number(path)
             if resolved is not None:
-                args[arg_key] = self._clamp(resolved, d)
+                args[arg_key] = (self._coerce_discrete_int_arg(resolved, d, node, call)
+                                 if d.type == 'int' else self._clamp(resolved, d))
             else:
                 self._push_diag("S003", node)
                 args[arg_key] = self._default_arg(d)
             return
         if t == K.Ident and d.choices is not None:
             if node['name'] in d.choices:
-                args[arg_key] = self._clamp(d.choices[node['name']], d)
+                choice_val = d.choices[node['name']]
+                args[arg_key] = (self._coerce_discrete_int_arg(choice_val, d, node, call)
+                                 if d.type == 'int' else self._clamp(choice_val, d))
             else:
                 self._push_diag("S003", node)
                 args[arg_key] = self._default_arg(d)

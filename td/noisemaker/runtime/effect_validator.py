@@ -91,14 +91,20 @@ DIM_SPEC_KEYS = {'param', 'power', 'multiply', 'default', 'paramDefault',
                  'screenDivide', 'scale', 'clamp', 'inputOverride', 'inherit'}
 
 TOP_LEVEL_KEYS = {
+    'format', 'version',
     'name', 'namespace', 'func', 'description', 'tags', 'globals', 'passes',
     'textures', 'textures3d', 'shaders', 'uniformLayout', 'uniformLayouts',
     'paramAliases', 'openCategories', 'defaultProgram', 'hidden', 'deprecatedBy',
-    'externalTexture', 'externalMesh', 'builtinMeshes', 'outputTex3d', 'outputGeo',
+    'externalTexture', 'externalMesh', 'builtinMeshes',
+    'outputTex', 'outputTex3d', 'outputGeo', 'outputXyz', 'outputVel', 'outputRgba',
     'state', 'uniforms', 'onInit', 'onUpdate', 'onDestroy', 'asyncInit',
+    'cooperatingGroups', 'tiling', 'tilingReason', 'samplingRadius', 'loopLevel',
+    'displayOrder', 'is3D',
     # Port deviation: see module docstring (converter-stamped starter flag).
     'starter',
 }
+
+COOPERATING_ROLES = {'owner', 'writer', 'reader', 'reader-writer', 'host-filled'}
 
 PIPELINE_INPUTS = {
     'inputTex', 'inputTex3d', 'inputGeo', 'inputXyz', 'inputVel', 'inputRgba',
@@ -853,6 +859,34 @@ def validate_effect_definition(defn):
             if _is_obj(spec) and isinstance(spec.get('uniform'), str) and spec['uniform']:
                 context['globalUniformNames'].add(spec['uniform'])
 
+    # --- Portable Effect v1/v2 envelope validation (fail-closed) ---
+    if 'format' in source or 'version' in source:
+        if source.get('format') != 'noisemaker-portable-effect':
+            errors.append("Invalid portable effect \"format\": expected 'noisemaker-portable-effect'")
+        ver = source.get('version')
+        if not _is_integer(ver) or ver not in (1, 2):
+            errors.append('Invalid portable effect "version": expected integer 1 or 2')
+
+    if 'cooperatingGroups' in source:
+        cgs = source['cooperatingGroups']
+        if not isinstance(cgs, list):
+            errors.append('"cooperatingGroups" must be an array')
+        else:
+            for idx, entry in enumerate(cgs):
+                label = f"cooperatingGroups[{idx}]"
+                if not _is_obj(entry):
+                    errors.append(f"{label}: must be an object")
+                else:
+                    for k in entry:
+                        if k not in ('group', 'role', 'resources'):
+                            errors.append(f"{label}: unknown field '{k}'")
+                    if not isinstance(entry.get('group'), str) or not entry['group']:
+                        errors.append(f"{label}: \"group\" must be a non-empty string")
+                    if entry.get('role') not in COOPERATING_ROLES:
+                        errors.append(f"{label}: unknown role '{entry.get('role')}'")
+                    if not _is_obj(entry.get('resources')):
+                        errors.append(f"{label}: \"resources\" must be an object")
+
     # --- name (existing message preserved) ---
     if not isinstance(source.get('name'), str) or not source['name']:
         errors.append('Missing or invalid "name" property')
@@ -916,7 +950,18 @@ def validate_effect_definition(defn):
 
     # --- passes ---
     passes = source.get('passes')
-    if not passes or not isinstance(passes, list) or len(passes) == 0:
+    if source.get('format') == 'noisemaker-portable-effect' and _is_obj(passes):
+        if len(passes) == 0:
+            errors.append('Missing or empty "passes" object')
+        else:
+            for index, (pname, pass_) in enumerate(passes.items()):
+                if _is_obj(pass_) and 'name' not in pass_:
+                    norm = dict(pass_)
+                    norm['name'] = pname
+                    _validate_pass(source, norm, index, errors, context)
+                else:
+                    _validate_pass(source, pass_, index, errors, context)
+    elif not passes or not isinstance(passes, list) or len(passes) == 0:
         errors.append('Missing or empty "passes" array')
     else:
         for index, pass_ in enumerate(passes):
