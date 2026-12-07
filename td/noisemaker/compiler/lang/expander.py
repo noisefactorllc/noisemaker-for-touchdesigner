@@ -30,10 +30,12 @@ _SURFACE_REF_PATTERN = re.compile(r"^(?:o|vol|geo|xyz|vel|rgba)[0-7]$")
 _LEGACY_1X_SHADERS_RE = re.compile(r'^1(?:\.(?:0|[1-9][0-9]*)){0,2}$')
 _GROUP_OWNER_ROLES = frozenset(['owner', 'writer', 'host-filled'])
 
-# Particle-pipeline textures scope to the particle pipeline, not the chain; each
-# behavior's `global_<behavior>_base_color` state texture is one too (reference
-# expander.js scopeParticleTex regex).
+# Legacy 1.x particle-pipeline textures (only used under `shaders 1*`).
 _PARTICLE_TEX_RE = re.compile(r'^global_(xyz|vel|rgba|points_trail|life_data|[a-z]+_base_color)$')
+# 2.x legacy fallback for unmigrated 1.x points/render bundles: ONLY the three
+# shared particle state globals cooperate; trail, life_data, and *_base_color are private.
+_LEGACY_PARTICLE_SHARED_GLOBALS = frozenset(['global_xyz', 'global_vel', 'global_rgba'])
+_LEGACY_MESH_GLOBAL_RE = re.compile(r'^global_mesh\d+_(positions|normals)$')
 _COLORMODE_SURFACE_KINDS = frozenset([
     'temp', 'output', 'source', 'feedback', 'vol', 'geo', 'xyz', 'vel', 'rgba', 'pipeline',
 ])
@@ -52,36 +54,108 @@ def _is_legacy_1x_edition(validated):
     return isinstance(val, str) and _LEGACY_1X_SHADERS_RE.match(val) is not None
 
 
-def _find_cooperating_group_resource(effect_def, tex_name):
-    if effect_def is None or not isinstance(tex_name, str):
+def _cooperating_groups_for_effect(effect_def):
+    """Resolve explicit or legacy-synthesized cooperatingGroups for an effect (expander.js:126-199)."""
+    if effect_def is None:
         return None
     groups = getattr(effect_def, 'cooperating_groups', None)
     if isinstance(groups, list):
-        for entry in groups:
-            if not isinstance(entry, dict):
-                continue
-            resources = entry.get('resources')
-            if isinstance(resources, dict) and tex_name in resources:
-                return {
-                    'group': entry.get('group'),
-                    'role': entry.get('role'),
-                    'resourceRole': resources[tex_name],
-                }
+        return groups
+    raw = getattr(effect_def, 'raw', None) or {}
+    if (
+        getattr(effect_def, 'tiling', None) is not None
+        or getattr(effect_def, 'loop_level', None) is not None
+        or getattr(effect_def, 'format', None) is not None
+        or 'tiling' in raw
+        or 'loopLevel' in raw
+        or 'format' in raw
+        or getattr(effect_def, 'namespace', None) not in ('points', 'render')
+    ):
         return None
-    # Legacy fallback for bundled 1.x definitions that predate explicit cooperatingGroups.
-    func = getattr(effect_def, 'func', None)
-    ns = getattr(effect_def, 'namespace', None)
-    if ns == 'render' and func == 'loopBegin' and tex_name == 'global_accum':
-        return {'group': 'loop', 'role': 'writer', 'resourceRole': 'read-write'}
-    if ns == 'render' and func == 'loopEnd' and tex_name == 'global_accum':
-        return {'group': 'loop', 'role': 'reader', 'resourceRole': 'read-write'}
-    if ns == 'render' and func == 'meshLoader' and tex_name.startswith('global_mesh'):
-        return {'group': 'mesh', 'role': 'writer', 'resourceRole': 'write'}
-    if ns == 'render' and func == 'meshRender' and tex_name.startswith('global_mesh'):
-        return {'group': 'mesh', 'role': 'reader', 'resourceRole': 'read'}
-    if _is_particle_tex(tex_name):
-        creates = isinstance(effect_def.textures, dict) and 'global_xyz' in effect_def.textures
-        return {'group': 'particles', 'role': 'owner' if creates else 'participant', 'resourceRole': 'read-write'}
+
+    read_globals = set()
+    write_globals = set()
+    if isinstance(effect_def.textures, dict):
+        for tex_name in effect_def.textures:
+            if isinstance(tex_name, str) and tex_name.startswith('global_'):
+                write_globals.add(tex_name)
+    for out_name in (effect_def.output_xyz, effect_def.output_vel, effect_def.output_rgba):
+        if isinstance(out_name, str) and out_name.startswith('global_'):
+            write_globals.add(out_name)
+    if isinstance(effect_def.passes, list):
+        for pass_def in effect_def.passes:
+            inputs = pass_def.get('inputs')
+            if isinstance(inputs, dict):
+                for ref in inputs.values():
+                    if isinstance(ref, str) and ref.startswith('global_'):
+                        read_globals.add(ref)
+            outputs = pass_def.get('outputs')
+            if isinstance(outputs, dict):
+                for ref in outputs.values():
+                    if isinstance(ref, str) and ref.startswith('global_'):
+                        write_globals.add(ref)
+    all_globals = read_globals | write_globals
+    out_groups = []
+
+    particle_resources = {}
+    particle_has_write = False
+    for name in _LEGACY_PARTICLE_SHARED_GLOBALS:
+        if name not in all_globals:
+            continue
+        r = name in read_globals
+        w = name in write_globals
+        if w:
+            particle_has_write = True
+        particle_resources[name] = 'read-write' if (r and w) else ('write' if w else 'read')
+    if particle_resources:
+        is_owner = isinstance(effect_def.textures, dict) and 'global_xyz' in effect_def.textures
+        out_groups.append({
+            'group': 'particles',
+            'role': 'owner' if is_owner else ('reader-writer' if particle_has_write else 'reader'),
+            'resources': particle_resources,
+        })
+
+    if 'global_accum' in all_globals:
+        r = 'global_accum' in read_globals
+        w = 'global_accum' in write_globals
+        out_groups.append({
+            'group': 'loop',
+            'role': ('reader-writer' if r else 'writer') if w else 'reader',
+            'resources': {'global_accum': 'read-write' if (r and w) else ('write' if w else 'read')},
+        })
+
+    mesh_resources = {}
+    is_mesh_owner = bool(getattr(effect_def, 'external_mesh', None) or raw.get('externalMesh'))
+    for name in all_globals:
+        if not _LEGACY_MESH_GLOBAL_RE.match(name):
+            continue
+        mesh_resources[name] = 'host-filled' if is_mesh_owner else 'read'
+    if mesh_resources:
+        out_groups.append({
+            'group': 'mesh',
+            'role': 'host-filled' if is_mesh_owner else 'reader',
+            'resources': mesh_resources,
+        })
+
+    return out_groups if out_groups else None
+
+
+def _find_cooperating_group_resource(effect_def, tex_name):
+    if effect_def is None or not isinstance(tex_name, str):
+        return None
+    groups = _cooperating_groups_for_effect(effect_def)
+    if not isinstance(groups, list):
+        return None
+    for entry in groups:
+        if not isinstance(entry, dict):
+            continue
+        resources = entry.get('resources')
+        if isinstance(resources, dict) and tex_name in resources:
+            return {
+                'group': entry.get('group'),
+                'role': entry.get('role'),
+                'resourceRole': resources[tex_name],
+            }
     return None
 
 
@@ -281,6 +355,17 @@ class _Expander:
         self._owned_textures = set()
         self._current_node_id = None
         self._element_keys = {}
+        self._step_state_keys = {}
+        self._current_element_state = None
+        self._current_own_state = None
+
+    def _record_state(self, name, keyed, own):
+        if own and self._current_own_state is not None:
+            self._current_own_state[name] = keyed
+        if (self._current_element_state is not None
+                and self._state_key is not None
+                and self._state_key in keyed):
+            self._current_element_state[name] = keyed
 
     def _run(self):
         for plan_index, plan in enumerate(self._plans):
@@ -299,6 +384,8 @@ class _Expander:
             'programs': self._programs,
             'textureSpecs': self._texture_specs,
             'renderSurface': self._render_surface,
+            'elementKeys': self._element_keys,
+            'stepStateKeys': self._step_state_keys,
         }
 
     def _resolve_volume_handoffs(self):
@@ -516,7 +603,14 @@ class _Expander:
             self._current_effect_def = effect_def
             self._node_private_scopes = {}
             if state_key is not None:
-                self._element_keys[identity] = {'op': effect_name, 'key': state_key}
+                entry = {'op': effect_name, 'key': state_key, 'state': {}}
+                self._element_keys[identity] = entry
+                self._current_element_state = entry['state']
+            else:
+                self._current_element_state = None
+            step_record = {'op': effect_name, 'state': {}}
+            self._step_state_keys[str(temp)] = step_record
+            self._current_own_state = step_record['state']
             # Preserve legacy IDs for the first instance under shaders 1*.
             if self._legacy_1x:
                 if state_key is not None:
@@ -771,8 +865,15 @@ class _Expander:
             particle_scoped = is_particle and self._current_particle_pipeline_id is not None
             if tex_name.startswith("global_"):
                 virtual_tex_id = self._scope_chain_tex(tex_name, chain_scope_id)
+                if self._legacy_1x:
+                    self._record_state(
+                        tex_name,
+                        virtual_tex_id,
+                        bool(self._creates_particle_textures) if is_particle else self._is_private_global(tex_name),
+                    )
             else:
                 virtual_tex_id = self._state_id + "_" + tex_name
+                self._record_state(tex_name, virtual_tex_id, True)
             spec = _parse_texture_spec(spec_json)
             has_param_ref = dimmod.dim_references_param(spec['width']) or dimmod.dim_references_param(spec['height'])
             should_scope = (particle_scoped
@@ -810,6 +911,14 @@ class _Expander:
                     return scope_suffix, _claim, True, None
                 spec['width'] = self._scope_dim(spec['width'], scoped_param_map, _dim_scope)
                 spec['height'] = self._scope_dim(spec['height'], scoped_param_map, _dim_scope)
+                for orig_param, scoped_param in scoped_param_map.items():
+                    if orig_param == 'volumeSize':
+                        owns_param = self._owns_volume_size
+                    elif particle_scoped:
+                        owns_param = bool(self._creates_particle_textures)
+                    else:
+                        owns_param = is_private_tex
+                    self._record_state(orig_param, scoped_param, owns_param)
             self._texture_specs[virtual_tex_id] = spec
 
     @staticmethod
@@ -822,8 +931,13 @@ class _Expander:
         if not isinstance(textures3d, dict):
             return
         for tex_name, spec_json in textures3d.items():
-            virtual_tex_id = (self._scope_chain_tex(tex_name, chain_scope_id)
-                              if tex_name.startswith("global_") else self._state_id + "_" + tex_name)
+            if tex_name.startswith("global_"):
+                virtual_tex_id = self._scope_chain_tex(tex_name, chain_scope_id)
+                if self._legacy_1x:
+                    self._record_state(tex_name, virtual_tex_id, self._is_private_global(tex_name))
+            else:
+                virtual_tex_id = self._state_id + "_" + tex_name
+                self._record_state(tex_name, virtual_tex_id, True)
             spec = _parse_texture_spec(spec_json)
             spec['is3D'] = True
             self._texture_specs[virtual_tex_id] = spec
@@ -1166,10 +1280,12 @@ class _Expander:
                 else:
                     p['inputs'][uniform_name] = cur if cur is not None else "global_inputTex"
             elif effect_def.external_texture is not None and tex_ref == effect_def.external_texture:
-                p['inputs'][uniform_name] = (
+                ext_tex_id = (
                     (self._state_key + "_" + tex_ref) if self._state_key is not None
                     else (tex_ref + "_step_" + str(step['temp']))
                 )
+                self._record_state(tex_ref, ext_tex_id, True)
+                p['inputs'][uniform_name] = ext_tex_id
             elif tex_ref in self._inline_bound_inputs:
                 p['inputs'][uniform_name] = self._inline_bound_inputs[tex_ref]
             elif (self._should_inherit_particle_surface(effect_def, step, tex_ref)
@@ -1380,8 +1496,14 @@ class _Expander:
         if param_name not in step['args']:
             return False
         raw_kw = step.get('rawKwargs')
-        if isinstance(raw_kw, dict) and param_name in raw_kw:
-            return True
+        if isinstance(raw_kw, dict):
+            if param_name in raw_kw:
+                return True
+            aliases = (effect_def.raw or {}).get('paramAliases') if effect_def is not None else None
+            if isinstance(aliases, dict):
+                for alias_name, target_name in aliases.items():
+                    if target_name == param_name and alias_name in raw_kw:
+                        return True
         global_def = effect_def.globals.get(param_name) if isinstance(effect_def.globals, dict) else None
         arg = step['args'][param_name]
         def_val = global_def.get('default') if isinstance(global_def, dict) else None
@@ -1413,18 +1535,7 @@ class _Expander:
             raw_id = step['args'].get('_id')
             identity = raw_id if (isinstance(raw_id, str) and not step.get('idDuplicate')) else None
             state_key = element_state_key(identity, step['op']) if identity is not None else None
-            entries = getattr(eff, 'cooperating_groups', None)
-            if not isinstance(entries, list):
-                # Legacy bundled 1.x fallback for render.loopBegin/loopEnd and meshLoader/meshRender
-                entries = []
-                if eff.namespace == 'render' and eff.func == 'loopBegin':
-                    entries = [{'group': 'loop', 'role': 'writer'}]
-                elif eff.namespace == 'render' and eff.func == 'loopEnd':
-                    entries = [{'group': 'loop', 'role': 'reader'}]
-                elif eff.namespace == 'render' and eff.func == 'meshLoader':
-                    entries = [{'group': 'mesh', 'role': 'writer'}]
-                elif eff.namespace == 'render' and eff.func == 'meshRender':
-                    entries = [{'group': 'mesh', 'role': 'reader'}]
+            entries = _cooperating_groups_for_effect(eff) or []
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -1477,11 +1588,21 @@ class _Expander:
         if group_decl is not None:
             if group_decl['group'] == 'particles':
                 scope = self._current_particle_pipeline_id or self._private_global_scope(tex_name, chain_scope_id)
-                return tex_name + "_" + scope
+                virtual_tex_id = tex_name + "_" + scope
+                is_owner = (group_decl.get('role') == 'owner'
+                            or bool(self._creates_particle_textures)
+                            or not self._current_particle_pipeline_id)
+                self._record_state(tex_name, virtual_tex_id, is_owner)
+                return virtual_tex_id
             group_info = self._chain_cooperating_groups.get(group_decl['group'])
             scope = group_info['scopeId'] if group_info is not None else chain_scope_id
-            return tex_name + "_" + scope
-        return tex_name + "_" + self._private_global_scope(tex_name, chain_scope_id)
+            virtual_tex_id = tex_name + "_" + scope
+            is_owner = group_decl.get('role') in _GROUP_OWNER_ROLES
+            self._record_state(tex_name, virtual_tex_id, is_owner)
+            return virtual_tex_id
+        virtual_tex_id = tex_name + "_" + self._private_global_scope(tex_name, chain_scope_id)
+        self._record_state(tex_name, virtual_tex_id, True)
+        return virtual_tex_id
 
     def _collect_global_texture_users(self, chain):
         """Find globals deliberately shared by different effects in a chain

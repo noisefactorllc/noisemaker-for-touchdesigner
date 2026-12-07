@@ -100,6 +100,21 @@ class Pipeline:
             'needsLegacy': False, 'needsLegacyRaw': False, 'selected': [],
         }
 
+    def key_of(self, element_id, name):
+        return self._graph.key_of(element_id, name) if self._graph else None
+
+    keyOf = key_of
+
+    def state_keys_of(self, step_index):
+        return self._graph.state_keys_of(step_index) if self._graph else None
+
+    stateKeysOf = state_keys_of
+
+    def native_name_for(self, logical_key):
+        return self.backend.native_name_for(logical_key)
+
+    nativeNameFor = native_name_for
+
     def _refresh_external_state(self):
         self.backend.external_state = self._external_state
         if self._graph is None:

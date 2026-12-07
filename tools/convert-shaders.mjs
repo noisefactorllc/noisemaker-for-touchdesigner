@@ -55,8 +55,12 @@ const OUT_DIR = process.env.NM_OUT_DIR
   : resolve(__dirname, '..', 'td', 'noisemaker', 'shaders', 'effects')
 
 const SHARED_INCLUDE_TARGET_RE = /^shared\/([A-Za-z0-9_-]+\.glsl)$/
+const MAX_INCLUDE_DEPTH = 8
 
-function expandSharedIncludes (src, stack = new Set()) {
+function expandSharedIncludes (src, stack = new Set(), seen = new Set(), depth = 0, deps = null) {
+  if (depth > MAX_INCLUDE_DEPTH) {
+    throw new Error('Maximum #include nesting depth exceeded')
+  }
   if (!src.includes('#') || !src.includes('include')) return src
   let out = ''
   let i = 0
@@ -83,8 +87,7 @@ function expandSharedIncludes (src, stack = new Set()) {
       const end = nl >= 0 ? nl : n
       const raw = src.slice(i, end)
       if (/^#\s*include(?![A-Za-z0-9_])/.test(raw)) {
-        const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/, '')
-        const m = /^#\s*include\s+"([^"\r\n]+)"\s*$/.exec(stripped)
+        const m = /^#\s*include\s+"([^"\r\n]+)"[ \t\r]*$/.exec(raw)
         if (!m) throw new Error(`Malformed #include directive: ${raw}`)
         const target = m[1]
         const tm = SHARED_INCLUDE_TARGET_RE.exec(target)
@@ -92,14 +95,17 @@ function expandSharedIncludes (src, stack = new Set()) {
           throw new Error(`Forbidden #include target '${target}' (only shared/<name>.glsl is allowed)`)
         }
         if (stack.has(target)) throw new Error(`Cyclic #include detected for '${target}'`)
+        if (seen.has(target)) throw new Error(`duplicate-include: '${target}' included more than once`)
         const fullPath = join(SHARED_DIR, tm[1])
         if (!existsSync(fullPath)) throw new Error(`Missing #include target '${target}'`)
         const content = readFileSync(fullPath, 'utf8')
         if (/(?:^|\n)[ \t]*#\s*version(?![A-Za-z0-9_])/.test(content)) {
           throw new Error(`Shared header '${target}' must not contain #version`)
         }
+        seen.add(target)
+        if (deps) deps.set(target, content)
         stack.add(target)
-        const expanded = expandSharedIncludes(content, stack)
+        const expanded = expandSharedIncludes(content, stack, seen, depth + 1, deps)
         stack.delete(target)
         out += src.slice(chunkStart, i) + expanded
         if (expanded && !expanded.endsWith('\n') && nl >= 0) out += '\n'
@@ -114,6 +120,30 @@ function expandSharedIncludes (src, stack = new Set()) {
   }
   if (chunkStart < n) out += src.slice(chunkStart)
   return out
+}
+
+function digestSharedIncludes (stagePath, stageSource, deps) {
+  const hash = createHash('sha256')
+  hash.update(Buffer.from('nm-include-v1\0', 'utf8'))
+  const frame = (str) => {
+    const buf = Buffer.from(str, 'utf8')
+    const len = Buffer.alloc(8)
+    len.writeBigUInt64BE(BigInt(buf.length))
+    hash.update(len)
+    hash.update(buf)
+  }
+  frame(stagePath)
+  frame(stageSource)
+  const entries = [...(deps ? deps.entries() : [])].map(([k, v]) => [Buffer.from(k, 'utf8'), v])
+  entries.sort((a, b) => Buffer.compare(a[0], b[0]))
+  for (const [kBuf, v] of entries) {
+    const lenK = Buffer.alloc(8)
+    lenK.writeBigUInt64BE(BigInt(kBuf.length))
+    hash.update(lenK)
+    hash.update(kBuf)
+    frame(v)
+  }
+  return hash.digest('hex')
 }
 
 const NAMESPACES = [
@@ -464,7 +494,7 @@ function main () {
   const flipY = argv.includes('--flip-y')
   const filter = argv.find(a => !a.startsWith('--')) || null
 
-  let written = 0, flagged = 0, programs = 0
+  let written = 0, flagged = 0, failed = 0, programs = 0
   const flags = []
 
   for (const { namespace, name, program, path } of enumeratePrograms(filter)) {
@@ -474,7 +504,7 @@ function main () {
     try {
       res = transpile(src, { flipY })
     } catch (err) {
-      flagged++; flags.push(`${namespace}/${name}/${program}: THREW ${err?.message || err}`); continue
+      failed++; flagged++; flags.push(`${namespace}/${name}/${program}: THREW ${err?.message || err}`); continue
     }
     if (res.notes.length) { flagged++; flags.push(`${namespace}/${name}/${program}: ${res.notes.join('; ')}`) }
     const outDir = join(OUT_DIR, namespace, name)
@@ -490,6 +520,7 @@ function main () {
 
   process.stderr.write(`\n[shaders] ${dryRun ? 'would write' : 'wrote'} ${written}/${programs} program(s); ${flagged} flagged for review.\n`)
   for (const f of flags) process.stderr.write(`  ! ${f}\n`)
+  if (failed > 0) process.exit(1)
 }
 
 if (basename(process.argv[1] || '') === 'convert-shaders.mjs') {

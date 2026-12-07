@@ -118,6 +118,28 @@ class NMRenderer:
             return {'needsLegacy': False, 'needsLegacyRaw': False, 'selected': []}
         return self.pipeline.get_audio_input_requirements()
 
+    def key_of(self, element_id, name):
+        if self.pipeline is not None:
+            return self.pipeline.key_of(element_id, name)
+        return self._graph.key_of(element_id, name) if self._graph else None
+
+    keyOf = key_of
+
+    def state_keys_of(self, step_index):
+        if self.pipeline is not None:
+            return self.pipeline.state_keys_of(step_index)
+        return self._graph.state_keys_of(step_index) if self._graph else None
+
+    stateKeysOf = state_keys_of
+
+    def native_name_for(self, logical_key):
+        if self.pipeline is not None:
+            return self.pipeline.native_name_for(logical_key)
+        from .surface_manager import native_op_name
+        return native_op_name(logical_key)
+
+    nativeNameFor = native_name_for
+
     @property
     def Output(self):
         return self.pipeline.output if self.pipeline else None

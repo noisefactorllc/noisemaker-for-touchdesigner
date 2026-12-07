@@ -18,6 +18,7 @@ from .lang.validator import validate
 from .lang.expander import expand
 from .lang import diagnostics as _diag
 from .graph.resources import allocate_resources
+from . import legacy_1x as _legacy_1x
 
 
 class CompileError(Exception):
@@ -30,17 +31,48 @@ class CompileError(Exception):
 _CACHED_REG = None
 
 
+def _peek_shaders_pragma(tokens):
+    """Extract the shaders pragma version string if present right after the search directive."""
+    i = 0
+    n = len(tokens)
+    while i < n and tokens[i].type in ('COMMENT', 'NEWLINE'):
+        i += 1
+    if i >= n or tokens[i].type != 'IDENT' or tokens[i].value != 'search':
+        return None
+    while i < n and tokens[i].type not in ('NEWLINE', 'SEMICOLON', 'EOF'):
+        i += 1
+    while i < n and tokens[i].type in ('NEWLINE', 'SEMICOLON', 'COMMENT'):
+        i += 1
+    if i >= n or tokens[i].type != 'IDENT' or tokens[i].value != 'shaders':
+        return None
+    line = tokens[i].line
+    i += 1
+    parts = []
+    while i < n and tokens[i].line == line and tokens[i].type not in ('NEWLINE', 'SEMICOLON', 'COMMENT', 'EOF'):
+        parts.append(str(tokens[i].value))
+        i += 1
+    return ''.join(parts) if parts else None
+
+
 def compile_dsl(src, reg=None, options=None, **kwargs):
     """Convenience entry point: compile DSL source with a module-cached EffectRegistry (loaded
-    once from td/noisemaker/effects). Used by the live runtime path (nm_renderer.set_dsl)."""
+    once from td/noisemaker/effects) or the isolated legacy_1x registry for `shaders 1*`."""
     global _CACHED_REG
+    opts = dict(options or {})
+    opts.update(kwargs)
     if reg is None:
+        tokens = lex(src)
+        pragma_version = _peek_shaders_pragma(tokens)
+        if pragma_version is not None and _legacy_1x.is_legacy_1x_pragma(pragma_version):
+            try:
+                legacy_reg = _legacy_1x.get_legacy_registry(pragma_version)
+            except _legacy_1x.LegacyEditionError as exc:
+                raise CompileError(str(exc)) from exc
+            return compile_graph(src, legacy_reg, options=opts)
         if _CACHED_REG is None:
             from .lang.effect_registry import EffectRegistry
             _CACHED_REG = EffectRegistry.load_from_directory()
         reg = _CACHED_REG
-    opts = dict(options or {})
-    opts.update(kwargs)
     return compile_graph(src, reg, options=opts)
 
 
@@ -50,19 +82,34 @@ def compile_graph(dsl, reg, options=None, **kwargs):
     opts.update(kwargs)
     tokens = lex(dsl)
     ast = parse(tokens, reg, options=opts)
-    validated = validate(ast, reg)
+
+    shaders_meta = ast.get('shaders')
+    shaders_version = (shaders_meta.get('value') if isinstance(shaders_meta, dict)
+                       else (shaders_meta if isinstance(shaders_meta, str) else None))
+    active_reg = reg
+    if shaders_version is not None:
+        try:
+            _legacy_1x.resolve_edition_version(shaders_version)
+        except _legacy_1x.LegacyEditionError as exc:
+            raise CompileError(str(exc)) from exc
+        if getattr(reg, '_is_default_directory_registry', False) and not opts.get('use_supplied_registry'):
+            active_reg = _legacy_1x.get_legacy_registry(shaders_version)
+            # Re-parse with the edition's isolated registry so edition-specific op/enum tables apply.
+            ast = parse(tokens, active_reg, options=opts)
+
+    validated = validate(ast, active_reg)
 
     errors = [d for d in validated['diagnostics'] if d.get('severity') == _diag.SEVERITY_ERROR]
     if errors:
         raise CompileError("ERR_COMPILATION_FAILED", diagnostics=validated['diagnostics'])
 
-    expanded = expand(validated, reg)
+    expanded = expand(validated, active_reg)
     if expanded['errors']:
         raise CompileError("ERR_EXPANSION_FAILED", expand_errors=expanded['errors'])
 
     allocations = allocate_resources(expanded['passes'])
 
-    return {
+    graph = {
         'id': _hash_source(dsl),
         'source': dsl,
         'renderSurface': expanded['renderSurface'],
@@ -71,6 +118,13 @@ def compile_graph(dsl, reg, options=None, **kwargs):
         'textures': _build_textures(expanded),
         'programs': expanded['programs'],
     }
+    if shaders_version is not None:
+        graph['shaders'] = shaders_version
+    if expanded.get('elementKeys'):
+        graph['elementKeys'] = expanded['elementKeys']
+    if expanded.get('stepStateKeys'):
+        graph['stepStateKeys'] = expanded['stepStateKeys']
+    return graph
 
 
 # --- normalization (mirrors export-graph.mjs normalizePass/normalizeGraph) -----

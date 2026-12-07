@@ -84,6 +84,9 @@ function projectGlobal (spec) {
   if (spec.zero !== undefined) out.zero = spec.zero
   if (spec.choices !== undefined) out.choices = spec.choices
   if (spec.colorModeUniform !== undefined) out.colorModeUniform = spec.colorModeUniform
+  if (spec.displayOrder !== undefined) out.displayOrder = spec.displayOrder
+  if (spec.inheritsSeed !== undefined) out.inheritsSeed = spec.inheritsSeed
+  if (spec.unset !== undefined) out.unset = spec.unset
   return out
 }
 
@@ -219,13 +222,28 @@ function convertEffect (instance, namespace, name, manifest) {
   return def
 }
 
+function assertSupportedPortableEnvelope (instance, label) {
+  if (!instance || typeof instance !== 'object') return
+  if (instance.format === undefined) return
+  if (instance.format !== 'noisemaker-portable-effect') {
+    throw new Error(`${label}: unsupported portable effect format ${JSON.stringify(instance.format)} (expected "noisemaker-portable-effect")`)
+  }
+  if (!Number.isInteger(instance.version) || instance.version !== 2) {
+    throw new Error(`${label}: unsupported portable effect version ${JSON.stringify(instance.version)} (supported: [2])`)
+  }
+}
+
 async function loadInstance (defPath) {
   if (defPath.endsWith('.json')) {
-    return JSON.parse(readFileSync(defPath, 'utf8'))
+    const parsed = JSON.parse(readFileSync(defPath, 'utf8'))
+    assertSupportedPortableEnvelope(parsed, defPath)
+    return parsed
   }
   const mod = await import(pathToFileURL(defPath).href)
   const d = mod.default
-  return (typeof d === 'function') ? new d() : d
+  const instance = (typeof d === 'function') ? new d() : d
+  assertSupportedPortableEnvelope(instance, defPath)
+  return instance
 }
 
 function* enumerateEffects (effectsDir, filter) {

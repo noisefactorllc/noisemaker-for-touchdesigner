@@ -90,16 +90,19 @@ BYTE_LAYOUT_KEYS = {'name', 'offset', 'size', 'type'}
 DIM_SPEC_KEYS = {'param', 'power', 'multiply', 'default', 'paramDefault',
                  'screenDivide', 'scale', 'clamp', 'inputOverride', 'inherit'}
 
+TILING_MODES = ('exact', 'overlap', 'none')
+LOOP_LEVELS = ('noise', 'exact')
+
 TOP_LEVEL_KEYS = {
     'format', 'version',
-    'name', 'namespace', 'func', 'description', 'tags', 'globals', 'passes',
+    'name', 'namespace', 'func', 'description', 'feature', 'tags', 'globals', 'passes',
     'textures', 'textures3d', 'shaders', 'uniformLayout', 'uniformLayouts',
     'paramAliases', 'openCategories', 'defaultProgram', 'hidden', 'deprecatedBy',
     'externalTexture', 'externalMesh', 'builtinMeshes',
     'outputTex', 'outputTex3d', 'outputGeo', 'outputXyz', 'outputVel', 'outputRgba',
     'state', 'uniforms', 'onInit', 'onUpdate', 'onDestroy', 'asyncInit',
     'cooperatingGroups', 'tiling', 'tilingReason', 'samplingRadius', 'loopLevel',
-    'displayOrder', 'is3D',
+    'capabilities', 'includes',
     # Port deviation: see module docstring (converter-stamped starter flag).
     'starter',
 }
@@ -859,13 +862,22 @@ def validate_effect_definition(defn):
             if _is_obj(spec) and isinstance(spec.get('uniform'), str) and spec['uniform']:
                 context['globalUniformNames'].add(spec['uniform'])
 
-    # --- Portable Effect v1/v2 envelope validation (fail-closed) ---
-    if 'format' in source or 'version' in source:
+    # --- Portable Effect v2 envelope validation (fail-closed) ---
+    if 'format' in source:
         if source.get('format') != 'noisemaker-portable-effect':
             errors.append("Invalid portable effect \"format\": expected 'noisemaker-portable-effect'")
         ver = source.get('version')
-        if not _is_integer(ver) or ver not in (1, 2):
-            errors.append('Invalid portable effect "version": expected integer 1 or 2')
+        if not _is_integer(ver) or ver != 2:
+            errors.append('Invalid portable effect "version": expected integer 2')
+
+    if 'tiling' in source and source['tiling'] not in TILING_MODES:
+        errors.append(f"Invalid \"tiling\" '{source['tiling']}': expected one of {', '.join(TILING_MODES)}")
+    if 'loopLevel' in source and source['loopLevel'] not in LOOP_LEVELS:
+        errors.append(f"Invalid \"loopLevel\" '{source['loopLevel']}': expected one of {', '.join(LOOP_LEVELS)}")
+    if 'includes' in source:
+        inc = source['includes']
+        if not isinstance(inc, list) or not all(isinstance(v, str) and v for v in inc):
+            errors.append('"includes" must be an array of non-empty strings')
 
     if 'cooperatingGroups' in source:
         cgs = source['cooperatingGroups']

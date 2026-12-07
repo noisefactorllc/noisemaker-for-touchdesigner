@@ -13,7 +13,23 @@ xyz/vel/rgba, trail, *state*). In TouchDesigner:
 `isStateSurface` is parity-critical (getting membership wrong desyncs sims) — ported exactly,
 case-sensitive substring tests on 'state'/'State'.
 """
+import hashlib
 import re
+
+def native_op_name(logical_name):
+    """Collision-free TouchDesigner operator base name for a logical/scoped key.
+
+    Pure identifier strings (`[A-Za-z0-9_]+`) pass through unchanged. Strings
+    containing characters that TouchDesigner forbids (such as `@` and `.` in
+    `id_<id>@<ns>.<func>`) are sanitized and suffixed with an 8-hex SHA-256
+    digest of the exact logical string so distinct scoped keys never collide.
+    """
+    text = str(logical_name)
+    cleaned = re.sub(r'[^A-Za-z0-9_]', '_', text)
+    if cleaned == text:
+        return cleaned
+    digest = hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]
+    return '%s_%s' % (cleaned, digest)
 
 def _td(name):
     """Resolve a TouchDesigner global from the `td` module (see td_backend._td)."""
@@ -61,6 +77,7 @@ class SurfaceManager:
         self.parent = parent_comp
         self.writers = {}        # surfaceName -> writer TOP (this frame)
         self.feedbacks = {}      # surfaceName -> Feedback TOP (state surfaces)
+        self.native_names = {}   # surfaceName -> collision-free TD Feedback TOP name
         self.ops = []
 
     def note_write(self, tex_id, top):
@@ -91,9 +108,11 @@ class SurfaceManager:
         for name, writer in self.writers.items():
             if not is_state_surface(name) or name in self.feedbacks:
                 continue
-            fb = self.parent.create(_td('feedbackTOP'), 'fb_%s' % re.sub(r'[^A-Za-z0-9_]', '_', name))
+            op_name = 'fb_%s' % native_op_name(name)
+            fb = self.parent.create(_td('feedbackTOP'), op_name)
             self.ops.append(fb)
             self.feedbacks[name] = fb
+            self.native_names[name] = op_name
             try:
                 fb.par.top = writer            # Target TOP = the surface writer
             except Exception:

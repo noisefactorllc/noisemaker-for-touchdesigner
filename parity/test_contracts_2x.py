@@ -486,11 +486,11 @@ class Contracts2xTests(unittest.TestCase):
             'name': 'demo',
             'namespace': 'synth',
             'func': 'demo',
-            'tiling': 'periodic',
+            'tiling': 'exact',
             'tilingReason': 'periodic lattice',
             'samplingRadius': 0,
             'loopLevel': 'exact',
-            'displayOrder': 1,
+            'includes': ['shared/hash.glsl'],
             'cooperatingGroups': [{'group': 'demo', 'role': 'owner', 'resources': {'global_s': 'read-write'}}],
             'globals': {},
             'passes': {
@@ -507,11 +507,31 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(len(eff.passes), 1)
         self.assertEqual(eff.passes[0]['name'], 'main')
 
-        # Fail closed on bad format, unsupported version, malformed cooperatingGroups
-        bad_ver = dict(valid_v2, version=3)
-        self.assertTrue(effect_validator.validate_effect_definition(bad_ver))
+        # Legacy definitions without `format` remain accepted regardless of `version`
+        legacy_with_ver = {
+            'name': 'legacyDemo',
+            'namespace': 'synth',
+            'func': 'legacyDemo',
+            'version': 1,
+            'globals': {},
+            'passes': [{'name': 'main', 'program': 'main', 'inputs': {}, 'outputs': {'fragColor': 'outputTex'}}],
+        }
+        self.assertEqual([], effect_validator.validate_effect_definition(legacy_with_ver))
+        reg_legacy = _make_custom_registry({'synth.legacyDemo': legacy_with_ver})
+        self.assertIsNotNone(reg_legacy.get_effect('synth.legacyDemo'))
+
+        # Fail closed on bad format, v1, v3, invalid tiling/loopLevel, malformed cooperatingGroups
+        for bad_ver_num in (1, 3):
+            bad_ver = dict(valid_v2, version=bad_ver_num)
+            self.assertTrue(effect_validator.validate_effect_definition(bad_ver))
+            with self.assertRaises(ValueError):
+                EffectRegistry().register(bad_ver)
         bad_fmt = dict(valid_v2, format='other.effect')
         self.assertTrue(effect_validator.validate_effect_definition(bad_fmt))
+        with self.assertRaises(ValueError):
+            EffectRegistry().register(bad_fmt)
+        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, tiling='periodic')))
+        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, loopLevel='invalid')))
         bad_cg = dict(valid_v2, cooperatingGroups='not-a-list')
         self.assertTrue(effect_validator.validate_effect_definition(bad_cg))
 
@@ -522,6 +542,31 @@ class Contracts2xTests(unittest.TestCase):
             'tex': {'type': 'surface', 'default': 'none', 'unset': 'black'},
         })
         self.assertEqual([], effect_validator.validate_effect_definition(with_global_meta))
+
+        # convert-definitions.mjs refuses Portable v1/v3 without writing output
+        import json as _json
+        import subprocess as _sp
+        for bad_ver_num in (1, 3):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ref_root = root / 'ref'
+                eff_dir = ref_root / 'shaders' / 'effects' / 'synth' / 'badPort'
+                eff_dir.mkdir(parents=True)
+                (ref_root / 'shaders' / 'effects' / 'manifest.json').write_text(
+                    _json.dumps({'synth/badPort': {'starter': True}}), encoding='utf-8'
+                )
+                (eff_dir / 'definition.json').write_text(
+                    _json.dumps(dict(valid_v2, name='badPort', func='badPort', version=bad_ver_num)),
+                    encoding='utf-8',
+                )
+                out_dir = root / 'out'
+                env = {**os.environ, 'NM_REFERENCE_ROOT': str(ref_root), 'NM_OUT_DIR': str(out_dir)}
+                res = _sp.run(
+                    ['node', str(REPO / 'tools' / 'convert-definitions.mjs'), 'synth/badPort'],
+                    cwd=str(REPO), env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertFalse(out_dir.exists())
 
     def test_emitter_state_size_preserved_on_2x_and_legacy_under_shaders_1(self):
         emit_def = {
@@ -584,6 +629,210 @@ class Contracts2xTests(unittest.TestCase):
             automation.resolve_uniform_value(osc, 0.25, {'type': 'int', 'min': -5, 'max': 5}, legacy_1x=True),
             -2.5,
         )
+
+    def test_repeated_particle_behaviors_and_renderers_isolate_private_state_on_bundled_catalog(self):
+        # Use spatially varying noise() (never solid()) to drive flow().
+        src = (
+            'search synth, points, render\n'
+            'noise().write(o1)\n'
+            'noise().pointsEmit().flow(heightTex: read(o1)).flow(heightTex: read(o1))'
+            '.pointsRender().pointsRender().write(o0)\n'
+            'render(o0)\n'
+        )
+        g = compile_graph(src, self.registry)
+        flow_base_keys = [
+            p['outputs'].get('outBaseColor')
+            for p in g['passes']
+            if p.get('func') == 'flow' and str(p['outputs'].get('outBaseColor', '')).startswith('global_flow_base_color')
+        ]
+        # Distinct per-instance private base-color state for the two flow() steps
+        unique_flow_bases = set(flow_base_keys)
+        self.assertEqual(len(unique_flow_bases), 2, f'expected 2 isolated flow base-color keys, got {flow_base_keys}')
+
+        trail_keys = [
+            k for k in g['textures']
+            if k.startswith('global_points_trail')
+        ]
+        self.assertEqual(len(set(trail_keys)), 2, f'expected 2 isolated points_trail keys, got {trail_keys}')
+
+        # Emitter's shared particle state (global_xyz/vel/rgba) is still shared across the pipeline
+        xyz_keys = [k for k in g['textures'] if k.startswith('global_xyz_')]
+        self.assertEqual(len(set(xyz_keys)), 1, f'expected 1 shared global_xyz key, got {xyz_keys}')
+
+    def test_bundled_legacy_1x_editions_supply_and_backend_wiring(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from noisemaker.compiler import compile_dsl, CompileError, legacy_1x
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        ed_1 = legacy_1x.get_legacy_edition('1')
+        ed_10 = legacy_1x.get_legacy_edition('1.0')
+        ed_10353 = legacy_1x.get_legacy_edition('1.0.353')
+        self.assertEqual(ed_1['version'], '1.5.48')
+        self.assertEqual(ed_10['version'], '1.0.359')
+        self.assertEqual(ed_10353['version'], '1.0.353')
+        self.assertNotEqual(ed_1['revision'], ed_10['revision'])
+        self.assertNotEqual(ed_10['revision'], ed_10353['revision'])
+        self.assertNotEqual(ed_1['contentDigest'], ed_10['contentDigest'])
+        self.assertNotEqual(ed_10['contentDigest'], ed_10353['contentDigest'])
+        self.assertNotEqual(
+            legacy_1x.get_legacy_shader_hash('1.0', 'render', 'renderLandscape3d', 'landscape'),
+            legacy_1x.get_legacy_shader_hash('1.0.353', 'render', 'renderLandscape3d', 'landscape'),
+        )
+        self.assertNotEqual(
+            legacy_1x.get_legacy_shader('1.0', 'render', 'renderLandscape3d', 'landscape'),
+            legacy_1x.get_legacy_shader('1.0.353', 'render', 'renderLandscape3d', 'landscape'),
+        )
+
+        # Unbundled 1.x edition fails closed
+        with self.assertRaises(CompileError) as ctx:
+            compile_dsl('search synth\nshaders 1.0.999\nnoise().write(o0)\nrender(o0)\n')
+        self.assertIn('ERR_UNSUPPORTED_SHADERS_EDITION', str(ctx.exception))
+
+        # Compiled 1.x graph preserves `shaders` and switches TDBackend to legacy shader + automation path
+        g1 = compile_dsl(
+            'search synth\nshaders 1.0\n'
+            'noise(octaves: osc(type: saw, min: 0, max: 1, speed: 1, offset: 0)).write(o0)\n'
+            'render(o0)\n'
+        )
+        self.assertEqual(g1.get('shaders'), '1.0')
+        rg1 = RenderGraph.from_dict(g1)
+        self.assertTrue(rg1.is_legacy_1x)
+        # Modify the non-legacyRound int spec range to verify 1.x vs 2.x automation wiring in TDBackend
+        rg1.passes[0].uniform_specs['octaves'] = {'type': 'int', 'min': -5, 'max': 5}
+        rg1.passes[0].uniforms['octaves'] = {'type': 'Oscillator', 'oscType': 2, 'speed': 1, 'offset': 0, 'min': 0, 'max': 1}
+
+        class FakeConn:
+            def connect(self, _op):
+                pass
+
+        class FakeParent:
+            def __init__(self):
+                self.ops = []
+
+            def create(self, _op_type, name):
+                op = SimpleNamespace(
+                    name=name, text='', par=SimpleNamespace(),
+                    inputConnectors=[FakeConn() for _ in range(8)],
+                )
+                self.ops.append(op)
+                return op
+
+        parent = FakeParent()
+        # Deliberately pass a non-existent rolling shaders_root to prove legacy_1x never reads rolling files
+        backend = td_backend.TDBackend(parent, '/nonexistent/rolling/shaders', time=0.25)
+        with mock.patch.object(td_backend, '_in_td', return_value=True), \
+                mock.patch.object(td_backend, '_td', side_effect=lambda name: name), \
+                mock.patch.object(td_backend.uniform_binder, 'bind_uniforms') as mock_bind:
+            backend.build(rg1)
+            self.assertTrue(backend._legacy_1x)
+            bound_vals = mock_bind.call_args_list[-1][0][1]
+            # 1.x non-legacyRound int automation preserves raw float (-2.5), unlike 2.x (-2)
+            self.assertEqual(bound_vals.get('octaves'), -2.5)
+            # Refresh preserves legacy_1x wiring too
+            mock_bind.reset_mock()
+            backend.refresh_uniforms(0.25)
+            refreshed_vals = mock_bind.call_args_list[-1][0][1]
+            self.assertEqual(refreshed_vals.get('octaves'), -2.5)
+            # Shader source came from immutable 1.0.359 archive
+            dat_texts = [op.text for op in parent.ops if op.text]
+            self.assertTrue(any('NM_INPUTS' in t for t in dat_texts))
+
+    def test_host_visible_element_keys_step_state_keys_and_collision_free_native_names(self):
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        src = (
+            'search synth\n'
+            'reactionDiffusion(_id: "rdA", zoom: x4).write(o0)\n'
+            'render(o0)\n'
+        )
+        g = compile_dsl(src)
+        self.assertIn('elementKeys', g)
+        self.assertIn('stepStateKeys', g)
+        expected_key = element_state_key('rdA', 'synth.reactionDiffusion')
+        self.assertEqual(g['elementKeys']['rdA']['key'], expected_key)
+        self.assertEqual(g['elementKeys']['rdA']['state'].get('global_rd_state'), 'global_rd_state_' + expected_key)
+        self.assertEqual(g['elementKeys']['rdA']['state'].get('zoom'), 'zoom_' + expected_key)
+
+        rg = RenderGraph.from_dict(g)
+        self.assertEqual(rg.key_of('rdA', 'global_rd_state'), 'global_rd_state_' + expected_key)
+        self.assertEqual(rg.key_of('rdA', 'zoom'), 'zoom_' + expected_key)
+        self.assertIsNone(rg.key_of('missing', 'zoom'))
+        step0_keys = rg.state_keys_of(0)
+        self.assertIsNotNone(step0_keys)
+        self.assertEqual(step0_keys.get('global_rd_state'), 'global_rd_state_' + expected_key)
+
+        # Collision-free TouchDesigner native operator name mapping
+        n_at = surface_manager.native_op_name('id_a@synth.noise')
+        n_under = surface_manager.native_op_name('id_a_synth_noise')
+        self.assertNotEqual(n_at, n_under)
+        self.assertRegex(n_at, r'^[A-Za-z0-9_]+$')
+        self.assertEqual(surface_manager.native_op_name('plain_name_0'), 'plain_name_0')
+
+    def test_include_strict_rules_tracked_hash_and_canonical_digest_vector(self):
+        import hashlib as _hl
+        import subprocess as _sp
+
+        tracked_hash = REPO / 'td' / 'noisemaker' / 'shaders' / 'shared' / 'hash.glsl'
+        self.assertTrue(tracked_hash.is_file())
+        self.assertEqual(
+            _hl.sha256(tracked_hash.read_bytes()).hexdigest(),
+            'ff344cac9fb57908e667a62217cdff5ec99dc0643641a5b1cf08877a7a2236a9',
+        )
+
+        # Trailing comments on #include directive lines are rejected
+        for bad_line in (
+            '#include "shared/hash.glsl" // trailing\nvoid main(){}\n',
+            '#include "shared/hash.glsl" /* trailing */\nvoid main(){}\n',
+        ):
+            with self.assertRaises(shader_includes.ShaderIncludeError):
+                shader_includes.expand_shader_includes(bad_line)
+
+        # Duplicate includes in one stage fail closed with duplicate-include
+        with self.assertRaises(shader_includes.ShaderIncludeError) as dup_ctx:
+            shader_includes.expand_shader_includes(
+                '#include "shared/hash.glsl"\n#include "shared/hash.glsl"\nvoid main(){}\n'
+            )
+        self.assertIn('duplicate-include', str(dup_ctx.exception))
+
+        # Fixed cross-engine canonical u64be nm-include-v1 digest vector
+        stage_src = '#include "shared/hash.glsl"\nvoid main(){}\n'
+        dep_src = 'uint h(){return 1u;}\n'
+        _exp, digest, deps = shader_includes.expand_and_digest_shader_includes(
+            'glsl/main.glsl',
+            stage_src,
+            resolver=lambda t: dep_src if t == 'shared/hash.glsl' else None,
+        )
+        self.assertEqual(
+            digest,
+            'd70f5102b3651409f6b64e5d6c92c6db88333a75576b16ececebbe3824efb5f0',
+        )
+        self.assertEqual(deps, {'shared/hash.glsl': dep_src})
+
+        # tools/convert-shaders.mjs enforces the same trailing-comment and duplicate-include rules
+        for bad_name, bad_glsl in (
+            ('trailing', '#include "shared/hash.glsl" // trailing\nout vec4 fragColor;\nvoid main(){ fragColor = vec4(1.0); }\n'),
+            ('dup', '#include "shared/hash.glsl"\n#include "shared/hash.glsl"\nout vec4 fragColor;\nvoid main(){ fragColor = vec4(1.0); }\n'),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ref_root = root / 'ref'
+                shared_dir = ref_root / 'shaders' / 'shared'
+                glsl_dir = ref_root / 'shaders' / 'effects' / 'synth' / 'incProbe' / 'glsl'
+                shared_dir.mkdir(parents=True)
+                glsl_dir.mkdir(parents=True)
+                (shared_dir / 'hash.glsl').write_text(dep_src, encoding='utf-8')
+                (glsl_dir / 'incProbe.glsl').write_text(bad_glsl, encoding='utf-8')
+                out_dir = root / 'out'
+                env = {**os.environ, 'NM_REFERENCE_ROOT': str(ref_root), 'NM_OUT_DIR': str(out_dir)}
+                res = _sp.run(
+                    ['node', str(REPO / 'tools' / 'convert-shaders.mjs'), 'synth/incProbe'],
+                    cwd=str(REPO), env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(res.returncode, 0, f'expected failure for {bad_name}')
+                if bad_name == 'dup':
+                    self.assertIn('duplicate-include', res.stderr + res.stdout)
 
 
 if __name__ == '__main__':

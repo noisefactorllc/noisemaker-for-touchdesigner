@@ -189,7 +189,8 @@ class AutomationRuntimeTests(unittest.TestCase):
             backend.refresh_uniforms(0.5)
 
         resolve.assert_called_once_with(
-            render_pass.uniforms, render_pass.uniform_specs, 0.5, backend.external_state
+            render_pass.uniforms, render_pass.uniform_specs, 0.5, backend.external_state,
+            legacy_1x=False,
         )
         resolve_one.assert_not_called()
         self.assertEqual(first_bound, second_bound)

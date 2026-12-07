@@ -73,8 +73,9 @@ class EffectDefinition:
     full JSON dict so passes/textures/globals read with their exact insertion order."""
     __slots__ = ('name', 'namespace', 'func', 'starter', 'globals', 'passes', 'textures',
                  'textures3d', 'shaders', 'uniform_layout', 'uniform_layouts', 'external_texture',
-                 'output_tex', 'output_tex3d', 'output_geo', 'output_xyz', 'output_vel',
-                 'output_rgba', 'cooperating_groups', 'raw')
+                 'external_mesh', 'output_tex', 'output_tex3d', 'output_geo', 'output_xyz',
+                 'output_vel', 'output_rgba', 'cooperating_groups', 'tiling', 'loop_level',
+                 'format', 'raw')
 
     def __init__(self):
         for s in self.__slots__:
@@ -206,8 +207,10 @@ class EffectRegistry:
     def load_from_directory(cls, effects_root=None):
         import json
         reg = cls()
+        is_default = effects_root is None
         if effects_root is None:
             effects_root = cls.default_effects_root()
+        reg._is_default_directory_registry = is_default
         if not os.path.isdir(effects_root):
             return reg
         files = []
@@ -224,6 +227,17 @@ class EffectRegistry:
     def register(self, definition):
         if not isinstance(definition, dict):
             return
+        if 'format' in definition:
+            fmt = definition.get('format')
+            if fmt != 'noisemaker-portable-effect':
+                raise ValueError(
+                    f"Unsupported portable effect format {fmt!r} (expected 'noisemaker-portable-effect')"
+                )
+            ver = definition.get('version')
+            if isinstance(ver, bool) or not isinstance(ver, int) or ver != 2:
+                raise ValueError(
+                    f"Unsupported portable effect version {ver!r} (supported: [2])"
+                )
 
         e = EffectDefinition()
         e.name = _str(definition, 'name')
@@ -249,6 +263,7 @@ class EffectRegistry:
         e.uniform_layout = definition.get('uniformLayout')
         e.uniform_layouts = definition.get('uniformLayouts')
         e.external_texture = _str(definition, 'externalTexture')
+        e.external_mesh = _str(definition, 'externalMesh')
         e.output_tex = _str(definition, 'outputTex')
         e.output_tex3d = _str(definition, 'outputTex3d')
         e.output_geo = _str(definition, 'outputGeo')
@@ -257,6 +272,9 @@ class EffectRegistry:
         e.output_rgba = _str(definition, 'outputRgba')
         cg = definition.get('cooperatingGroups')
         e.cooperating_groups = cg if isinstance(cg, list) else None
+        e.tiling = definition.get('tiling')
+        e.loop_level = definition.get('loopLevel')
+        e.format = _str(definition, 'format')
         e.raw = definition
 
         ns = e.namespace

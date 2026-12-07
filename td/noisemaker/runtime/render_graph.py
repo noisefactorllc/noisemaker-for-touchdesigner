@@ -141,6 +141,34 @@ class RenderGraph:
     allocations: dict[str, str]                 # virtual texId -> phys_N
     textures: dict[str, TextureSpec]            # texId -> spec
     programs: dict[str, Any]                    # program id -> {uniformLayout, defines}
+    shaders: Optional[str] = None
+    element_keys: dict[str, Any] = field(default_factory=dict)
+    step_state_keys: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_legacy_1x(self) -> bool:
+        from ..compiler.legacy_1x import is_legacy_1x_pragma
+        return is_legacy_1x_pragma(self.shaders)
+
+    def key_of(self, element_id: str, name: str) -> Optional[str]:
+        entry = self.element_keys.get(element_id)
+        if not isinstance(entry, dict):
+            return None
+        state = entry.get("state")
+        if not isinstance(state, dict):
+            return None
+        return state.get(name)
+
+    def state_keys_of(self, step_index: Any) -> Optional[dict[str, str]]:
+        entry = self.step_state_keys.get(step_index)
+        if entry is None:
+            entry = self.step_state_keys.get(str(step_index))
+        if entry is None and isinstance(step_index, str) and step_index.isdigit():
+            entry = self.step_state_keys.get(int(step_index))
+        if not isinstance(entry, dict):
+            return None
+        state = entry.get("state")
+        return dict(state) if isinstance(state, dict) else None
 
     @staticmethod
     def from_dict(d: dict) -> "RenderGraph":
@@ -152,6 +180,9 @@ class RenderGraph:
             allocations=dict(d.get("allocations", {})),
             textures={k: TextureSpec.from_dict(v) for k, v in d.get("textures", {}).items()},
             programs=dict(d.get("programs", {})),
+            shaders=d.get("shaders"),
+            element_keys=dict(d.get("elementKeys") or {}),
+            step_state_keys=dict(d.get("stepStateKeys") or {}),
         )
 
     def spec_for(self, tex_id: str) -> Optional[TextureSpec]:

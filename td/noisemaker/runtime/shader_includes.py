@@ -1,12 +1,15 @@
-"""Fail-closed, comment-aware #include "shared/<module>.glsl" expander for GLSL sources."""
+"""Fail-closed, comment-aware #include "shared/<module>.glsl" expander and canonical digester for GLSL sources."""
+import hashlib
 import os
 import re
+import struct
 
 MAX_INCLUDE_DEPTH = 8
+INCLUDE_DIGEST_PREFIX = b'nm-include-v1\x00'
 
 _SHARED_TARGET_RE = re.compile(r'^shared/([A-Za-z0-9_-]+\.glsl)$')
 _INCLUDE_DIRECTIVE_RE = re.compile(r'^#\s*include(?![A-Za-z0-9_])')
-_INCLUDE_QUOTED_RE = re.compile(r'^#\s*include\s+"([^"\r\n]+)"\s*$')
+_INCLUDE_QUOTED_RE = re.compile(r'^#\s*include\s+"([^"\r\n]+)"[ \t\r]*$')
 _VERSION_RE = re.compile(r'(?:^|\n)[ \t]*#\s*version(?![A-Za-z0-9_])')
 
 BUILTINS = {
@@ -103,28 +106,7 @@ def _default_resolver(target, shared_root=None):
     return BUILTINS.get(target)
 
 
-def _strip_line_comments(text):
-    out = []
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        d = text[i + 1] if i + 1 < n else ''
-        if c == '/' and d == '/':
-            break
-        if c == '/' and d == '*':
-            close = text.find('*/', i + 2)
-            if close < 0:
-                raise ShaderIncludeError("unterminated block comment in #include directive")
-            out.append(' ')
-            i = close + 2
-        else:
-            out.append(c)
-            i += 1
-    return ''.join(out)
-
-
-def _expand_impl(source, resolver, stack, depth):
+def _expand_impl(source, resolver, stack, seen, deps, depth):
     if depth > MAX_INCLUDE_DEPTH:
         raise ShaderIncludeError("maximum #include nesting depth exceeded")
     out = []
@@ -166,8 +148,7 @@ def _expand_impl(source, resolver, stack, depth):
             directive_end = nl if nl >= 0 else n
             raw_directive = source[i:directive_end]
             if _INCLUDE_DIRECTIVE_RE.match(raw_directive):
-                stripped = _strip_line_comments(raw_directive)
-                m = _INCLUDE_QUOTED_RE.match(stripped)
+                m = _INCLUDE_QUOTED_RE.match(raw_directive)
                 if not m:
                     raise ShaderIncludeError(f"malformed #include directive: {raw_directive}")
                 target = m.group(1)
@@ -177,14 +158,18 @@ def _expand_impl(source, resolver, stack, depth):
                     )
                 if target in stack:
                     raise ShaderIncludeError(f"cyclic #include detected for '{target}'")
+                if target in seen:
+                    raise ShaderIncludeError(f"duplicate-include: '{target}' included more than once")
                 content = resolver(target)
                 if not isinstance(content, str):
                     raise ShaderIncludeError(f"missing #include target '{target}'")
                 if _VERSION_RE.search(content):
                     raise ShaderIncludeError(f"shared header '{target}' must not contain #version")
+                seen.add(target)
+                deps[target] = content
                 stack.add(target)
                 try:
-                    expanded = _expand_impl(content, resolver, stack, depth + 1)
+                    expanded = _expand_impl(content, resolver, stack, seen, deps, depth + 1)
                 finally:
                     stack.remove(target)
                 if i > chunk_start:
@@ -210,10 +195,49 @@ def _expand_impl(source, resolver, stack, depth):
     return ''.join(out)
 
 
+def _frame_bytes(h, payload):
+    h.update(struct.pack('>Q', len(payload)))
+    h.update(payload)
+
+
+def compute_include_digest(stage_path, stage_source, dependencies):
+    """Canonical `nm-include-v1` SHA-256 digest over stage + UTF-8 byte-sorted dependencies."""
+    if not isinstance(stage_path, str):
+        raise ShaderIncludeError("stage_path must be a string")
+    if not isinstance(stage_source, str):
+        raise ShaderIncludeError("stage_source must be a string")
+    h = hashlib.sha256()
+    h.update(INCLUDE_DIGEST_PREFIX)
+    _frame_bytes(h, stage_path.encode('utf-8'))
+    _frame_bytes(h, stage_source.encode('utf-8'))
+    encoded_deps = sorted(
+        ((k.encode('utf-8'), v.encode('utf-8')) for k, v in (dependencies or {}).items()),
+        key=lambda item: item[0],
+    )
+    for dep_path_bytes, dep_src_bytes in encoded_deps:
+        _frame_bytes(h, dep_path_bytes)
+        _frame_bytes(h, dep_src_bytes)
+    return h.hexdigest()
+
+
+def expand_and_digest_shader_includes(stage_path, source, resolver=None, shared_root=None):
+    """Expand shared #includes and return `(expanded_source, digest_hex, dependencies)`."""
+    if not isinstance(source, str):
+        raise ShaderIncludeError("shader source must be a string")
+    res = resolver if resolver is not None else (lambda t: _default_resolver(t, shared_root))
+    deps = {}
+    if '#' in source and 'include' in source:
+        expanded = _expand_impl(source, res, set(), set(), deps, 0)
+    else:
+        expanded = source
+    digest = compute_include_digest(stage_path, source, deps)
+    return expanded, digest, deps
+
+
 def expand_shader_includes(source, resolver=None, shared_root=None):
     if not isinstance(source, str):
         raise ShaderIncludeError("shader source must be a string")
     if '#' not in source or 'include' not in source:
         return source
     res = resolver if resolver is not None else (lambda t: _default_resolver(t, shared_root))
-    return _expand_impl(source, res, set(), 0)
+    return _expand_impl(source, res, set(), set(), {}, 0)

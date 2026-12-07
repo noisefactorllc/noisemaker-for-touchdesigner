@@ -49,6 +49,8 @@ from . import dim as _dim
 from . import automation
 from . import uniform_binder
 from .engine_uniforms import engine_uniforms
+from .surface_manager import native_op_name
+from ..compiler import legacy_1x as _legacy_1x
 
 # rgba* -> GLSL TOP `format` menu value. Linear, never sRGB (reference/04 §8).
 FORMAT_MAP = {
@@ -99,7 +101,7 @@ _NM_INPUTS_RE = re.compile(r'^//\s*NM_INPUTS:\s*(.*)$', re.M)
 
 
 def _safe_name(s):
-    return re.sub(r'[^A-Za-z0-9_]', '_', str(s))
+    return native_op_name(s)
 
 
 def _parse_input_order(frag_text):
@@ -167,12 +169,47 @@ class TDBackend:
         self._folded_tex = {}                       # texId -> volume atlas fold (see _volume_fold)
         self.has_feedback = False                  # graph has a cross-frame cycle (drive N frames)
         self._points_cam = None                    # shared dummy ortho Camera COMP for deposit renders
+        self._graph = None
+        self._shaders_edition = None
+        self._legacy_1x = False
+        self._native_names = {}                    # logical key / pass id -> collision-free TD op name
+
+    def native_name_for(self, logical_key):
+        """Return the collision-free native TouchDesigner operator name for `logical_key`."""
+        return self._native_names.get(logical_key) or native_op_name(logical_key)
+
+    def key_of(self, element_id, name):
+        return self._graph.key_of(element_id, name) if self._graph is not None else None
+
+    def state_keys_of(self, step_index):
+        return self._graph.state_keys_of(step_index) if self._graph is not None else None
+
+    def _load_effect_frag(self, p, graph):
+        """Load the TD `.frag` source for pass `p` from the active edition (isolated legacy_1x or rolling)."""
+        edition = getattr(graph, 'shaders', None) if graph is not None else self._shaders_edition
+        if edition is not None:
+            frag = _legacy_1x.get_legacy_shader(edition, p.namespace, p.func, p.prog_name)
+            if frag is None:
+                raise RuntimeError(
+                    'ERR_MISSING_LEGACY_SHADER: bundled edition %r lacks %s/%s/%s'
+                    % (edition, p.namespace, p.func, p.prog_name)
+                )
+            return frag
+        frag_path = os.path.join(self.shaders_root, p.namespace, p.func, '%s.frag' % p.prog_name)
+        if not os.path.exists(frag_path):
+            return None
+        with open(frag_path, 'r', encoding='utf-8') as f:
+            return f.read()
 
     # -- public ------------------------------------------------------------
     def build(self, graph):
         """Build the whole network for `graph`; return the TOP to present (renderSurface)."""
         if not _in_td():
             raise RuntimeError('TDBackend.build() must run inside TouchDesigner (no op API found).')
+        self._graph = graph
+        self._shaders_edition = getattr(graph, 'shaders', None)
+        self._legacy_1x = bool(getattr(graph, 'is_legacy_1x', False))
+        self._native_names = {}
         self._detect_feedback(graph)
         self._cap_volume_size(graph)
         self._graph_uniforms = {}                   # every pass's uniforms (volume specs resolve here)
@@ -191,7 +228,8 @@ class TDBackend:
                 # feedback state and downstream connections as the requested count changes.
                 if self._has_dynamic_repeat(p):
                     resolved_uniforms = automation.resolve_uniforms(
-                        p.uniforms, p.uniform_specs, self.time, self.external_state)
+                        p.uniforms, p.uniform_specs, self.time, self.external_state,
+                        legacy_1x=self._legacy_1x)
                     stage_outputs = {tex_id: [] for tex_id in p.outputs.values()}
                     for _ in range(self._repeat_stage_count(p, resolved_uniforms)):
                         self._build_effect(p, graph, resolved_uniforms)
@@ -200,7 +238,8 @@ class TDBackend:
                     self._build_repeat_selectors(p, stage_outputs, resolved_uniforms)
                 else:
                     resolved_uniforms = automation.resolve_uniforms(
-                        p.uniforms, p.uniform_specs, self.time, self.external_state)
+                        p.uniforms, p.uniform_specs, self.time, self.external_state,
+                        legacy_1x=self._legacy_1x)
                     for _ in range(self._resolve_repeat(p)):
                         self._build_effect(p, graph, resolved_uniforms)
         # Wire each Feedback TOP's Target to the LAST writer of its texId (built after the first
@@ -284,7 +323,8 @@ class TDBackend:
                 r = resolved_uniforms[r]
             else:
                 r = automation.resolve_uniform_value(
-                    p.uniforms.get(r), self.time, p.uniform_specs.get(r), self.external_state)
+                    p.uniforms.get(r), self.time, p.uniform_specs.get(r), self.external_state,
+                    legacy_1x=self._legacy_1x)
         try:
             return max(1, int(r))
         except (TypeError, ValueError):
@@ -343,7 +383,7 @@ class TDBackend:
                 source = record['source'] if 'source' in record else source_pass.uniforms
                 specs = record['specs'] if 'specs' in record else source_pass.uniform_specs
                 resolved_cache[key] = automation.resolve_uniforms(
-                    source, specs, self.time, self.external_state)
+                    source, specs, self.time, self.external_state, legacy_1x=self._legacy_1x)
             return resolved_cache[key]
 
         for record in self._dynamic_uniforms:
@@ -399,16 +439,21 @@ class TDBackend:
         reads it straight from td/noisemaker/effects/<ns>/<func>.json here. Only synth/remap has one."""
         if not namespace or not func:
             return None
-        key = (namespace, func)
+        key = (self._shaders_edition, namespace, func)
         if key not in self._layout_cache:
-            import json
-            import os
-            path = os.path.join(os.path.dirname(__file__), '..', 'effects', namespace, func + '.json')
-            try:
-                with open(path) as fh:
-                    self._layout_cache[key] = json.load(fh).get('uniformLayout')
-            except Exception:
-                self._layout_cache[key] = None
+            if self._shaders_edition is not None:
+                self._layout_cache[key] = _legacy_1x.get_legacy_uniform_layout(
+                    self._shaders_edition, namespace, func
+                )
+            else:
+                import json
+                import os
+                path = os.path.join(os.path.dirname(__file__), '..', 'effects', namespace, func + '.json')
+                try:
+                    with open(path) as fh:
+                        self._layout_cache[key] = json.load(fh).get('uniformLayout')
+                except Exception:
+                    self._layout_cache[key] = None
         return self._layout_cache[key]
 
     def _should_skip_pass(self, p):
@@ -465,11 +510,11 @@ class TDBackend:
                            if _is_volume_spec(graph.spec_for(tex_id))]
         if not volume_samplers:
             return False
-        frag_path = os.path.join(self.shaders_root, p.namespace, p.func, '%s.frag' % p.prog_name)
         try:
-            with open(frag_path) as f:
-                frag = f.read()
-        except OSError:
+            frag = self._load_effect_frag(p, graph)
+        except (OSError, RuntimeError):
+            return False
+        if frag is None:
             return False
         return bool(_UNFOLDABLE_READ_RE.search(frag))
 
@@ -506,12 +551,11 @@ class TDBackend:
 
     # -- effect pass -------------------------------------------------------
     def _build_effect(self, p, graph, resolved_uniforms=None):
-        frag_path = os.path.join(self.shaders_root, p.namespace, p.func, '%s.frag' % p.prog_name)
-        if not os.path.exists(frag_path):
+        frag = self._load_effect_frag(p, graph)
+        if frag is None:
+            frag_path = os.path.join(self.shaders_root, p.namespace, p.func, '%s.frag' % p.prog_name)
             self._warn('missing frag %s for pass %s' % (frag_path, p.id))
             return
-        with open(frag_path, 'r') as f:
-            frag = f.read()
         input_order = _parse_input_order(frag)
 
         # define overrides injected ABOVE the source; the frag's `#ifndef` fallbacks defer to them.
@@ -568,7 +612,8 @@ class TDBackend:
         # and (pre-fix) silently truncated many-uniform effects.
         if resolved_uniforms is None:
             resolved_uniforms = automation.resolve_uniforms(
-                p.uniforms, p.uniform_specs, self.time, self.external_state)
+                p.uniforms, p.uniform_specs, self.time, self.external_state,
+                legacy_1x=self._legacy_1x)
         merged = dict(engine_uniforms(self.width, self.height, self.time))
         merged.update(resolved_uniforms)
         declared = uniform_binder.declared_uniform_names(frag)
@@ -697,7 +742,9 @@ class TDBackend:
         """A network-unique op base name. Unrolled iterative passes (nsPressure x40) reuse one
         pass id, so suffix a monotonic counter to avoid TD create() name collisions."""
         self._seq += 1
-        return '%s_%d' % (_safe_name(pass_id), self._seq)
+        name = '%s_%d' % (_safe_name(pass_id), self._seq)
+        self._native_names.setdefault(pass_id, name)
+        return name
 
     def _build_blit(self, p, graph):
         src_id = p.inputs.get('src') or next(iter(p.inputs.values()), None)
@@ -728,7 +775,8 @@ class TDBackend:
         # names them stateTex1/stateTex2 (position carries a 3D voxel, scattered into the trail
         # ATLAS) — same Geo/MAT/Render mechanism, different vertex math (deposit_shaders 'points3d').
         resolved_uniforms = automation.resolve_uniforms(
-            p.uniforms, p.uniform_specs, self.time, self.external_state)
+            p.uniforms, p.uniform_specs, self.time, self.external_state,
+            legacy_1x=self._legacy_1x)
         is_volume = 'stateTex1' in p.inputs
         xyz_id = p.inputs.get('xyzTex') or p.inputs.get('stateTex1')
         rgba_id = p.inputs.get('rgbaTex') or p.inputs.get('stateTex2')
