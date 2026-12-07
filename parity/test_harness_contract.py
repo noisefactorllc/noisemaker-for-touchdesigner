@@ -632,8 +632,13 @@ class HarnessContractTests(unittest.TestCase):
                 source.index("p.lastTime = 0"),
             )
             # The resize restarts effect-owned asyncInit CPU overlays; their upload must
-            # settle before the zeroing, or the golden blends a partial trace.
-            self.assertIn("p.whenAsyncInitsSettled()", source)
+            # settle before the zeroing, or the golden blends a partial trace. The wait is
+            # required, not optional: an absent method must fail the render, and a settle
+            # that never completes must not stall the harness.
+            self.assertNotIn("typeof p?.whenAsyncInitsSettled === 'function'", source)
+            self.assertIn("typeof p.whenAsyncInitsSettled !== 'function'", source)
+            self.assertIn("Promise.race([p.whenAsyncInitsSettled(), settleDeadline])", source)
+            self.assertIn("did not settle within 30s", source)
             self.assertLess(
                 source.index("p.whenAsyncInitsSettled()"),
                 source.index("for (const texId of backend.textures.keys())"),

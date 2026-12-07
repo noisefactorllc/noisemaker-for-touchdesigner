@@ -450,7 +450,18 @@ async function main () {
     // not the clean zeroed state this protocol defines.
     await page.evaluate(async () => {
       const p = window.__noisemakerRenderingPipeline
-      if (typeof p?.whenAsyncInitsSettled === 'function') await p.whenAsyncInitsSettled()
+      if (!p || typeof p.whenAsyncInitsSettled !== 'function') {
+        throw new Error('the pipeline cannot settle effect async inits')
+      }
+      let settleTimer = null
+      const settleDeadline = new Promise((resolve, reject) => {
+        settleTimer = setTimeout(() => reject(new Error('effect async inits did not settle within 30s')), 30000)
+      })
+      try {
+        await Promise.race([p.whenAsyncInitsSettled(), settleDeadline])
+      } finally {
+        if (settleTimer) clearTimeout(settleTimer)
+      }
     })
 
     // ROOT-CAUSE FIX: the demo's CanvasRenderer owns an always-on

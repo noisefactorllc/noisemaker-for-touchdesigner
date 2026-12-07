@@ -92,7 +92,18 @@ async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 
   // then zeroed like every other texture.
   await page.evaluate(async () => {
     const p = window.__noisemakerRenderingPipeline
-    if (typeof p?.whenAsyncInitsSettled === 'function') await p.whenAsyncInitsSettled()
+    if (!p || typeof p.whenAsyncInitsSettled !== 'function') {
+      throw new Error('the pipeline cannot settle effect async inits')
+    }
+    let settleTimer = null
+    const settleDeadline = new Promise((resolve, reject) => {
+      settleTimer = setTimeout(() => reject(new Error('effect async inits did not settle within 30s')), 30000)
+    })
+    try {
+      await Promise.race([p.whenAsyncInitsSettled(), settleDeadline])
+    } finally {
+      if (settleTimer) clearTimeout(settleTimer)
+    }
   })
   // DETERMINISM STEP 2 — render EXACTLY `frames` from a CLEAN, ZEROED state,
   // matching the Unity side (NMParityRunner.BuildAndRender: fresh NMPipeline,
