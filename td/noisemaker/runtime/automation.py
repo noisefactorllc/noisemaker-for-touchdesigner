@@ -499,17 +499,30 @@ def _evaluate(config, normalized_time, value_range, external_state, depth=0,
     return _scale(value, value_range)
 
 
-def resolve_uniform_value(value, normalized_time, param_spec=None, external_state=None):
+def resolve_uniform_value(value, normalized_time, param_spec=None, external_state=None, legacy_1x=False):
     """Resolve an automation descriptor at normalized time, scaled to its consumer."""
     if not automation_type(value):
         return value
-    return _evaluate(value, normalized_time, param_spec, external_state or {})
+    resolved = _evaluate(value, normalized_time, param_spec, external_state or {})
+    if isinstance(param_spec, dict) and param_spec.get('type') == 'int':
+        from ..compiler.lang.discrete_int import coerce_discrete_int, js_round
+        if legacy_1x:
+            return js_round(resolved) if param_spec.get('legacyRound') else resolved
+        ok, coerced_val, _, _, _ = coerce_discrete_int(resolved, param_spec.get('min'), param_spec.get('max'))
+        if not ok:
+            raise ValueError(
+                'Automation value for integer parameter must be finite and within '
+                '|round(value)| < 2^24 (got %r)' % (resolved,)
+            )
+        return coerced_val
+    return resolved
 
 
-def resolve_uniforms(uniforms, uniform_specs, normalized_time, external_state=None):
+def resolve_uniforms(uniforms, uniform_specs, normalized_time, external_state=None, legacy_1x=False):
     return {
         name: resolve_uniform_value(value, normalized_time,
-                                    (uniform_specs or {}).get(name), external_state)
+                                    (uniform_specs or {}).get(name), external_state,
+                                    legacy_1x=legacy_1x)
         for name, value in (uniforms or {}).items()
     }
 

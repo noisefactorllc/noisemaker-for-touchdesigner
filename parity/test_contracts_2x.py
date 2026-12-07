@@ -558,6 +558,33 @@ class Contracts2xTests(unittest.TestCase):
         self.assertFalse(g1['passes'][1].get('inheritsStateSize', False))
         self.assertEqual(g1['passes'][1]['uniforms']['stateSize'], 512)
 
+    def test_keyed_volume_size_handoff_and_int_uniform_specs_automation(self):
+        from td.noisemaker.runtime import automation
+        vol_src = (
+            'search synth3d, render\n'
+            'noise3d(_id: "volA", volumeSize: 32, octaves: 1, speed: 0).write3d(vol0, geo0)\n'
+            'read3d(vol0, geo0).render3d().write(o0)\n'
+            'render(o0)\n'
+        )
+        g = compile_graph(vol_src, self.registry)
+        expected_param = 'volumeSize_id_volA@synth3d.noise3d'
+        render_pass = next(p for p in g['passes'] if p.get('func') == 'render3d')
+        self.assertEqual(render_pass['uniforms'].get(expected_param), 32)
+        self.assertEqual(g['textures']['global_vol0']['width']['param'], expected_param)
+
+        ng = compile_graph('search synth\nnoise(seed: 1).write(o0)\nrender(o0)\n', self.registry)
+        seed_spec = ng['passes'][0]['uniformSpecs'].get('seed')
+        self.assertIsNotNone(seed_spec)
+        self.assertEqual(seed_spec.get('type'), 'int')
+
+        osc = {'type': 'Oscillator', 'oscType': 2, 'speed': 1, 'offset': 0, 'min': 0, 'max': 1}
+        self.assertEqual(automation.resolve_uniform_value(osc, 0.25, {'type': 'int', 'min': -5, 'max': 5}), -2)
+        self.assertEqual(automation.resolve_uniform_value(osc, 0.75, {'type': 'int', 'min': -5, 'max': 5}), 3)
+        self.assertEqual(
+            automation.resolve_uniform_value(osc, 0.25, {'type': 'int', 'min': -5, 'max': 5}, legacy_1x=True),
+            -2.5,
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

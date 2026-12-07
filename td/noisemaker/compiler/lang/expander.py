@@ -383,6 +383,9 @@ class _Expander:
         self._seen_effects = set()
         self._seen_private_globals = {}
         self._size_param_owners = {}
+        volume_size_param = "volumeSize_" + chain_scope_id
+        self._current_volume_size_param = volume_size_param
+        self._step_volume_size_param = volume_size_param
         for step_pos, step in enumerate(chain):
             op = step['op']
             builtin = step.get('builtin', False)
@@ -411,7 +414,7 @@ class _Expander:
                 if self._current_input_3d is not None:
                     # Preserve the writer visible at this read. A later filter
                     # may rewrite the same surface without becoming its size owner.
-                    volume_size_param = "volumeSize_" + chain_scope_id
+                    self._current_volume_size_param = volume_size_param
                     self._read_volumes[volume_size_param] = {'surface': self._current_input_3d, 'writer': volume}
                     value = volume.get('value') if volume is not None else None
                     pipe['volumeSize'] = 64 if value is None else value
@@ -433,7 +436,7 @@ class _Expander:
                     if self._texture_specs.get(self._current_input_3d) is not None:
                         self._texture_specs[target_vol] = dict(self._texture_specs[self._current_input_3d])
                     if 'volumeSize' in pipe:
-                        self._written_volumes[target_vol] = {'param': "volumeSize_" + chain_scope_id,
+                        self._written_volumes[target_vol] = {'param': self._current_volume_size_param,
                                                              'value': pipe['volumeSize']}
                     if self._current_input_3d != target_vol:
                         self._passes.append(self._new_blit(node_id_w3 + "_write3d_vol_blit",
@@ -582,6 +585,13 @@ class _Expander:
                 and 'volumeSize' in pipe
             )
             self._owns_volume_size = bool(declares_volume_size and not self._inherits_upstream_volume_size)
+            self._step_volume_size_param = self._current_volume_size_param
+            if self._owns_volume_size:
+                if self._state_key is not None:
+                    self._step_volume_size_param = "volumeSize_" + self._state_key
+                else:
+                    self._step_volume_size_param = self._claim_size_param(volume_size_param, True)
+                self._current_volume_size_param = self._step_volume_size_param
             self._inherits_upstream_state_size = bool(
                 not self._legacy_1x
                 and self._current_particle_pipeline_id is not None
@@ -784,10 +794,10 @@ class _Expander:
                     return self._claim_size_param(scoped_param, is_private_tex)
 
                 def _dim_scope(d):
-                    # Every volumeSize dimension scopes to its chain's volumeSize_<chain> uniform,
-                    # the scope write3d/read3d volume handoffs resolve through.
+                    # Every volumeSize dimension scopes to this step's volumeSize param
+                    # (`volumeSize_<stateKey>` when keyed by `_id:`, else claimed per-owner).
                     if isinstance(d, dict) and d.get('param') == 'volumeSize':
-                        return chain_scope_id, None, True
+                        return chain_scope_id, None, True, self._step_volume_size_param
                     inherits_emitter_state = (
                         isinstance(d, dict)
                         and d.get('param') == 'stateSize'
@@ -796,16 +806,16 @@ class _Expander:
                         and (not tex_name.startswith("global_") if self._legacy_1x else True)
                     )
                     if inherits_emitter_state:
-                        return self._current_particle_pipeline_id, None, self._legacy_1x
-                    return scope_suffix, _claim, True
+                        return self._current_particle_pipeline_id, None, self._legacy_1x, None
+                    return scope_suffix, _claim, True, None
                 spec['width'] = self._scope_dim(spec['width'], scoped_param_map, _dim_scope)
                 spec['height'] = self._scope_dim(spec['height'], scoped_param_map, _dim_scope)
             self._texture_specs[virtual_tex_id] = spec
 
     @staticmethod
     def _scope_dim(dim, scoped_param_map, dim_scope):
-        scope, claim, record = dim_scope(dim)
-        return dimmod.scope_dim(dim, scope, scoped_param_map, claim, record=record)
+        scope, claim, record, volume_size_param = dim_scope(dim)
+        return dimmod.scope_dim(dim, scope, scoped_param_map, claim, record=record, volume_size_param=volume_size_param)
 
     def _collect_textures3d(self, effect_def, node_id, chain_scope_id):
         textures3d = effect_def.textures3d
@@ -1036,11 +1046,17 @@ class _Expander:
                     type_ = _str_of(def_, 'type')
                     has_choices = isinstance(def_.get('choices'), dict)
                     if (type_ == "float" or type_ == "int") and not has_choices:
-                        p['uniformSpecs'][uniform] = {'min': _num_or(def_, 'min', 0), 'max': _num_or(def_, 'max', 100)}
-                    elif type_ == "int" and has_choices and uniform in conditional_uniforms:
-                        # A conditional selector (e.g. viewMode) must use the same integer in
-                        # every shader pass and in pass-selection — reference 0ed489ec.
+                        p['uniformSpecs'][uniform] = {
+                            'type': type_,
+                            'min': _num_or(def_, 'min', 0),
+                            'max': _num_or(def_, 'max', 100),
+                        }
+                    elif type_ == "int" and has_choices and (not self._legacy_1x or uniform in conditional_uniforms):
+                        # Integer selectors resolve to whole numbers in every shader pass
+                        # and in pass-selection (under shaders 1*, only conditional selectors).
                         spec = {'type': 'int'}
+                        if uniform in conditional_uniforms:
+                            spec['legacyRound'] = True
                         min_v, max_v = def_.get('min'), def_.get('max')
                         if _is_number(min_v) and _is_number(max_v):
                             spec['min'] = min_v
@@ -1078,6 +1094,12 @@ class _Expander:
                         p['uniforms'][uniform_name] = ref_val
                         continue
                     global_ref = ref_val if isinstance(ref_val, str) else None
+                    if global_ref is not None and global_ref != uniform_name and isinstance(globals_, dict):
+                        gdef_alias = globals_.get(global_ref)
+                        if isinstance(gdef_alias, dict) and gdef_alias.get('type') == 'int':
+                            existing_spec = p['uniformSpecs'].get(_str_of(gdef_alias, 'uniform') or global_ref)
+                            if existing_spec is not None and uniform_name not in p['uniformSpecs']:
+                                p['uniformSpecs'][uniform_name] = existing_spec
                     if uniform_name in pipe:
                         p['uniforms'][uniform_name] = pipe[uniform_name]
                     elif global_ref is not None and global_ref in pipe:

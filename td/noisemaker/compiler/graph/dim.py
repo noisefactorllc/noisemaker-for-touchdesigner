@@ -20,7 +20,7 @@ def dim_references_param(d):
     return isinstance(d, dict) and ('param' in d or 'screenDivide' in d)
 
 
-def scope_dim(d, scope_suffix, scoped_map, claim=None, record=True):
+def scope_dim(d, scope_suffix, scoped_map, claim=None, record=True, volume_size_param=None):
     """Rewrite a {param}/{screenDivide} dim to a scoped param name and record old->new in
     scoped_map (reference/03 §6.3 ScopeDimSpec). Other dims pass through unchanged.
 
@@ -30,9 +30,12 @@ def scope_dim(d, scope_suffix, scoped_map, claim=None, record=True):
     if not isinstance(d, dict):
         return d
     if 'param' in d:
-        scoped = d['param'] + '_' + scope_suffix
-        if claim is not None:
-            scoped = claim(scoped, bool(d.get('inherit')))
+        if d['param'] == 'volumeSize' and volume_size_param is not None:
+            scoped = volume_size_param
+        else:
+            scoped = d['param'] + '_' + scope_suffix
+            if claim is not None:
+                scoped = claim(scoped, bool(d.get('inherit')))
         # An inherited dim ({param, inherit: true}) reads the scope's value; it never
         # writes this effect's own value over it (reference expander.js ScopeDimSpec).
         if record and not d.get('inherit'):
