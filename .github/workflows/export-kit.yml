@@ -14,6 +14,12 @@ name: Export kit
 
 on:
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit SHA to release from 2.x (40-hex; unused on main)"
+        required: false
+        default: ""
+        type: string
   schedule:
     - cron: "47 9 * * 1"
 
@@ -168,3 +174,81 @@ jobs:
             --ref main \
             -f kit=touchdesigner \
             -f sha=${{ github.sha }}
+
+  dispatch-2x:
+    needs: parity
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/2.x'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate 2.x export-kit release request
+        env:
+          SHA: ${{ inputs.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a 40-hex commit SHA (got: $SHA)"
+            exit 1
+          fi
+          if [ "$SHA" != "$HEAD_SHA" ]; then
+            echo "::error::sha ($SHA) must match the checked-out 2.x HEAD ($HEAD_SHA) verified by parity"
+            exit 1
+          fi
+          git fetch --no-tags origin 2.x
+          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/2.x; then
+            echo "::error::sha $SHA is not on refs/heads/2.x"
+            exit 1
+          fi
+          series="$(python3 -c "import json; print(json.load(open('export-kit/kit.config.json'))['series'])")"
+          if [ "$series" != "2.0" ]; then
+            echo "::error::export-kit/kit.config.json series must be 2.0 (got: $series)"
+            exit 1
+          fi
+          existing="$(git ls-remote --tags origin 'refs/tags/kit-touchdesigner-v2.0.*' | awk -v want="$SHA" '$1 == want { print $2 }')"
+          if [ -n "$existing" ]; then
+            echo "::error::$SHA already carries a 2.0 kit tag ($existing); refusing duplicate dispatch"
+            exit 1
+          fi
+
+      - name: Check the release dispatch configuration
+        env:
+          RELEASE_REPOSITORY: ${{ secrets.RELEASE_REPOSITORY }}
+          EXPORT_KIT_RELEASE_WORKFLOW: ${{ secrets.EXPORT_KIT_RELEASE_WORKFLOW }}
+        run: |
+          missing=""
+          [ -n "$RELEASE_REPOSITORY" ] || missing="$missing RELEASE_REPOSITORY"
+          [ -n "$EXPORT_KIT_RELEASE_WORKFLOW" ] || missing="$missing EXPORT_KIT_RELEASE_WORKFLOW"
+          if [ -n "$missing" ]; then
+            echo "::error::The release dispatch is not configured. Empty or unset secret(s):$missing"
+            exit 1
+          fi
+
+      - name: Mint release-dispatch token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liy6T6BW0BXuZRzx
+          private-key: ${{ secrets.EHSRE_APP_PRIVATE_KEY }}
+          owner: noisefactorllc
+          repositories: ${{ secrets.RELEASE_REPOSITORY }}
+
+      - name: Dispatch the 2.0 export-kit release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPOSITORY: ${{ secrets.RELEASE_REPOSITORY }}
+          EXPORT_KIT_RELEASE_WORKFLOW: ${{ secrets.EXPORT_KIT_RELEASE_WORKFLOW }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          gh workflow run "$EXPORT_KIT_RELEASE_WORKFLOW" \
+            --repo "$GITHUB_REPOSITORY_OWNER/$RELEASE_REPOSITORY" \
+            --ref main \
+            -f kit=touchdesigner \
+            -f sha="$SHA" \
+            -f series=2.0

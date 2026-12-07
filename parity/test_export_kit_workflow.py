@@ -46,7 +46,7 @@ def steps(block):
 
 def probe_step_failures(text):
     """Why the workflow does not run the probes as reviewed; empty when it does."""
-    parity, dispatch = job(text, 'parity'), job(text, 'dispatch')
+    parity, dispatch, dispatch_2x = job(text, 'parity'), job(text, 'dispatch'), job(text, 'dispatch-2x')
     if parity is None:
         return ['export-kit.yml has no parity job']
     found = steps(parity)
@@ -70,6 +70,9 @@ def probe_step_failures(text):
     needs = [line.strip() for line in dispatch or [] if line.startswith('    needs:')]
     if len(needs) != 1 or not re.match(r'^needs: (parity|\[([^\]]*,\s*)?parity(\s*,[^\]]*)?\])$', needs[0]):
         failures.append('the kit dispatch does not wait for the parity job')
+    needs_2x = [line.strip() for line in dispatch_2x or [] if line.startswith('    needs:')]
+    if len(needs_2x) != 1 or not re.match(r'^needs: (parity|\[([^\]]*,\s*)?parity(\s*,[^\]]*)?\])$', needs_2x[0]):
+        failures.append('the 2.x kit dispatch does not wait for the parity job')
     return failures
 
 
@@ -104,6 +107,7 @@ class ProbeStepTests(unittest.TestCase):
             'the system python': self.mutate(COMMAND, 'run: python3 parity/td_probes.py'),
             'an environment override': self.mutate(step, step + '        env:\n          NM_REFERENCE_ROOT: /tmp/other\n'),
             'dispatch no longer waits': self.mutate('  dispatch:\n    needs: parity\n', '  dispatch:\n'),
+            'dispatch-2x no longer waits': self.mutate('  dispatch-2x:\n    needs: parity\n', '  dispatch-2x:\n'),
         }
         for name, text in mutants.items():
             with self.subTest(name):
