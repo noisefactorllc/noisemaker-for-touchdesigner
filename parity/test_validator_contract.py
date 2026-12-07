@@ -27,7 +27,7 @@ def validate_dsl(source):
 class ValidatorContractTests(unittest.TestCase):
     def test_field_tex_accepts_height_tex_alias_until_eol(self):
         # reference tests/test_param_aliases.js: flow, dla and physarum accept
-        # fieldTex as a deprecated alias for heightTex until 2027-06-01 (S007).
+        # fieldTex as a deprecated alias for heightTex until 2028-06-01 (S007).
         for effect in ('flow', 'dla', 'physarum'):
             program = ('search synth, points\nnoise().write(o1)\n'
                        'noise().%s(%s: read(o1)).write(o0)' % (effect, '%s'))
@@ -39,7 +39,7 @@ class ValidatorContractTests(unittest.TestCase):
             self.assertEqual(1, len(warnings), repr(aliased['diagnostics']))
             self.assertEqual(
                 "param 'fieldTex' is deprecated, use 'heightTex' instead. "
-                "Aliases will be removed on 2027-06-01.", warnings[0]['message'])
+                "Aliases will be removed on 2028-06-01.", warnings[0]['message'])
             canonical = validate_dsl(program % 'heightTex')
             self.assertEqual(
                 [], [d for d in canonical['diagnostics'] if d['code'] == 'S007'],

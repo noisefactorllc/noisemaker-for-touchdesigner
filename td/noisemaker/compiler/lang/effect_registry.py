@@ -112,7 +112,7 @@ def _parse_choices(choices):
     return out
 
 
-ALIAS_EOL_DATE = '2027-06-01'  # reference canvas.js ParamAliasesEOL: aliases stop working after this date
+ALIAS_EOL_DATE = '2028-06-01'  # reference canvas.js ParamAliasesEOL: aliases stop working after this date
 
 
 class EffectRegistry:
