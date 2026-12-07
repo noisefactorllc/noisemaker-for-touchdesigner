@@ -631,6 +631,13 @@ class HarnessContractTests(unittest.TestCase):
                 source.index("if (window.__noisemakerSetPausedTime)"),
                 source.index("p.lastTime = 0"),
             )
+            # The resize restarts effect-owned asyncInit CPU overlays; their upload must
+            # settle before the zeroing, or the golden blends a partial trace.
+            self.assertIn("p.whenAsyncInitsSettled()", source)
+            self.assertLess(
+                source.index("p.whenAsyncInitsSettled()"),
+                source.index("for (const texId of backend.textures.keys())"),
+            )
 
     def test_batch_golden_sets_nonzero_exit_when_any_item_fails(self):
         source = (REPO / "parity" / "batch-golden.mjs").read_text()

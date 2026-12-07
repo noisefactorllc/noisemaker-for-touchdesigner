@@ -442,6 +442,17 @@ async function main () {
       return true
     }, { w: opts.width, h: opts.height }, { timeout: STATUS_TIMEOUT })
 
+    // The resize above restarts every effect-owned asyncInit CPU overlay
+    // (filter/fibers, scratches, strayHair): their updateTexture() upload lands on the
+    // next animation frame. Wait for those inits to settle BEFORE the zeroing below.
+    // Clearing first lets an upload land inside the eight renders, so the golden blends
+    // a PARTIAL trace (a few dozen pixels) whose exact state is a host-timing race,
+    // not the clean zeroed state this protocol defines.
+    await page.evaluate(async () => {
+      const p = window.__noisemakerRenderingPipeline
+      if (typeof p?.whenAsyncInitsSettled === 'function') await p.whenAsyncInitsSettled()
+    })
+
     // ROOT-CAUSE FIX: the demo's CanvasRenderer owns an always-on
     // requestAnimationFrame loop (shaders/src/renderer/canvas.js _renderLoop),
     // and a normal DSL swap does not stop it. pipeline.render() no-ops while

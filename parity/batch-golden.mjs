@@ -82,6 +82,18 @@ async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 
     if (r && r.canvas) { r.canvas.width = sz; r.canvas.height = sz; if (r.canvas.style){ r.canvas.style.width = sz+'px'; r.canvas.style.height = sz+'px' } }
     if (p && typeof p.resize === 'function') p.resize(sz, sz)
   }, size)
+  // The resize above restarts every effect-owned asyncInit CPU overlay
+  // (filter/fibers, scratches, strayHair): their updateTexture() upload lands on the
+  // next animation frame. Wait for those inits to settle BEFORE the zeroing below.
+  // Clearing first lets an upload land inside the eight renders, so the golden blends
+  // a PARTIAL trace (a few dozen pixels of an overlay the settled run draws in
+  // thousands) at whatever point the host finished it. This protocol grades the graph
+  // and its shaders from the clean zeroed state, so the overlay must be settled and
+  // then zeroed like every other texture.
+  await page.evaluate(async () => {
+    const p = window.__noisemakerRenderingPipeline
+    if (typeof p?.whenAsyncInitsSettled === 'function') await p.whenAsyncInitsSettled()
+  })
   // DETERMINISM STEP 2 — render EXACTLY `frames` from a CLEAN, ZEROED state,
   // matching the Unity side (NMParityRunner.BuildAndRender: fresh NMPipeline,
   // Init, then exactly 8 Render(0.25) from a zeroed pipeline). We cannot create a
