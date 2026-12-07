@@ -277,6 +277,7 @@ class _Expander:
         self._step_color_mode_uniforms = {}
         self._inherits_upstream_volume_size = False
         self._owns_volume_size = False
+        self._inherits_upstream_state_size = False
         self._owned_textures = set()
         self._current_node_id = None
         self._element_keys = {}
@@ -581,6 +582,12 @@ class _Expander:
                 and 'volumeSize' in pipe
             )
             self._owns_volume_size = bool(declares_volume_size and not self._inherits_upstream_volume_size)
+            self._inherits_upstream_state_size = bool(
+                not self._legacy_1x
+                and self._current_particle_pipeline_id is not None
+                and not creates_particle_textures
+                and 'stateSize' in pipe
+            )
 
             if creates_particle_textures:
                 self._current_particle_height_tex = None
@@ -780,20 +787,25 @@ class _Expander:
                     # Every volumeSize dimension scopes to its chain's volumeSize_<chain> uniform,
                     # the scope write3d/read3d volume handoffs resolve through.
                     if isinstance(d, dict) and d.get('param') == 'volumeSize':
-                        return chain_scope_id, None
-                    if (isinstance(d, dict) and d.get('param') == 'stateSize'
-                            and self._current_particle_pipeline_id is not None
-                            and not tex_name.startswith("global_")):
-                        return self._current_particle_pipeline_id, None
-                    return scope_suffix, _claim
+                        return chain_scope_id, None, True
+                    inherits_emitter_state = (
+                        isinstance(d, dict)
+                        and d.get('param') == 'stateSize'
+                        and self._current_particle_pipeline_id is not None
+                        and not self._creates_particle_textures
+                        and (not tex_name.startswith("global_") if self._legacy_1x else True)
+                    )
+                    if inherits_emitter_state:
+                        return self._current_particle_pipeline_id, None, self._legacy_1x
+                    return scope_suffix, _claim, True
                 spec['width'] = self._scope_dim(spec['width'], scoped_param_map, _dim_scope)
                 spec['height'] = self._scope_dim(spec['height'], scoped_param_map, _dim_scope)
             self._texture_specs[virtual_tex_id] = spec
 
     @staticmethod
     def _scope_dim(dim, scoped_param_map, dim_scope):
-        scope, claim = dim_scope(dim)
-        return dimmod.scope_dim(dim, scope, scoped_param_map, claim)
+        scope, claim, record = dim_scope(dim)
+        return dimmod.scope_dim(dim, scope, scoped_param_map, claim, record=record)
 
     def _collect_textures3d(self, effect_def, node_id, chain_scope_id):
         textures3d = effect_def.textures3d
@@ -817,7 +829,8 @@ class _Expander:
             dflt = def_.get('default')
             if uniform is not None and dflt is not None:
                 reset_own_volume = (uniform == 'volumeSize' and self._owns_volume_size)
-                if reset_own_volume or uniform not in pipe:
+                reset_own_state = (not self._legacy_1x and uniform == 'stateSize' and self._creates_particle_textures)
+                if reset_own_volume or reset_own_state or uniform not in pipe:
                     val = _resolve_default_uniform(def_, dflt)
                     if val is not None:
                         pipe[uniform] = val
@@ -877,6 +890,8 @@ class _Expander:
             if uniform_name in colormode_controlled:
                 continue
             if uniform_name == "volumeSize" and self._inherits_upstream_volume_size:
+                continue
+            if uniform_name == "stateSize" and self._inherits_upstream_state_size:
                 continue
             v = _arg_to_uniform(arg)
             if v is not None or arg is None:
@@ -950,6 +965,7 @@ class _Expander:
                 'loopGroupId': self._active_loop_group_id,
                 'loopIterations': self._active_loop_iterations if self._active_loop_group_id != 0 else 0,
                 'inheritsVolumeSize': False,
+                'inheritsStateSize': False,
                 'drawBuffers': None,
                 'count': None,
                 'countMode': None,
@@ -967,6 +983,8 @@ class _Expander:
                 p['stateId'] = self._state_key
             if self._inherits_upstream_volume_size:
                 p['inheritsVolumeSize'] = True
+            if self._inherits_upstream_state_size:
+                p['inheritsStateSize'] = True
             db = pass_def.get('drawBuffers')
             if _is_number(db):
                 p['drawBuffers'] = int(db)
@@ -1041,6 +1059,8 @@ class _Expander:
                 if arg_name in define_keys or uniform_name in define_keys:
                     continue
                 if uniform_name == "volumeSize" and self._inherits_upstream_volume_size:
+                    continue
+                if uniform_name == "stateSize" and self._inherits_upstream_state_size:
                     continue
                 v = _arg_to_uniform(arg)
                 if v is not None or arg is None:

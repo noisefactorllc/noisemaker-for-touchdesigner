@@ -515,6 +515,41 @@ class Contracts2xTests(unittest.TestCase):
         bad_cg = dict(valid_v2, cooperatingGroups='not-a-list')
         self.assertTrue(effect_validator.validate_effect_definition(bad_cg))
 
+    def test_emitter_state_size_preserved_on_2x_and_legacy_under_shaders_1(self):
+        emit_def = {
+            'name': 'emitSt',
+            'namespace': 'render',
+            'func': 'emitSt',
+            'cooperatingGroups': [{'group': 'particles', 'role': 'owner', 'resources': {'global_xyz': {'kind': 'texture', 'role': 'owner'}}}],
+            'textures': {'global_xyz': {'width': {'param': 'stateSize', 'default': 256}, 'height': {'param': 'stateSize', 'default': 256}, 'format': 'rgba32f'}},
+            'globals': {'stateSize': {'type': 'int', 'default': 256, 'uniform': 'stateSize'}},
+            'passes': [{'program': 'emit', 'inputs': {}, 'outputs': {'color': 'global_xyz'}}],
+        }
+        beh_def = {
+            'name': 'behSt',
+            'namespace': 'points',
+            'func': 'behSt',
+            'cooperatingGroups': [{'group': 'particles', 'role': 'member', 'resources': {'global_xyz': {'kind': 'texture', 'role': 'reader'}}}],
+            'textures': {'global_zState': {'width': {'param': 'stateSize', 'default': 512}, 'height': {'param': 'stateSize', 'default': 512}, 'format': 'rgba32f'}},
+            'globals': {'stateSize': {'type': 'int', 'default': 512, 'uniform': 'stateSize'}},
+            'passes': [{'program': 'step', 'inputs': {'inputTex': 'inputTex', 'xyzTex': 'global_xyz'}, 'outputs': {'color': 'global_zState'}}],
+        }
+        reg = _make_custom_registry({'render.emitSt': emit_def, 'points.behSt': beh_def})
+        g2 = compile_graph('search render, points\nemitSt(stateSize: 64).behSt().emitSt().behSt().write(o0)\nrender(o0)\n', reg)
+        self.assertFalse(g2['passes'][0].get('inheritsStateSize', False))
+        self.assertEqual(g2['passes'][0]['uniforms']['stateSize'], 64)
+        self.assertTrue(g2['passes'][1].get('inheritsStateSize', False))
+        self.assertEqual(g2['passes'][1]['uniforms']['stateSize'], 64)
+        self.assertEqual(g2['passes'][1]['uniforms']['stateSize_node_0'], 64)
+        self.assertFalse(g2['passes'][2].get('inheritsStateSize', False))
+        self.assertEqual(g2['passes'][2]['uniforms']['stateSize'], 256)
+        self.assertTrue(g2['passes'][3].get('inheritsStateSize', False))
+        self.assertEqual(g2['passes'][3]['uniforms']['stateSize'], 256)
+
+        g1 = compile_graph('search render, points\nshaders 1\nemitSt(stateSize: 64).behSt().write(o0)\nrender(o0)\n', reg)
+        self.assertFalse(g1['passes'][1].get('inheritsStateSize', False))
+        self.assertEqual(g1['passes'][1]['uniforms']['stateSize'], 512)
+
 
 if __name__ == '__main__':
     unittest.main()

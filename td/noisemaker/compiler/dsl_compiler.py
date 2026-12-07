@@ -115,6 +115,8 @@ def _normalize_pass(p):
         out['stepIndex'] = p['stepIndex']
     if p['inheritsVolumeSize']:
         out['inheritsVolumeSize'] = True
+    if p.get('inheritsStateSize'):
+        out['inheritsStateSize'] = True
     out['scopedParams'] = p['scopedParams']      # always (null when absent)
     # loopGroupId/loopIterations are an additive DSL-loops extension absent from the reference
     # normalized graph; emit only when actually in an iterated bracket (never for the corpus).
