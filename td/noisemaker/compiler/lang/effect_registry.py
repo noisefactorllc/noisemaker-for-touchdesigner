@@ -32,7 +32,7 @@ _BUILTIN_NAMESPACES = [
 # Pipeline inputs whose presence in a pass `inputs` value makes an effect a non-starter
 # (reference scripts/generate-shader-manifest.mjs PIPELINE_INPUTS + agent surfaces).
 _PIPELINE_INPUTS = frozenset([
-    'inputTex', 'inputTex3d', 'inputXyz', 'inputVel', 'inputRgba',
+    'inputTex', 'inputTex3d', 'inputGeo', 'inputXyz', 'inputVel', 'inputRgba', 'src',
     'o0', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7',
     'global_xyz0', 'global_vel0', 'global_rgba0',
 ])

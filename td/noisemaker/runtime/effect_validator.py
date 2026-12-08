@@ -39,7 +39,10 @@ GLOBAL_TYPES = [
     'string',
 ]
 
-UI_CONTROLS = ['slider', 'checkbox', 'dropdown', 'color', 'button', 'vector3', 'vec3']
+UI_CONTROLS = ['slider', 'checkbox', 'dropdown', 'color', 'button', 'vector3', 'vec3', 'surface']
+
+INPUT_TEXTURE_TYPES = ('surface', 'volume', 'geometry')
+UNSET_BEHAVIORS = ('chain', 'black', 'own', 'named')
 
 UI_KEYS = ['label', 'control', 'category', 'hidden', 'hint', 'format',
            'buttonLabel', 'enabledBy', 'multiline', 'resetOnChange']
@@ -107,10 +110,12 @@ TOP_LEVEL_KEYS = {
     'starter',
 }
 
-COOPERATING_ROLES = {'owner', 'writer', 'reader', 'reader-writer', 'host-filled'}
+COOPERATING_ROLES = ('owner', 'writer', 'reader', 'reader-writer', 'host-filled')
+COOPERATING_RESOURCE_ROLES = ('read', 'write', 'read-write', 'host-filled')
+IDENTIFIER_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 PIPELINE_INPUTS = {
-    'inputTex', 'inputTex3d', 'inputGeo', 'inputXyz', 'inputVel', 'inputRgba',
+    'inputTex', 'inputTex3d', 'inputGeo', 'inputXyz', 'inputVel', 'inputRgba', 'inputColor',
     'noise', 'midiNoteGrid', 'feedback', 'selfTex', 'outputTex', 'none',
 }
 
@@ -572,6 +577,34 @@ def _validate_globals(globals_, errors, context):
         if 'colorModeUniform' in spec and (not isinstance(spec['colorModeUniform'], str) or not spec['colorModeUniform']):
             errors.append(f"{label}: \"colorModeUniform\" must be a non-empty string")
 
+        if 'unset' in spec:
+            unset_val = spec['unset']
+            if spec.get('type') not in INPUT_TEXTURE_TYPES:
+                errors.append(f"{label}: \"unset\" is only valid for surface, volume, or geometry globals")
+            elif unset_val not in UNSET_BEHAVIORS:
+                errors.append(f"{label}: \"unset\" must be one of {', '.join(UNSET_BEHAVIORS)}")
+            elif unset_val == 'named':
+                dflt = spec.get('default')
+                if not isinstance(dflt, str) or not dflt or dflt in ('none', 'inputTex'):
+                    errors.append(f"{label}: unset \"named\" requires a named default resource (not \"none\" or \"inputTex\")")
+            elif unset_val in ('black', 'own'):
+                if 'default' in spec and spec['default'] is not None and spec['default'] != 'none':
+                    errors.append(f"{label}: unset \"{unset_val}\" requires default \"none\" (got '{spec['default']}')")
+            elif unset_val == 'chain':
+                dflt = spec.get('default')
+                direct_chain = (dflt == 'inputTex')
+                active_flag_chain = (
+                    (dflt is None or dflt == 'none')
+                    and isinstance(spec.get('colorModeUniform'), str)
+                    and len(spec['colorModeUniform']) > 0
+                )
+                if not direct_chain and not active_flag_chain:
+                    errors.append(f"{label}: unset \"chain\" requires default \"inputTex\" or default \"none\" with colorModeUniform")
+
+        if _is_obj(spec.get('ui')) and spec['ui'].get('control') == 'surface' and \
+                spec.get('type') not in INPUT_TEXTURE_TYPES:
+            errors.append(f"{label}: ui.control \"surface\" is only valid for surface, volume, or geometry globals")
+
         if 'choices' in spec:
             choices = spec['choices']
             if not _is_obj(choices):
@@ -824,6 +857,118 @@ def _validate_pass(source, pass_, index, errors, context):
                 errors.append(f"{label}: outputs['{attachment}'] references unsupported output '{tex_ref}'")
 
 
+RADIUS_PX_KEYS = ('px', 'renderScale')
+RADIUS_PARAM_KEYS = ('param', 'scale', 'add', 'min', 'max', 'abs', 'renderScale')
+RADIUS_COMBINE_KEYS = ('max', 'sum', 'prod')
+
+
+def _validate_sampling_radius(spec, globals_map, errors, base_path='samplingRadius', depth=0):
+    if depth > 8:
+        errors.append(f"{base_path} exceeds maximum nesting depth")
+        return
+    if isinstance(spec, (int, float)) and not isinstance(spec, bool):
+        if not _is_finite_number(spec) or spec < 0:
+            errors.append(f"{base_path} must be a non-negative finite number")
+        return
+    if not _is_obj(spec):
+        errors.append(f"{base_path} must be a non-negative number or a radius expression object")
+        return
+    keys = list(spec.keys())
+    if not keys:
+        errors.append(f"{base_path} must not be empty")
+        return
+    has_px = 'px' in spec
+    has_param = 'param' in spec
+    combine_key = None
+    if not has_px and not has_param:
+        for k in keys:
+            if k in RADIUS_COMBINE_KEYS:
+                combine_key = k
+                break
+    form_count = (1 if has_px else 0) + (1 if has_param else 0) + (1 if combine_key else 0)
+    if form_count != 1:
+        errors.append(f"{base_path} must specify exactly one of px, param, max, sum, or prod")
+        return
+    if has_px:
+        for k in keys:
+            if k not in RADIUS_PX_KEYS:
+                errors.append(f"{base_path}.{k} is not a recognized pixel-radius field")
+        if not _is_finite_number(spec.get('px')) or spec['px'] < 0:
+            errors.append(f"{base_path}.px must be a non-negative finite number")
+        if 'renderScale' in spec and not isinstance(spec['renderScale'], bool):
+            errors.append(f"{base_path}.renderScale must be a boolean")
+        return
+    if has_param:
+        for k in keys:
+            if k not in RADIUS_PARAM_KEYS:
+                errors.append(f"{base_path}.{k} is not a recognized parameter-radius field")
+        param_name = spec.get('param')
+        if not isinstance(param_name, str) or not param_name:
+            errors.append(f"{base_path}.param must be a non-empty parameter name")
+        elif _is_obj(globals_map) and param_name not in globals_map:
+            errors.append(f"{base_path}.param names '{param_name}', which is not declared in globals")
+        for num_key in ('scale', 'add', 'min', 'max'):
+            if num_key in spec and not _is_finite_number(spec[num_key]):
+                errors.append(f"{base_path}.{num_key} must be a finite number")
+        min_v = spec.get('min')
+        max_v = spec.get('max')
+        if _is_finite_number(min_v) and min_v < 0:
+            errors.append(f"{base_path}.min must be non-negative")
+        if _is_finite_number(max_v) and max_v < 0:
+            errors.append(f"{base_path}.max must be non-negative")
+        if _is_finite_number(min_v) and _is_finite_number(max_v) and min_v > max_v:
+            errors.append(f"{base_path}.min ({min_v}) must not exceed max ({max_v})")
+        for bool_key in ('abs', 'renderScale'):
+            if bool_key in spec and not isinstance(spec[bool_key], bool):
+                errors.append(f"{base_path}.{bool_key} must be a boolean")
+        return
+    for k in keys:
+        if k != combine_key:
+            errors.append(f"{base_path}.{k} is not allowed alongside '{combine_key}'")
+    items = spec.get(combine_key)
+    if not isinstance(items, list) or len(items) == 0:
+        errors.append(f"{base_path}.{combine_key} must be a non-empty array of radius expressions")
+        return
+    for i, item in enumerate(items):
+        _validate_sampling_radius(item, globals_map, errors, f"{base_path}.{combine_key}.{i}", depth + 1)
+
+
+def _validate_tiling_declaration(source, errors):
+    has_tiling = 'tiling' in source
+    has_reason = 'tilingReason' in source
+    has_radius = 'samplingRadius' in source
+    if not has_tiling:
+        if has_reason:
+            errors.append('tilingReason requires tiling: "none"')
+        if has_radius:
+            errors.append('samplingRadius requires a tiling declaration')
+        return
+    tiling = source['tiling']
+    if not isinstance(tiling, str) or tiling not in TILING_MODES:
+        errors.append(f"Invalid \"tiling\" '{tiling}': expected one of {', '.join(TILING_MODES)}")
+        return
+    if tiling == 'exact':
+        if has_reason:
+            errors.append('tilingReason is only allowed when tiling is "none"')
+        if has_radius:
+            radius = source['samplingRadius']
+            if not _is_finite_number(radius) or radius != 0:
+                errors.append('samplingRadius must be 0 or omitted when tiling is "exact"')
+    elif tiling == 'overlap':
+        if has_reason:
+            errors.append('tilingReason is only allowed when tiling is "none"')
+        if not has_radius:
+            errors.append('samplingRadius is required when tiling is "overlap"')
+        else:
+            _validate_sampling_radius(source['samplingRadius'], source.get('globals'), errors)
+    elif tiling == 'none':
+        reason = source.get('tilingReason') if has_reason else None
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append('tilingReason must be a non-empty string when tiling is "none"')
+        if has_radius:
+            errors.append('samplingRadius must be omitted when tiling is "none"')
+
+
 def validate_effect_definition(defn):
     """Validate an effect definition dict; returns a list of error strings ([] = valid).
 
@@ -870,8 +1015,7 @@ def validate_effect_definition(defn):
         if not _is_integer(ver) or ver != 2:
             errors.append('Invalid portable effect "version": expected integer 2')
 
-    if 'tiling' in source and source['tiling'] not in TILING_MODES:
-        errors.append(f"Invalid \"tiling\" '{source['tiling']}': expected one of {', '.join(TILING_MODES)}")
+    _validate_tiling_declaration(source, errors)
     if 'loopLevel' in source and source['loopLevel'] not in LOOP_LEVELS:
         errors.append(f"Invalid \"loopLevel\" '{source['loopLevel']}': expected one of {', '.join(LOOP_LEVELS)}")
     if 'includes' in source:
@@ -881,9 +1025,10 @@ def validate_effect_definition(defn):
 
     if 'cooperatingGroups' in source:
         cgs = source['cooperatingGroups']
-        if not isinstance(cgs, list):
-            errors.append('"cooperatingGroups" must be an array')
+        if not isinstance(cgs, list) or len(cgs) == 0:
+            errors.append('"cooperatingGroups" must be a non-empty array')
         else:
+            seen_groups = set()
             for idx, entry in enumerate(cgs):
                 label = f"cooperatingGroups[{idx}]"
                 if not _is_obj(entry):
@@ -892,12 +1037,24 @@ def validate_effect_definition(defn):
                     for k in entry:
                         if k not in ('group', 'role', 'resources'):
                             errors.append(f"{label}: unknown field '{k}'")
-                    if not isinstance(entry.get('group'), str) or not entry['group']:
-                        errors.append(f"{label}: \"group\" must be a non-empty string")
+                    grp = entry.get('group')
+                    if not isinstance(grp, str) or not IDENTIFIER_PATTERN.match(grp):
+                        errors.append(f"{label}: \"group\" must be a DSL identifier")
+                    elif grp in seen_groups:
+                        errors.append(f"{label}: duplicate group '{grp}'")
+                    else:
+                        seen_groups.add(grp)
                     if entry.get('role') not in COOPERATING_ROLES:
                         errors.append(f"{label}: unknown role '{entry.get('role')}'")
-                    if not _is_obj(entry.get('resources')):
-                        errors.append(f"{label}: \"resources\" must be an object")
+                    res = entry.get('resources')
+                    if not _is_obj(res) or len(res) == 0:
+                        errors.append(f"{label}: \"resources\" must be a non-empty object")
+                    else:
+                        for tex_name, access in res.items():
+                            if not tex_name.startswith('global_') or len(tex_name) <= len('global_'):
+                                errors.append(f"{label}: resource '{tex_name}' must be a global_* texture name")
+                            if access not in COOPERATING_RESOURCE_ROLES:
+                                errors.append(f"{label}: resource '{tex_name}' role '{access}' must be one of {', '.join(COOPERATING_RESOURCE_ROLES)}")
 
     # --- name (existing message preserved) ---
     if not isinstance(source.get('name'), str) or not source['name']:

@@ -418,7 +418,7 @@ class Contracts2xTests(unittest.TestCase):
             },
             'points.behA': {
                 'func': 'behA', 'namespace': 'points',
-                'cooperatingGroups': [{'group': 'particles', 'role': 'participant', 'resources': {'global_xyz': 'read-write'}}],
+                'cooperatingGroups': [{'group': 'particles', 'role': 'reader-writer', 'resources': {'global_xyz': 'read-write'}}],
                 'globals': {
                     'heightTex': {'type': 'surface', 'default': 'none', 'colorModeUniform': 'fieldActive'},
                     'diffuseTex': {'type': 'surface', 'default': 'none', 'colorModeUniform': 'diffuseActive'},
@@ -429,7 +429,7 @@ class Contracts2xTests(unittest.TestCase):
             },
             'points.behB': {
                 'func': 'behB', 'namespace': 'points',
-                'cooperatingGroups': [{'group': 'particles', 'role': 'participant', 'resources': {'global_xyz': 'read-write'}}],
+                'cooperatingGroups': [{'group': 'particles', 'role': 'reader-writer', 'resources': {'global_xyz': 'read-write'}}],
                 'globals': {
                     'heightTex': {'type': 'surface', 'default': 'none', 'colorModeUniform': 'fieldActive'},
                     'diffuseTex': {'type': 'surface', 'default': 'none', 'colorModeUniform': 'diffuseActive'},
@@ -487,7 +487,6 @@ class Contracts2xTests(unittest.TestCase):
             'namespace': 'synth',
             'func': 'demo',
             'tiling': 'exact',
-            'tilingReason': 'periodic lattice',
             'samplingRadius': 0,
             'loopLevel': 'exact',
             'includes': ['shared/hash.glsl'],
@@ -499,13 +498,78 @@ class Contracts2xTests(unittest.TestCase):
         }
         self.assertEqual([], effect_validator.validate_effect_definition(valid_v2))
 
-        # Object-keyed passes normalize cleanly in EffectRegistry
-        reg = _make_custom_registry({'synth.demo': valid_v2})
+        # Authoritative tiling="overlap" (scalar + expression forms), tiling="none",
+        # ui.control="surface", unset behaviors, and inputColor pipeline input.
+        valid_overlap_expr = {
+            'format': 'noisemaker-portable-effect',
+            'version': 2,
+            'name': 'overlapDemo',
+            'namespace': 'user',
+            'func': 'overlapDemo',
+            'tiling': 'overlap',
+            'samplingRadius': {
+                'max': [
+                    {'px': 4, 'renderScale': True},
+                    {'param': 'radius', 'scale': 1.5, 'add': 1, 'min': 0, 'max': 16, 'abs': True, 'renderScale': True},
+                    {'sum': [{'px': 1}, {'prod': [{'param': 'radius'}, {'px': 2}]}]},
+                ],
+            },
+            'loopLevel': 'noise',
+            'globals': {
+                'radius': {'type': 'float', 'default': 2.0, 'uniform': 'radius'},
+                'heightTex': {
+                    'type': 'surface', 'default': 'none', 'unset': 'black',
+                    'ui': {'label': 'height', 'control': 'surface'},
+                },
+                'chainTex': {
+                    'type': 'surface', 'default': 'inputTex', 'unset': 'chain',
+                    'ui': {'label': 'chain', 'control': 'surface'},
+                },
+                'namedTex': {
+                    'type': 'surface', 'default': 'noise', 'unset': 'named',
+                },
+            },
+            'passes': {
+                'main': {'program': 'main', 'inputs': {'c': 'inputColor', 'h': 'heightTex'}, 'outputs': {'fragColor': 'outputTex'}},
+            },
+        }
+        self.assertEqual([], effect_validator.validate_effect_definition(valid_overlap_expr))
+
+        valid_none = dict(valid_v2, tiling='none', tilingReason='reads frame history')
+        valid_none.pop('samplingRadius', None)
+        self.assertEqual([], effect_validator.validate_effect_definition(valid_none))
+
+        # Object-keyed passes normalize cleanly in EffectRegistry; starter derivation treats
+        # inputGeo and src as non-starters while keeping selfTex/feedback generators as starters.
+        reg = _make_custom_registry({
+            'synth.demo': valid_v2,
+            'user.geoFilter': {
+                'format': 'noisemaker-portable-effect', 'version': 2,
+                'name': 'geoFilter', 'namespace': 'user', 'func': 'geoFilter',
+                'globals': {},
+                'passes': {'main': {'program': 'main', 'inputs': {'g': 'inputGeo'}, 'outputs': {'fragColor': 'outputTex'}}},
+            },
+            'user.srcFilter': {
+                'format': 'noisemaker-portable-effect', 'version': 2,
+                'name': 'srcFilter', 'namespace': 'user', 'func': 'srcFilter',
+                'globals': {},
+                'passes': {'main': {'program': 'main', 'inputs': {'s': 'src'}, 'outputs': {'fragColor': 'outputTex'}}},
+            },
+            'user.fbGen': {
+                'format': 'noisemaker-portable-effect', 'version': 2,
+                'name': 'fbGen', 'namespace': 'user', 'func': 'fbGen',
+                'globals': {},
+                'passes': {'main': {'program': 'main', 'inputs': {'prev': 'selfTex', 'fb': 'feedback'}, 'outputs': {'fragColor': 'outputTex'}}},
+            },
+        })
         eff = reg.get_effect('synth.demo')
         self.assertIsNotNone(eff)
         self.assertIsInstance(eff.passes, list)
         self.assertEqual(len(eff.passes), 1)
         self.assertEqual(eff.passes[0]['name'], 'main')
+        self.assertFalse(reg.is_starter_op('user.geoFilter'))
+        self.assertFalse(reg.is_starter_op('user.srcFilter'))
+        self.assertTrue(reg.is_starter_op('user.fbGen'))
 
         # Legacy definitions without `format` remain accepted regardless of `version`
         legacy_with_ver = {
@@ -520,7 +584,8 @@ class Contracts2xTests(unittest.TestCase):
         reg_legacy = _make_custom_registry({'synth.legacyDemo': legacy_with_ver})
         self.assertIsNotNone(reg_legacy.get_effect('synth.legacyDemo'))
 
-        # Fail closed on bad format, v1, v3, invalid tiling/loopLevel, malformed cooperatingGroups
+        # Fail closed on bad format, v1, v3, invalid tiling/samplingRadius/loopLevel,
+        # malformed cooperatingGroups, invalid unset, and ui.control="surface" on non-texture globals.
         for bad_ver_num in (1, 3):
             bad_ver = dict(valid_v2, version=bad_ver_num)
             self.assertTrue(effect_validator.validate_effect_definition(bad_ver))
@@ -530,10 +595,40 @@ class Contracts2xTests(unittest.TestCase):
         self.assertTrue(effect_validator.validate_effect_definition(bad_fmt))
         with self.assertRaises(ValueError):
             EffectRegistry().register(bad_fmt)
-        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, tiling='periodic')))
+        for bad_tiling_def in (
+            dict(valid_v2, tiling='periodic'),
+            {k: v for k, v in dict(valid_v2, tiling='overlap').items() if k != 'samplingRadius'},
+            dict(valid_v2, tiling='overlap', samplingRadius=1, tilingReason='forbidden'),
+            dict(valid_v2, tiling='overlap', samplingRadius=-1),
+            dict(valid_v2, tiling='overlap', samplingRadius={}),
+            dict(valid_v2, tiling='overlap', samplingRadius={'param': 'missing'}),
+            dict(valid_v2, tiling='overlap', samplingRadius={'max': []}),
+            dict(valid_v2, tiling='exact', samplingRadius=2),
+            dict(valid_v2, tiling='exact', tilingReason='forbidden'),
+            {k: v for k, v in dict(valid_v2, tiling='none').items() if k != 'samplingRadius'},
+            dict(valid_v2, tiling='none', tilingReason='stateful', samplingRadius=1),
+        ):
+            self.assertTrue(effect_validator.validate_effect_definition(bad_tiling_def))
         self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, loopLevel='invalid')))
-        bad_cg = dict(valid_v2, cooperatingGroups='not-a-list')
-        self.assertTrue(effect_validator.validate_effect_definition(bad_cg))
+        for bad_cg in (
+            'not-a-list',
+            [],
+            [{'group': 'demo', 'role': 'owner', 'resources': {}}],
+            [{'group': 'demo', 'role': 'owner', 'resources': {'not_global': 'read'}}],
+            [{'group': 'demo', 'role': 'owner', 'resources': {'global_s': 'bogus'}}],
+            [{'group': 'demo', 'role': 'owner', 'resources': {'global_s': 'write'}},
+             {'group': 'demo', 'role': 'reader', 'resources': {'global_s': 'read'}}],
+        ):
+            self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, cooperatingGroups=bad_cg)))
+        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, globals={
+            'x': {'type': 'float', 'default': 0.5, 'ui': {'control': 'surface'}},
+        })))
+        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, globals={
+            'x': {'type': 'float', 'default': 0.5, 'unset': 'black'},
+        })))
+        self.assertTrue(effect_validator.validate_effect_definition(dict(valid_v2, globals={
+            's': {'type': 'surface', 'default': 'none', 'unset': 'named'},
+        })))
 
         # 2.x global metadata fields: displayOrder, inheritsSeed, unset
         with_global_meta = dict(valid_v2, globals={
