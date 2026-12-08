@@ -101,3 +101,63 @@ class ShaderRegeneration(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(NOISE, output)
         self.assertNotIn('precise float', output)
+
+    def test_noise_v2_simplex_raw_and_fma_periodic_survives_regeneration(self):
+        periodic_v2 = (
+            'float periodicFunction(float p) {\n'
+            '    // Match WGSL fma(cos(p * TAU), 0.5, 0.5) so inlined simplex/value noise\n'
+            '    // stays bit-identical across WebGL2 and WebGPU with compile-time COLOR_MODE.\n'
+            '    return cos(p * TAU) * 0.5 + 0.5;\n'
+            '}'
+        )
+        simplex_v2 = (
+            'float simplexRaw(vec2 st, vec2 freq, float s) {\n'
+            '    const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);\n'
+            '    vec2 uv = st * freq;\n'
+            '    uv.x += s;\n'
+            '\n'
+            '    vec2 i  = floor(uv + dot(uv, C.yy));\n'
+            '    vec2 x0 = uv - i + dot(i, C.xx);\n'
+            '    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n'
+            '    vec4 x12 = x0.xyxy + C.xxzz;\n'
+            '    x12.xy -= i1;\n'
+            '\n'
+            '    i = mod289(i);\n'
+            '    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));\n'
+            '    vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);\n'
+            '    m = m*m;\n'
+            '    m = m*m;\n'
+            '\n'
+            '    vec3 x = 2.0 * fract(p * C.www) - 1.0;\n'
+            '    vec3 h = abs(x) - 0.5;\n'
+            '    vec3 ox = floor(x + 0.5);\n'
+            '    vec3 a0 = x - ox;\n'
+            '    m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);\n'
+            '\n'
+            '    vec3 g;\n'
+            '    g.x = a0.x * x0.x + h.x * x0.y;\n'
+            '    g.yz = a0.yz * x12.xz + h.yz * x12.yw;\n'
+            '    return 130.0 * dot(m, g);\n'
+            '}\n'
+            'float simplexValue(vec2 st, vec2 freq, float s, float blend) {\n'
+            '    return periodicFunction(map(simplexRaw(st, freq, s), -1.0, 1.0, 0.0, 1.0) - blend);\n'
+            '}'
+        )
+        old_simplex_start = NOISE_CONTRACT.index('float simplexValue(')
+        old_simplex_end = NOISE_CONTRACT.index('\nfloat value(')
+        noise_v2 = (
+            NOISE_CONTRACT[:old_simplex_start] + simplex_v2 + NOISE_CONTRACT[old_simplex_end:]
+        ).replace(NOISE, periodic_v2)
+
+        result, output = self.convert('synth/noise', noise_v2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('precise ' + periodic_v2, output)
+        self.assertIn('float simplexRaw(vec2 st, vec2 freq, float s) {\n    return 130.0 * simplexDot(st, freq, s);\n}', output)
+        self.assertIn('float simplexOffset(vec2 st, vec2 freq, float s) {\n    float phase = simplexDot(st, freq, s) * (130.0 * 0.5 * TAU) + (0.5 * TAU);\n    return cos(phase) * 0.5 + 0.5;\n}', output)
+        self.assertIn('#if NOISE_TYPE == 10\n    return simplexOffset(st, freq, float(seed) + 50.0);', output)
+
+        # Unrecognized drift in 2.x simplexRaw still fails closed.
+        drifted, out_drifted = self.convert('synth/noise', noise_v2.replace('130.0 * dot(m, g)', '129.0 * dot(m, g)'))
+        self.assertNotEqual(drifted.returncode, 0)
+        self.assertIn('source shape changed', drifted.stderr)
+        self.assertIsNone(out_drifted)

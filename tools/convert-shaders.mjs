@@ -279,13 +279,19 @@ function* enumeratePrograms (filter) {
 // Preserve the measured phase precision and bounded median selection on regeneration.
 function adaptShaderSource (source, key) {
   const contracts = {
-    'synth/noise/noise': { declaration: 'float periodicFunction(float p) {', sha: 'ed07796c7faa2d37f67a1ff8d3414e73dca58425921c2cf6b3de6854ff6e5c4c' },
-    'filter/median/median': { declaration: 'void main() {', sha: '5a8f9995f50420d9acd64428db5e9aea8da14ae501fb1cbb01420f1782009852' }
+    'synth/noise/noise': {
+      declaration: 'float periodicFunction(float p) {',
+      shas: [
+        'ed07796c7faa2d37f67a1ff8d3414e73dca58425921c2cf6b3de6854ff6e5c4c',
+        '586b00a06dc920d8499bd38dcb0fc26d72ed656b1c60322ddd2867e069a7a46c'
+      ]
+    },
+    'filter/median/median': { declaration: 'void main() {', shas: ['5a8f9995f50420d9acd64428db5e9aea8da14ae501fb1cbb01420f1782009852'] }
   }
   const contract = contracts[key]
   if (!contract) return source
   const fail = () => { throw new Error(`${key}: source shape changed; review the shader adaptation`) }
-  const verifyFunction = ({ declaration, sha }) => {
+  const verifyFunction = ({ declaration, sha, shas }) => {
     const start = source.indexOf(declaration)
     if (start < 0 || source.indexOf(declaration, start + 1) >= 0) fail()
     let end = start + declaration.length
@@ -296,13 +302,16 @@ function adaptShaderSource (source, key) {
       end++
     }
     const body = source.slice(start, end)
-    if (depth || createHash('sha256').update(body).digest('hex') !== sha) fail()
-    return { start, end, body }
+    const digest = createHash('sha256').update(body).digest('hex')
+    const allowed = shas || [sha]
+    if (depth || !allowed.includes(digest)) fail()
+    return { start, end, body, sha: digest }
   }
-  const { start, end, body } = verifyFunction(contract)
+  const { start, end, body, sha: periodicSha } = verifyFunction(contract)
   if (key === 'synth/noise/noise') {
     const tauDefinitions = source.match(/^#define[ \t]+TAU[^\n]*/gm) || []
     if (tauDefinitions.length !== 1 || tauDefinitions[0] !== '#define TAU 6.28318530718') fail()
+    const isV2 = periodicSha === '586b00a06dc920d8499bd38dcb0fc26d72ed656b1c60322ddd2867e069a7a46c'
     for (const helper of [
   {
     "declaration": "float map(float value, float inMin, float inMax, float outMin, float outMax) {",
@@ -321,10 +330,6 @@ function adaptShaderSource (source, key) {
     "sha": "f066e42fbbd39c0eabb54f96822ee40d56a3446e4e79ac737e849da452d4efca"
   },
   {
-    "declaration": "float simplexValue(vec2 st, vec2 freq, float s, float blend) {",
-    "sha": "642fdc488e327abacadda823632525fad8de457faf276932f5597b7ad9fb39fe"
-  },
-  {
     "declaration": "float value(vec2 st, vec2 freq, float s, float blend) {",
     "sha": "ae11a207ed69f88ecba61e524f28c21651c509f43dabc51b7d5cae8e5ccf7d90"
   },
@@ -333,9 +338,8 @@ function adaptShaderSource (source, key) {
     "sha": "792dfc229bdf5c147f5c0db2f218490d444502d9facdbefcc06af576ca12225b"
   }
 ]) verifyFunction(helper)
-    const simplex = verifyFunction({"declaration": "float simplexValue(vec2 st, vec2 freq, float s, float blend) {", "sha": "642fdc488e327abacadda823632525fad8de457faf276932f5597b7ad9fb39fe"})
     const offset = verifyFunction({"declaration": "float offset(vec2 st, vec2 freq) {", "sha": "792dfc229bdf5c147f5c0db2f218490d444502d9facdbefcc06af576ca12225b"})
-    const replacement = `float simplexDot(vec2 st, vec2 freq, float s) {
+    const simplexDotDef = `float simplexDot(vec2 st, vec2 freq, float s) {
     const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
     vec2 uv = st * freq;
     uv.x += s;
@@ -362,7 +366,36 @@ function adaptShaderSource (source, key) {
     g.x = a0.x * x0.x + h.x * x0.y;
     g.yz = a0.yz * x12.xz + h.yz * x12.yw;
     return dot(m, g);
+}`
+    let simplexTargetBody
+    let replacement
+    if (isV2) {
+      const simplexRaw = verifyFunction({
+        declaration: 'float simplexRaw(vec2 st, vec2 freq, float s) {',
+        sha: '3a68928a61fb57024345edb21928c9885d759712fd63ec808c1a3953927a06db'
+      })
+      verifyFunction({
+        declaration: 'float simplexValue(vec2 st, vec2 freq, float s, float blend) {',
+        sha: '267c078b3e654199be6e454cc7840ac8730122e6a60604ede8e86416a184614e'
+      })
+      simplexTargetBody = simplexRaw.body
+      replacement = `${simplexDotDef}
+
+float simplexRaw(vec2 st, vec2 freq, float s) {
+    return 130.0 * simplexDot(st, freq, s);
 }
+
+float simplexOffset(vec2 st, vec2 freq, float s) {
+    float phase = simplexDot(st, freq, s) * (130.0 * 0.5 * TAU) + (0.5 * TAU);
+    return cos(phase) * 0.5 + 0.5;
+}`
+    } else {
+      const simplex = verifyFunction({
+        declaration: 'float simplexValue(vec2 st, vec2 freq, float s, float blend) {',
+        sha: '642fdc488e327abacadda823632525fad8de457faf276932f5597b7ad9fb39fe'
+      })
+      simplexTargetBody = simplex.body
+      replacement = `${simplexDotDef}
 
 float simplexValue(vec2 st, vec2 freq, float s, float blend) {
     float v = 130.0 * simplexDot(st, freq, s);
@@ -373,6 +406,7 @@ float simplexOffset(vec2 st, vec2 freq, float s) {
     float phase = simplexDot(st, freq, s) * (130.0 * 0.5 * TAU) + (0.5 * TAU);
     return map(cos(phase), -1.0, 1.0, 0.0, 1.0);
 }`
+    }
     const offsetReplacement = `float offset(vec2 st, vec2 freq) {
 #if LOOP_OFFSET == 10
     return circles(st, freq.x);
@@ -417,7 +451,7 @@ float simplexOffset(vec2 st, vec2 freq, float s) {
     return 0.0;
 #endif
 }`
-    return source.replace(simplex.body, () => replacement)
+    return source.replace(simplexTargetBody, () => replacement)
       .replace(offset.body, () => offsetReplacement)
       .replace(body, () => 'precise ' + body)
   }
