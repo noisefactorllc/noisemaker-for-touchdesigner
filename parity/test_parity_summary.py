@@ -797,6 +797,27 @@ class SweepStatusTests(unittest.TestCase):
 
 
 
+class BoundLedgerAfterSweepTests(unittest.TestCase):
+    def test_a_failed_sweep_is_named_before_the_binding_error(self):
+        with mock.patch.object(
+                parity_summary, "verify_ledger_binding",
+                side_effect=SystemExit("parity-summary: the ledger has no binding (x)")):
+            with self.assertRaises(SystemExit) as raised:
+                parity_summary.bound_ledger_after_sweep(Path("/does/not/matter"), 7)
+        self.assertEqual(
+            str(raised.exception),
+            "parity-summary: the parity sweep failed (exit 7) and the ledger has no binding (x)")
+
+    def test_a_binding_error_on_a_successful_sweep_is_unchanged(self):
+        with mock.patch.object(
+                parity_summary, "verify_ledger_binding",
+                side_effect=SystemExit("parity-summary: the ledger has no binding (x)")):
+            with self.assertRaises(SystemExit) as raised:
+                parity_summary.bound_ledger_after_sweep(Path("/does/not/matter"), 0)
+        self.assertEqual(str(raised.exception),
+                         "parity-summary: the ledger has no binding (x)")
+
+
 class ArchiveReferenceTests(unittest.TestCase):
     def test_requested_authority_override_is_explicit(self):
         with mock.patch.dict(os.environ, {'NM_REFERENCE_SHA': 'b' * 40}):

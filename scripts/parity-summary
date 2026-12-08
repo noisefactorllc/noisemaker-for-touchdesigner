@@ -467,6 +467,26 @@ def verify_ledger_binding(ledger):
                          "(%s != %s)" % (actual, expected))
 
 
+def bound_ledger_after_sweep(ledger, sweep_status):
+    """Verify the ledger a sweep produced, naming a failed sweep as the cause.
+
+    A sweep that fails during staging or rendering leaves no bound ledger.
+    Verifying the binding first then reports the missing ledger as the cause
+    and hides the sweep failure behind it, so a nonzero sweep status is named
+    here beside the binding error.
+    """
+    try:
+        verify_ledger_binding(ledger)
+    except SystemExit as error:
+        if sweep_status != 0:
+            detail = str(error).strip()
+            if detail.startswith("parity-summary: "):
+                detail = detail[len("parity-summary: "):]
+            raise SystemExit("parity-summary: the parity sweep failed (exit %d) and %s"
+                             % (sweep_status, detail)) from None
+        raise
+
+
 def main(argv):
     sweep_status = 0
     scoped = None
@@ -495,7 +515,7 @@ def main(argv):
                    NM_CASES=" ".join(scoped), **extra_env)
         sweep_status = subprocess.run(
             ["bash", str(ROOT / "parity" / "sweep.sh")], cwd=str(ROOT), env=env).returncode
-        verify_ledger_binding(ledger)
+        bound_ledger_after_sweep(ledger, sweep_status)
     elif not argv:
         work = Path(os.environ.get("NM_PARITY_WORK", ROOT / "parity" / "out" / "parity-summary"))
         ledger = work / "ledger.tsv"
@@ -525,7 +545,7 @@ def main(argv):
                        **extra_env)
             sweep_status = subprocess.run(
                 ["bash", str(ROOT / "parity" / "sweep.sh")], cwd=str(ROOT), env=env).returncode
-            verify_ledger_binding(ledger)
+            bound_ledger_after_sweep(ledger, sweep_status)
     else:
         raise SystemExit(__doc__)
     expected = scoped if scoped else (RENDER_SET.read_text().split() if RENDER_SET.exists() else [])
