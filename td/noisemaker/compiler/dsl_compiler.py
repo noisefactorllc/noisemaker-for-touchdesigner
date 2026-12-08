@@ -68,6 +68,8 @@ def compile_dsl(src, reg=None, options=None, **kwargs):
                 legacy_reg = _legacy_1x.get_legacy_registry(pragma_version)
             except _legacy_1x.LegacyEditionError as exc:
                 raise CompileError(str(exc)) from exc
+            if _CACHED_REG is not None:
+                legacy_reg = legacy_reg.with_user_overlay(_CACHED_REG)
             return compile_graph(src, legacy_reg, options=opts)
         if _CACHED_REG is None:
             from .lang.effect_registry import EffectRegistry
@@ -93,7 +95,7 @@ def compile_graph(dsl, reg, options=None, **kwargs):
         except _legacy_1x.LegacyEditionError as exc:
             raise CompileError(str(exc)) from exc
         if getattr(reg, '_is_default_directory_registry', False) and not opts.get('use_supplied_registry'):
-            active_reg = _legacy_1x.get_legacy_registry(shaders_version)
+            active_reg = _legacy_1x.get_legacy_registry(shaders_version).with_user_overlay(reg)
             # Re-parse with the edition's isolated registry so edition-specific op/enum tables apply.
             ast = parse(tokens, active_reg, options=opts)
 

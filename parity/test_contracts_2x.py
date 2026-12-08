@@ -834,6 +834,54 @@ class Contracts2xTests(unittest.TestCase):
                 if bad_name == 'dup':
                     self.assertIn('duplicate-include', res.stderr + res.stdout)
 
+    def test_legacy_1x_user_overlay_and_choice_int_uniform_specs(self):
+        from noisemaker.compiler import legacy_1x
+
+        caller_reg = EffectRegistry.load_from_directory()
+        user_def = {
+            'format': 'noisemaker-portable-effect',
+            'version': 2,
+            'name': 'CustomTint',
+            'namespace': 'user',
+            'func': 'customTint',
+            'globals': {
+                'mode': {'type': 'int', 'default': 0, 'choices': {'warm': 0, 'cool': 1}, 'uniform': 'mode'},
+            },
+            'passes': [
+                {'name': 'tint', 'program': 'tint', 'inputs': {'inputTex': 'inputTex'}, 'outputs': {'fragColor': 'outputTex'}},
+            ],
+        }
+        caller_reg.register(user_def)
+
+        for pragma in ('1', '1.0', '1.0.353'):
+            dsl = f'search synth, user\nshaders {pragma}\nnoise().customTint(mode: cool).write(o0)\nrender(o0)\n'
+            graph = compile_graph(dsl, caller_reg)
+            self.assertEqual(graph.get('shaders'), pragma)
+            user_passes = [p for p in graph['passes'] if p.get('namespace') == 'user' and p.get('func') == 'customTint']
+            self.assertEqual(len(user_passes), 1)
+            # Choice-int uniformSpecs emitted in both 2.x and legacy 1.x
+            self.assertEqual(user_passes[0]['uniformSpecs'].get('mode', {}).get('type'), 'int')
+            self.assertIsNone(legacy_1x.get_legacy_registry(pragma).get_effect('user.customTint'))
+
+        # TDBackend._load_effect_frag routes user.* passes outside legacy_1x
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            user_shader = root / 'user' / 'customTint' / 'tint.frag'
+            user_shader.parent.mkdir(parents=True)
+            user_shader.write_text('out vec4 fragColor; void main(){ fragColor = vec4(1.0); }\n', encoding='utf-8')
+            be = td_backend.TDBackend(None, shaders_root=str(root))
+
+            class _FakePass:
+                namespace = 'user'
+                func = 'customTint'
+                prog_name = 'tint'
+
+            class _FakeGraph:
+                shaders = '1'
+
+            loaded = be._load_effect_frag(_FakePass(), _FakeGraph())
+            self.assertIn('fragColor = vec4(1.0)', loaded)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -126,6 +126,42 @@ class EffectRegistry:
         self._effect_aliases = {}        # "<ns>.<func>" -> replacement name
         self._param_aliases = {}         # "<ns>.<func>" -> { oldParamName: newParamName }
 
+    def with_user_overlay(self, caller_registry):
+        """Return a per-compile copy with caller-registered user.* effects overlaid.
+
+        Never mutates `self` (e.g. a cached immutable legacy 1.x registry) or `caller_registry`.
+        """
+        if caller_registry is None or caller_registry is self:
+            return self
+        user_defs = []
+        seen_ids = set()
+        for key, eff in caller_registry._effects.items():
+            if eff is None or id(eff) in seen_ids:
+                continue
+            is_user = (eff.namespace == 'user' or
+                       (isinstance(key, str) and (key.startswith('user.') or key.startswith('user/'))))
+            if not is_user:
+                continue
+            seen_ids.add(id(eff))
+            if isinstance(eff.raw, dict):
+                defn = dict(eff.raw)
+                if not defn.get('namespace'):
+                    defn['namespace'] = 'user'
+                user_defs.append(defn)
+        if not user_defs:
+            return self
+        overlaid = EffectRegistry()
+        overlaid._ops = dict(self._ops)
+        overlaid._effects = dict(self._effects)
+        overlaid._starter_ops = set(self._starter_ops)
+        overlaid._namespaces = list(self._namespaces)
+        overlaid._ns_set = set(self._ns_set)
+        overlaid._effect_aliases = dict(self._effect_aliases)
+        overlaid._param_aliases = {k: dict(v) for k, v in self._param_aliases.items()}
+        for defn in user_defs:
+            overlaid.register(defn)
+        return overlaid
+
     # --- public API -----------------------------------------------------
 
     @property

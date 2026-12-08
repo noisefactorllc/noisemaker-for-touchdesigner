@@ -1165,9 +1165,9 @@ class _Expander:
                             'min': _num_or(def_, 'min', 0),
                             'max': _num_or(def_, 'max', 100),
                         }
-                    elif type_ == "int" and has_choices and (not self._legacy_1x or uniform in conditional_uniforms):
+                    elif type_ == "int" and has_choices:
                         # Integer selectors resolve to whole numbers in every shader pass
-                        # and in pass-selection (under shaders 1*, only conditional selectors).
+                        # and carry legacyRound on conditional selectors in both editions.
                         spec = {'type': 'int'}
                         if uniform in conditional_uniforms:
                             spec['legacyRound'] = True

@@ -187,7 +187,7 @@ class TDBackend:
     def _load_effect_frag(self, p, graph):
         """Load the TD `.frag` source for pass `p` from the active edition (isolated legacy_1x or rolling)."""
         edition = getattr(graph, 'shaders', None) if graph is not None else self._shaders_edition
-        if edition is not None:
+        if edition is not None and p.namespace != 'user':
             frag = _legacy_1x.get_legacy_shader(edition, p.namespace, p.func, p.prog_name)
             if frag is None:
                 raise RuntimeError(
@@ -441,7 +441,7 @@ class TDBackend:
             return None
         key = (self._shaders_edition, namespace, func)
         if key not in self._layout_cache:
-            if self._shaders_edition is not None:
+            if self._shaders_edition is not None and namespace != 'user':
                 self._layout_cache[key] = _legacy_1x.get_legacy_uniform_layout(
                     self._shaders_edition, namespace, func
                 )
