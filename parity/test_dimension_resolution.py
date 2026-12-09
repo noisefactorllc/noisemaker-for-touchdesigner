@@ -80,6 +80,20 @@ class ResolveDimensionTests(unittest.TestCase):
             resolve_dimension({'param': 'w', 'power': 2, 'paramDefault': 8}, 1280), 64)
         self.assertEqual(
             resolve_dimension({'param': 'w', 'power': -0.5}, 1280, {'w': '-4'}), 1)
+        # Math.pow(±1, ±Infinity) and any NaN exponent are NaN, where Python's
+        # math.pow returns 1; the unit-base and nonnumeric-exponent cases must
+        # reach the same fallback.
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': float('inf'), 'default': 100},
+                              1280, {'w': 1.0}), 100)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': float('-inf'), 'default': 100},
+                              1280, {'w': -1.0}), 100)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': 'abc', 'default': 100},
+                              1280, {'w': 1.0}), 100)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': float('inf')}, 1280, {'w': 1.0}), 64)
 
     def test_screen_divide_coerces_numeric_strings_and_guards_zero(self):
         # `Number()` coercion makes a numeric-string divisor divide like a

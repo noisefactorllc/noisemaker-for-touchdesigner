@@ -37,6 +37,13 @@ def _js_pow(base, exponent):
     """
     base = _js_number(base)
     exponent = _js_number(exponent)
+    # Math.pow gives NaN for a unit base with an infinite exponent
+    # (Math.pow(±1, ±Infinity)), where Python returns 1, and for any NaN
+    # exponent, where Python returns 1 for a base of 1.
+    if exponent != exponent:
+        return float('nan')
+    if abs(base) == 1.0 and math.isinf(exponent):
+        return float('nan')
     try:
         return math.pow(base, exponent)
     except OverflowError:
