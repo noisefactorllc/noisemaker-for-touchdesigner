@@ -63,6 +63,36 @@ class ResolveDimensionTests(unittest.TestCase):
         self.assertEqual(resolve_dimension('6.25%', 256), 16)
         self.assertEqual(resolve_dimension({'scale': 0.5}, 256), 128)
 
+    def test_nonfinite_powers_fall_back_instead_of_raising(self):
+        # `Math.pow` yields NaN for a negative base with a fractional exponent
+        # and Infinity on overflow. The runtime applies the same coercion and
+        # uses the authored default (or the transformed paramDefault) instead
+        # of raising ValueError or OverflowError.
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': -0.5}, 1280, {'w': -2.0}), 1)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': -0.5, 'default': 100}, 1280, {'w': -2.0}), 100)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': 400}, 1280, {'w': 10.0}), 64)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': 400, 'default': 100}, 1280, {'w': 10.0}), 100)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': 2, 'paramDefault': 8}, 1280), 64)
+        self.assertEqual(
+            resolve_dimension({'param': 'w', 'power': -0.5}, 1280, {'w': '-4'}), 1)
+
+    def test_screen_divide_coerces_numeric_strings_and_guards_zero(self):
+        # `Number()` coercion makes a numeric-string divisor divide like a
+        # number; a zero or nonnumeric divisor falls back to the authored
+        # default (or 1) instead of raising TypeError or ZeroDivisionError.
+        self.assertEqual(resolve_dimension({'screenDivide': 'sd'}, 1280, {'sd': '2'}), 640)
+        self.assertEqual(resolve_dimension({'screenDivide': 'sd'}, 1280, {'sd': '3'}), 427)
+        self.assertEqual(resolve_dimension({'screenDivide': 'sd'}, 1280, {'sd': 0}), 1280)
+        self.assertEqual(resolve_dimension({'screenDivide': 'sd'}, 1280, {'sd': 0.0}), 1280)
+        self.assertEqual(
+            resolve_dimension({'screenDivide': 'sd', 'default': 4}, 1280, {'sd': 0}), 320)
+        self.assertEqual(resolve_dimension({'screenDivide': 'sd'}, 1280, {'sd': 'abc'}), 1280)
+
     def test_viewport_origins_can_resolve_to_zero(self):
         self.assertEqual(resolve_dimension(0, 256, minimum=0), 0)
         self.assertEqual(resolve_dimension('0%', 256, minimum=0), 0)

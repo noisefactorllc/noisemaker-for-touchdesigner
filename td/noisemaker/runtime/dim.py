@@ -22,6 +22,45 @@ def _nullish(value, fallback):
     return fallback if value is None else value
 
 
+def _is_odd_integer(value):
+    return (math.isfinite(value) and value == math.floor(value)
+            and math.fmod(abs(value), 2.0) == 1.0)
+
+
+def _js_pow(base, exponent):
+    """JS `Math.pow` — same value as Python's `math.pow` wherever Python returns
+    a number, and the JS non-finite result where Python raises. `math.pow`
+    raises `ValueError` for a negative base with a fractional exponent and for
+    a zero base with a negative exponent, and `OverflowError` when the result
+    leaves the double range. The reference runtime gets NaN/Infinity for these
+    inputs, so the caller's non-finite fallback must run instead of the raise.
+    """
+    base = _js_number(base)
+    exponent = _js_number(exponent)
+    try:
+        return math.pow(base, exponent)
+    except OverflowError:
+        # |base| > 1 with a positive exponent, or |base| < 1 with a negative
+        # one. The sign is negative only for a negative base and an odd
+        # integer exponent (Math.pow keeps -0.0 for that case).
+        return float('-inf') if base < 0.0 and _is_odd_integer(exponent) else float('inf')
+    except ValueError:
+        if base == 0.0 and exponent < 0.0:
+            # Math.pow(±0, negative) is ±Infinity; the sign follows -0 only
+            # for an odd integer exponent.
+            negative_zero = math.copysign(1.0, base) < 0.0
+            if negative_zero and _is_odd_integer(exponent):
+                return float('-inf')
+            return float('inf')
+        if math.isinf(exponent):
+            # A negative base with an infinite exponent: Math.pow gives 0 or
+            # Infinity by |base| and the exponent's sign, not NaN.
+            if abs(base) > 1.0:
+                return float('inf') if exponent > 0.0 else 0.0
+            return 0.0 if exponent > 0.0 else float('inf')
+        return float('nan')
+
+
 def _js_number(value):
     """JS `Number(value)` — the numeric coercion `resolveDimension`'s nonnumeric
     guard and floor apply to every value it computes with. Objects (Func
@@ -74,9 +113,9 @@ def resolve_dimension(spec, screen_size, uniforms=None, *, minimum=1):
             # JS applies the transforms through Number() coercion, so a Func
             # wrapper or AST node becomes NaN instead of raising.
             if spec.get('multiply') is not None:
-                value = _js_number(value) * spec['multiply']
+                value = _js_number(value) * _js_number(spec['multiply'])
             if spec.get('power') is not None:
-                value = math.pow(_js_number(value), spec['power'])
+                value = _js_pow(value, spec['power'])
             if has_transform and uniforms.get(param) is None and spec.get('default') is not None:
                 value = spec['default']
             # Func wrappers and other nonnumeric authored values are not
@@ -89,15 +128,26 @@ def resolve_dimension(spec, screen_size, uniforms=None, *, minimum=1):
                 else:
                     value = param_default
                     if spec.get('multiply') is not None:
-                        value = _js_number(value) * spec['multiply']
+                        value = _js_number(value) * _js_number(spec['multiply'])
                     if spec.get('power') is not None:
-                        value = math.pow(_js_number(value), spec['power'])
+                        value = _js_pow(value, spec['power'])
+            if not math.isfinite(_js_number(value)):
+                # The default or its transform is non-finite too (an
+                # overflowing power, or a nonnumeric paramDefault); use the
+                # untransformed paramDefault so no NaN size reaches a backend.
+                value = param_default if math.isfinite(_js_number(param_default)) else 64
             return max(minimum, int(math.floor(_js_number(value))))
 
         if spec.get('screenDivide') is not None:
             divisor = _nullish(_nullish(uniforms.get(spec['screenDivide']), spec.get('default')), 1)
-            if not math.isfinite(_js_number(divisor)):
-                divisor = _nullish(spec.get('default'), 1)
+            # `Number()` coerces the divisor, so a numeric string divides like a
+            # number. A zero or nonnumeric divisor has no usable pixel size;
+            # fall back to the authored numeric default (or 1) instead of
+            # raising ZeroDivisionError or TypeError.
+            divisor = _js_number(divisor)
+            if not math.isfinite(divisor) or divisor == 0.0:
+                fallback = _js_number(_nullish(spec.get('default'), 1))
+                divisor = fallback if math.isfinite(fallback) and fallback != 0.0 else 1.0
             return max(minimum, _js_round(screen_size / divisor))  # NOTE: round, not floor
 
         if spec.get('scale') is not None:
