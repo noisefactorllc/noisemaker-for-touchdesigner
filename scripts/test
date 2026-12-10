@@ -67,6 +67,25 @@ done
 "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || fail "$PYTHON is $("$PYTHON" -c 'import platform; print(platform.python_version())'); 3.11 or newer is required"
 
+if [[ -n "${NM_SHARD_INDEX+x}" || -n "${NM_SHARD_COUNT+x}" ]]; then
+  "$PYTHON" - <<'PY' || exit $?
+import os
+import sys
+
+shard_index = os.environ.get('NM_SHARD_INDEX')
+shard_count = os.environ.get('NM_SHARD_COUNT')
+if (shard_index is None or shard_count is None
+        or not (shard_index.isascii() and shard_index.isdigit())
+        or not (shard_count.isascii() and shard_count.isdigit())):
+    print('scripts/test: NM_SHARD_INDEX and NM_SHARD_COUNT must be integers', file=sys.stderr)
+    sys.exit(2)
+index, count = int(shard_index), int(shard_count)
+if count < 2 or index >= count:
+    print('scripts/test: NM_SHARD_INDEX %d out of range for NM_SHARD_COUNT %d' % (index, count), file=sys.stderr)
+    sys.exit(2)
+PY
+fi
+
 # parity/test_materialize_kit.py reads an earlier commit of this repository (its OLD_SOURCE) with
 # git ls-tree and git show. A shallow clone can lack it: fetch that one commit, not the history.
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
@@ -223,7 +242,9 @@ else:
 shard_index = os.environ.get('NM_SHARD_INDEX')
 shard_count = os.environ.get('NM_SHARD_COUNT')
 if shard_index is not None or shard_count is not None:
-    if not shard_index.isdigit() or not shard_count.isdigit():
+    if (shard_index is None or shard_count is None
+            or not (shard_index.isascii() and shard_index.isdigit())
+            or not (shard_count.isascii() and shard_count.isdigit())):
         print('shard: NM_SHARD_INDEX and NM_SHARD_COUNT must be integers')
         sys.exit(2)
     index, count = int(shard_index), int(shard_count)
@@ -280,7 +301,12 @@ wait "$UNIT_PID" ${gate_pids[@]+"${gate_pids[@]}"} || true
 
 echo "== unit tests: parity/test_*.py"
 cat "$LOGS/unit.log"
-if [[ "$(cat "$LOGS/unit.rc")" -ne 0 ]]; then
+unit_rc="$(cat "$LOGS/unit.rc")"
+if [[ "$unit_rc" -ne 0 ]]; then
+  if [[ "$unit_rc" -eq 2 ]]; then
+    printf 'scripts/test: unit tests failed\n' >&2
+    exit 2
+  fi
   fail "unit tests failed"
 fi
 

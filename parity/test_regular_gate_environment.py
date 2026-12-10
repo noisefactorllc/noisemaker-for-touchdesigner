@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,84 @@ uv() {
     def test_reference_checkout_disables_links(self):
         source = (REPO / 'scripts/test').read_text()
         self.assertIn('git -C "$REF" -c core.symlinks=false -c advice.detachedHead=false checkout', source)
+
+    def _run_unit_phase_block(self, extra_env):
+        source = (REPO / 'scripts/test').read_text()
+        start = source.index('"$VPY" - <<\'PY\'\n') + len('"$VPY" - <<\'PY\'\n')
+        end = source.index('\nPY\n', start)
+        code = source[start:end]
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('NM_SHARD_INDEX', 'NM_SHARD_COUNT', 'NM_CHANGED_FILES')}
+        env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=str(REPO),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_single_shard_env_var_exits_2_without_traceback(self):
+        target = 'parity/test_changed_files_' + 'filter.py'
+        for partial in ({'NM_SHARD_INDEX': '0'}, {'NM_SHARD_COUNT': '2'}):
+            with self.subTest(partial=partial):
+                res = self._run_unit_phase_block({
+                    'NM_CHANGED_FILES': target,
+                    **partial,
+                })
+                self.assertEqual(res.returncode, 2, f'stdout={res.stdout!r} stderr={res.stderr!r}')
+                self.assertIn('shard: NM_SHARD_INDEX and NM_SHARD_COUNT must be integers', res.stdout)
+                self.assertNotIn('AttributeError', res.stderr)
+                self.assertNotIn('Traceback', res.stderr)
+
+    def test_outer_scripts_test_rejects_partial_and_invalid_shards_with_exit_2(self):
+        cases = (
+            ({'NM_SHARD_INDEX': '0'}, 'must be integers'),
+            ({'NM_SHARD_COUNT': '2'}, 'must be integers'),
+            ({'NM_SHARD_INDEX': '', 'NM_SHARD_COUNT': '2'}, 'must be integers'),
+            ({'NM_SHARD_INDEX': '²', 'NM_SHARD_COUNT': '2'}, 'must be integers'),
+            ({'NM_SHARD_INDEX': '2', 'NM_SHARD_COUNT': '2'}, 'out of range'),
+            ({'NM_SHARD_INDEX': '0', 'NM_SHARD_COUNT': '1'}, 'out of range'),
+        )
+        for shard_env, expected in cases:
+            with self.subTest(shard_env=shard_env):
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ('NM_SHARD_INDEX', 'NM_SHARD_COUNT', 'NM_CHANGED_FILES')}
+                env['PYTHON'] = sys.executable
+                env.update(shard_env)
+                res = subprocess.run(
+                    ['bash', str(REPO / 'scripts/test')],
+                    cwd=str(REPO),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 2, f'stdout={res.stdout!r} stderr={res.stderr!r}')
+                self.assertIn(expected, res.stderr)
+                self.assertNotIn('AttributeError', res.stderr)
+                self.assertNotIn('Traceback', res.stderr)
+
+    def test_outer_wrapper_preserves_unit_rc_exit_2(self):
+        source = (REPO / 'scripts/test').read_text()
+        block = source.split('echo "== unit tests: parity/test_*.py"\n', 1)[1]
+        block = block[:block.index('\nfor pair in ')]
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory)
+            (logs / 'unit.log').write_text('shard: bad\n')
+            (logs / 'unit.rc').write_text('2\n')
+            script = 'set -euo pipefail\nLOGS="$1"\nfail() { printf "scripts/test: %s\\n" "$*" >&2; exit 1; }\n' + block
+            res = subprocess.run(['bash', '-c', script, '_', str(logs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, f'stdout={res.stdout!r} stderr={res.stderr!r}')
+
+    def test_valid_shard_pair_runs_selected_shard(self):
+        target = 'parity/test_changed_files_' + 'filter.py'
+        res = self._run_unit_phase_block({
+            'NM_CHANGED_FILES': target,
+            'NM_SHARD_INDEX': '0',
+            'NM_SHARD_COUNT': '2',
+        })
+        self.assertEqual(res.returncode, 0, f'stdout={res.stdout!r} stderr={res.stderr!r}')
+        self.assertIn('shard: running test shard 0 of 2', res.stdout)
 
 if __name__ == '__main__':
     unittest.main()
