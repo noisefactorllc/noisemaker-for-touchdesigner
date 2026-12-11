@@ -47,5 +47,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "rotates input coordinates across the full frame",
+  "loopLevel": "exact"
 }

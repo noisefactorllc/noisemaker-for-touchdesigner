@@ -96,5 +96,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "samples Voronoi cell centers whose spacing scales with full image resolution",
+  "loopLevel": "exact"
 }

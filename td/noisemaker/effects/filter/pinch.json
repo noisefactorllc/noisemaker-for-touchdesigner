@@ -56,5 +56,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "remaps radial UV coordinates across the full frame",
+  "loopLevel": "exact"
 }

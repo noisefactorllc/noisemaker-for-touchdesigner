@@ -80,5 +80,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "warps input coordinates by resolution-proportional multi-octave UV offsets",
+  "loopLevel": "exact"
 }

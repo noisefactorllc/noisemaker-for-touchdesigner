@@ -31,5 +31,16 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "cooperatingGroups": [
+    {
+      "group": "loop",
+      "role": "writer",
+      "resources": {
+        "global_accum": "write"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "writes shared cross-frame loop accumulator state (global_accum)"
 }

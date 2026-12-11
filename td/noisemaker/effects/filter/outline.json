@@ -76,5 +76,8 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "wraps Sobel border samples modulo full frame width and height via wrapCoord to the opposite edge (outlineSobel.glsl:17-25,65-66)",
+  "loopLevel": "exact"
 }

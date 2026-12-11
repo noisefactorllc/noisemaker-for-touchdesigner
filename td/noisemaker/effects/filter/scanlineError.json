@@ -67,5 +67,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "shifts scanlines horizontally by resolution-proportional UV offsets"
 }

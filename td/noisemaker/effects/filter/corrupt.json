@@ -151,5 +151,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "shifts and sorts horizontal byte-stream bands by resolution-proportional UV offsets"
 }

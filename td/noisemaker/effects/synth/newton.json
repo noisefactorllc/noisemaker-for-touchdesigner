@@ -230,5 +230,6 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact"
 }

@@ -90,5 +90,6 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact"
 }

@@ -25,5 +25,18 @@
   ],
   "textures": {},
   "defaultProgram": "search render\n\nmeshLoader()\n.meshRender()\n.write(o0)",
-  "externalMesh": "mesh0"
+  "externalMesh": "mesh0",
+  "cooperatingGroups": [
+    {
+      "group": "mesh",
+      "role": "host-filled",
+      "resources": {
+        "global_mesh0_positions": "host-filled",
+        "global_mesh0_normals": "host-filled"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads host-filled mesh geometry buffers (global_mesh0_*)",
+  "loopLevel": "exact"
 }

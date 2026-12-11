@@ -65,5 +65,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input coordinates by resolution-proportional sinusoidal UV offsets",
+  "loopLevel": "exact"
 }
