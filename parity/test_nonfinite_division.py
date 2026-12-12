@@ -13,13 +13,6 @@ ZeroDivisionError and its plans and diagnostics must match the reference dump:
   noise(scaleX: 1 / 0)   scaleX=100     S002 "(got Infinity, clamped to 100)"    identifier "Infinity"
   noise(scaleX: -1 / 0)  scaleX=1       S002 "(got -Infinity, clamped to 1)"     identifier "-Infinity"
   noise(scaleX: 0 / 0)   scaleX=null    S002 "(got NaN, clamped to NaN)"         identifier "[Number]"
-  let x = 1 / 0 ...      scaleX={"_varRef":"x","value":1}
-                                        S002 "(got null, clamped to 1)"          identifier "[Number]"
-
-The let-bound case is two-stage: the reference clone is JSON.parse(JSON.stringify(x)),
-so the symbol's non-finite value is null before clamp; clamp(null) coerces null
-to 0 for the range comparison (0 < min), and the clamped value keeps the read's
-{_varRef, value} shape.
 """
 
 import math
@@ -129,8 +122,6 @@ class DirectNonFiniteClampTests(unittest.TestCase):
 
 
 class LetBoundNonFiniteSubstitutionTests(unittest.TestCase):
-    """A let-bound non-finite value JSON-round-trips to null before clamp."""
-
     def _validate_let(self, value):
         return validate_source(
             "search synth\nlet x = %s\nnoise(scaleX: x).write(o0)\nrender(o0)\n" % value)

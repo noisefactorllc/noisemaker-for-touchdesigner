@@ -5,8 +5,7 @@ Produces `{plans, diagnostics, render, searchNamespaces}` where each plan is
 `{chain:[step], write, write3d, final, states}` and each step is
 `{op, args, from, temp[, builtin]}`. Step args are NATIVE values (number / bool / [r,g,b] /
 {kind,name} surface / oscillator config) — the C# ArgValue/StepArgs/JsonValue ceremony collapses
-to Python dicts; Clone is a JSON round-trip, `_json_roundtrip` (the reference's
-`JSON.parse(JSON.stringify(node))` deep-clone, which maps a non-finite number to null).
+to Python dicts.
 
 PARITY-CRITICAL behaviors replicated (reference/02):
   - GLOBAL monotonic tempIndex across all plans; the effect step's temp is allocated AFTER arg
@@ -52,16 +51,6 @@ def _clone(value):
 
 
 def _json_roundtrip(value):
-    """The reference's deep clone: `JSON.parse(JSON.stringify(value))`.
-
-    Diffs against the reference goldens are JSON comparisons, so the values
-    the reference clone maps to null must map to None here: a non-finite
-    float becomes None, a tuple (not a JSON type) becomes a list, and
-    dicts/lists/str/int/bool/None clone recursively with their identity
-    replaced. Passing the plans through this helper again at the end of
-    validate() applies the same mapping the reference dump tool applies with
-    its outer JSON.stringify.
-    """
     if isinstance(value, dict):
         return {k: _json_roundtrip(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
