@@ -43,7 +43,7 @@
       "max": 1
     },
     "rotation": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "min": -180,
       "max": 180
@@ -101,5 +101,7 @@
   ],
   "textures": {},
   "defaultProgram": "search filter, synth\n\nperlin(scale: 100)\n  .text()\n  .write(o0)",
-  "externalTexture": "textTex"
+  "externalTexture": "textTex",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

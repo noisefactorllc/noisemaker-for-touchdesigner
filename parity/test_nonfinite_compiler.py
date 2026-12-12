@@ -66,7 +66,7 @@ class NonFiniteCompilerTests(unittest.TestCase):
         cases = (
             ('noise(ridges: x)', 'let x = 1 / 0\n', 'ridges', True),
             ('media(imageSize: x)', 'let x = vec2(1 / 0, -0)\n', 'imageSize', [None, 0]),
-            ('cellNoise(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset', [None, 0, 3]),
+            ('fractal(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset', [None, 0, 3]),
             ('media(imageSize: x)', 'let x = [1 / 0, -0]\n', 'imageSize', [None, 0]),
             ('solid(color: x)', 'let x = [1 / 0, -0, 3, 1]\n', 'color', [None, 0, 3, 1]),
         )

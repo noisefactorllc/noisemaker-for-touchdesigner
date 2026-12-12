@@ -8,9 +8,10 @@
   ],
   "description": "Blend from edges (A) into center (B) using a distance mask",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "blendMode": {
       "type": "int",
@@ -33,7 +34,25 @@
         "screen": 13,
         "softLight": 14,
         "subtract": 15
-      }
+      },
+      "displayOrder": [
+        "add",
+        "burn",
+        "darken",
+        "diff",
+        "dodge",
+        "exclusion",
+        "hardLight",
+        "lighten",
+        "mix",
+        "multiply",
+        "negation",
+        "overlay",
+        "phoenix",
+        "screen",
+        "softLight",
+        "subtract"
+      ]
     },
     "shape": {
       "type": "int",
@@ -60,13 +79,19 @@
       "max": 100
     }
   },
+  "drawKeys": {
+    "op": "mixer.centerMask",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "centerMask",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "uniforms": {
         "shape": "shape",
@@ -78,5 +103,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(ridges: true)\n.centerMask(tex: read(o0), mix: -75)\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(ridges: true)\n.centerMask(blendTex: read(o0), mix: -75)\n.write(o1)",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

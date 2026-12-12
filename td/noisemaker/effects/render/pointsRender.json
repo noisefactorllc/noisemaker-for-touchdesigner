@@ -41,61 +41,34 @@
         "perspective": 2
       }
     },
-    "rotateX": {
-      "type": "float",
-      "default": 0.3,
-      "uniform": "rotateX",
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        17.1887,
+        0,
+        0
+      ],
+      "uniform": "rotation",
       "min": 0,
-      "max": 6.283185
+      "max": 360
     },
-    "rotateY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateY",
-      "min": 0,
-      "max": 6.283185
+    "translation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "translation",
+      "min": -100,
+      "max": 100
     },
-    "rotateZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateZ",
-      "min": 0,
-      "max": 6.283185
-    },
-    "viewScale": {
+    "zoom": {
       "type": "float",
       "default": 0.8,
-      "uniform": "viewScale",
-      "min": 0.1,
-      "max": 10
-    },
-    "posX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posX",
-      "min": -50,
-      "max": 50
-    },
-    "posY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posY",
-      "min": -50,
-      "max": 50
-    },
-    "posZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posZ",
-      "min": -200,
-      "max": 200
-    },
-    "fieldOfView": {
-      "type": "float",
-      "default": 60,
-      "uniform": "fieldOfView",
-      "min": 10,
-      "max": 150
+      "uniform": "zoom",
+      "min": 0.01,
+      "max": 100
     },
     "matteOpacity": {
       "type": "float",
@@ -103,6 +76,11 @@
       "uniform": "matteOpacity",
       "min": 0,
       "max": 1
+    },
+    "stateSize": {
+      "type": "int",
+      "default": 256,
+      "uniform": "stateSize"
     }
   },
   "passes": [
@@ -139,14 +117,9 @@
       "uniforms": {
         "density": "density",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView"
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom"
       },
       "outputs": {
         "fragColor": "global_points_trail"
@@ -176,14 +149,9 @@
       "uniforms": {
         "density": "density",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView"
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom"
       },
       "outputs": {
         "fragColor": "global_points_trail"
@@ -213,14 +181,9 @@
       "uniforms": {
         "density": "density",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView"
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom"
       },
       "outputs": {
         "fragColor": "global_points_trail"
@@ -262,5 +225,17 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader",
+      "resources": {
+        "global_xyz": "read",
+        "global_rgba": "read"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads shared particle state buffers and scatters point primitives across the full frame"
 }

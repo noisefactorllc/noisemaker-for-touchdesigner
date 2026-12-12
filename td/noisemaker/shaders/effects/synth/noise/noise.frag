@@ -7,6 +7,75 @@
  */
 
 
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
 // NOISE_TYPE is a compile-time define injected by the runtime (see definition.js
 // `globals.type.define`). Wrapping the variant dispatch in #if blocks instead of a
 // runtime if-else avoids ANGLE→D3D inlining the entire 9-way decision tree into
@@ -15,10 +84,14 @@
 #define NOISE_TYPE 10
 #endif
 
-// LOOP_OFFSET is a compile-time define for the same reason — see
-// classicNoisedeck/noise/glsl/noise.glsl for the rationale.
+// LOOP_OFFSET and COLOR_MODE are compile-time defines for the same reason —
+// avoiding ANGLE→D3D inlining across unused branches on Windows Chrome.
 #ifndef LOOP_OFFSET
 #define LOOP_OFFSET 300
+#endif
+
+#ifndef COLOR_MODE
+#define COLOR_MODE 1
 #endif
 
 uniform float time;
@@ -32,8 +105,9 @@ uniform int octaves;
 uniform bool ridges;
 uniform float loopScale;
 uniform float speed;
-uniform int colorMode;
 uniform bool wrap;
+uniform float hueRotation;
+uniform float hueRange;
 out vec4 fragColor;
 
 #define PI 3.14159265359
@@ -42,37 +116,23 @@ out vec4 fragColor;
 
 vec2 globalCoord;
 
-// PCG PRNG - MIT License
-// https://github.com/riccardoscalco/glsl-pcg-prng
-uvec3 pcg(uvec3 v) {
-	v = v * uint(1664525) + uint(1013904223);
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	v ^= v >> uint(16);
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	return v;
-}
-
-vec3 prng (vec3 p) {
-    // Select per component, like the WGSL select(): a software rasterizer
-    // builds each float ternary as a branch, and loops of them build for minutes.
-    p = mix(-p * 2.0 + 1.0, p * 2.0, greaterThanEqual(p, vec3(0.0)));
-    return vec3(pcg(uvec3(p))) / float(uint(0xffffffff));
-}
-
-float random(vec2 st) {
-    return prng(vec3(st, 0.0)).x;
+vec3 prng_i32(ivec3 p) {
+    uvec3 folded = uvec3(
+        p.x >= 0 ? uint(p.x) * 2u : uint(-p.x) * 2u + 1u,
+        p.y >= 0 ? uint(p.y) * 2u : uint(-p.y) * 2u + 1u,
+        p.z >= 0 ? uint(p.z) * 2u : uint(-p.z) * 2u + 1u
+    );
+    return vec3(nm_pcg3d(folded)) / float(0xffffffffu);
 }
 
 float map(float value, float inMin, float inMax, float outMin, float outMax) {
     return outMin + (outMax - outMin) * (value - inMin) / (inMax - inMin);
 }
 
-precise float periodicFunction(float p) {
-    return map(cos(p * TAU), -1.0, 1.0, 0.0, 1.0);
+float periodicFunction(float p) {
+    // Match WGSL fma(cos(p * TAU), 0.5, 0.5) so inlined simplex/value noise
+    // stays bit-identical across WebGL2 and WebGPU with compile-time COLOR_MODE.
+    return cos(p * TAU) * 0.5 + 0.5;
 }
 
 int positiveModulo(int value, int modulus) {
@@ -112,7 +172,7 @@ float constantFromLatticeWithOffset(vec2 lattice, vec2 freq, float s, float blen
     );
 
     uvec3 state = uvec3(xBits, yBits, seedBits) ^ jitter;
-    uvec3 prngState = pcg(state);
+    uvec3 prngState = nm_pcg3d(state);
     float noiseValue = float(prngState.x) / float(0xffffffffu);
 
     return periodicFunction(noiseValue - blend);
@@ -313,14 +373,17 @@ float simplexDot(vec2 st, vec2 freq, float s) {
     return dot(m, g);
 }
 
-float simplexValue(vec2 st, vec2 freq, float s, float blend) {
-    float v = 130.0 * simplexDot(st, freq, s);
-    return periodicFunction(map(v, -1.0, 1.0, 0.0, 1.0) - blend);
+float simplexRaw(vec2 st, vec2 freq, float s) {
+    return 130.0 * simplexDot(st, freq, s);
 }
 
 float simplexOffset(vec2 st, vec2 freq, float s) {
     float phase = simplexDot(st, freq, s) * (130.0 * 0.5 * TAU) + (0.5 * TAU);
-    return map(cos(phase), -1.0, 1.0, 0.0, 1.0);
+    return cos(phase) * 0.5 + 0.5;
+}
+
+float simplexValue(vec2 st, vec2 freq, float s, float blend) {
+    return periodicFunction(map(simplexRaw(st, freq, s), -1.0, 1.0, 0.0, 1.0) - blend);
 }
 #endif
 
@@ -331,11 +394,12 @@ float sineNoise(vec2 st, vec2 freq, float s, float blend) {
     float a = blend;
     float b = blend;
     float c = 1.0 - blend;
-    vec3 r1 = prng(vec3(s)) * 0.75 + 0.125;
-    vec3 r2 = prng(vec3(s + 10.0)) * 0.75 + 0.125;
+    int si = int(floor(s + 0.5));
+    vec3 r1 = prng_i32(ivec3(si)) * 0.75 + 0.125;
+    vec3 r2 = prng_i32(ivec3(si + 10)) * 0.75 + 0.125;
     float x = sin(r1.x * st.y + sin(r1.y * st.x + a) + sin(r1.z * st.x + b) + c);
     float y = sin(r2.x * st.x + sin(r2.y * st.y + b) + sin(r2.z * st.y + c) + a);
-    return (x + y) * 0.5 + 0.5;
+    return (x + y) * 0.25 + 0.5;
 }
 #endif
 
@@ -445,36 +509,170 @@ vec3 generate_octave(vec2 st, vec2 freq, float s, float blend, float layer) {
     return color;
 }
 
+const float SIMPLEX_INV_NORM[8] = float[8](
+    2.000000000, 1.828766038, 1.797316747, 1.790698427, 1.789268335, 1.788957577, 1.788889967, 1.788875254
+);
+
+#if COLOR_MODE >= 2
+vec3 hsv2rgb(vec3 hsv) {
+    float h = fract(hsv.x);
+    float s = hsv.y;
+    float v = hsv.z;
+
+    float c = v * s;
+    float h6 = h * 6.0;
+    float x = c * (1.0 - abs((h6 - 2.0 * floor(h6 * 0.5)) - 1.0));
+    float m = v - c;
+
+    vec3 rgb = vec3(0.0);
+    if (h6 < 1.0) {
+        rgb = vec3(c, x, 0.0);
+    } else if (h6 < 2.0) {
+        rgb = vec3(x, c, 0.0);
+    } else if (h6 < 3.0) {
+        rgb = vec3(0.0, c, x);
+    } else if (h6 < 4.0) {
+        rgb = vec3(0.0, x, c);
+    } else if (h6 < 5.0) {
+        rgb = vec3(x, 0.0, c);
+    } else {
+        rgb = vec3(c, 0.0, x);
+    }
+
+    return rgb + vec3(m);
+}
+#endif
+
+#if COLOR_MODE == 2 || COLOR_MODE == 3
+vec3 rgb2hsv(vec3 rgb) {
+    float r = rgb.r;
+    float g = rgb.g;
+    float b = rgb.b;
+
+    float cmax = max(r, max(g, b));
+    float cmin = min(r, min(g, b));
+    float delta = cmax - cmin;
+
+    float h = 0.0;
+    if (delta != 0.0) {
+        if (cmax == r) {
+            float raw = (g - b) / delta;
+            h = (raw - 6.0 * floor(raw / 6.0)) / 6.0;
+        } else if (cmax == g) {
+            h = ((b - r) / delta + 2.0) / 6.0;
+        } else {
+            h = ((r - g) / delta + 4.0) / 6.0;
+        }
+    }
+
+    float s = (cmax == 0.0) ? 0.0 : delta / cmax;
+    return vec3(h, s, cmax);
+}
+#endif
+
+#if COLOR_MODE == 3
+const mat3 fwdA = mat3(
+    1.0, 1.0, 1.0,
+    0.3963377774, -0.1055613458, -0.0894841775,
+    0.2158037573, -0.0638541728, -1.2914855480
+);
+
+const mat3 fwdB = mat3(
+    4.0767245293, -1.2681437731, -0.0041119885,
+    -3.3072168827, 2.6093323231, -0.7034763098,
+    0.2307590544, -0.3411344290, 1.7068625689
+);
+
+vec3 linear_srgb_from_oklab(vec3 c) {
+    vec3 lms = fwdA * c;
+    return fwdB * (lms * lms * lms);
+}
+
+vec3 linearToSrgb(vec3 linear) {
+    vec3 clamped = clamp(linear, 0.0, 1.0);
+    vec3 srgb = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        if (clamped[i] <= 0.0031308) {
+            srgb[i] = clamped[i] * 12.92;
+        } else {
+            srgb[i] = 1.055 * pow(clamped[i], 1.0 / 2.4) - 0.055;
+        }
+    }
+    return srgb;
+}
+#endif
+
 vec3 multires(vec2 st, vec2 freq, int oct, float s, float blend) {
     vec3 color = vec3(0.0);
-    float multiplicand = 0.0;
+    float weightNormAcc = 0.0;
+    int octCount = 0;
+    float multiplier = 2.0;
 
     for (int i = 1; i <= oct; i++) {
-        float multiplier = pow(2.0, float(i));
+        float w = 1.0 / multiplier;
         vec2 baseFreq = freq * 0.5 * multiplier;
-        multiplicand += 1.0 / multiplier;
-
-        vec3 layer = generate_octave(st, baseFreq, s + 10.0 * float(i), blend, float(i));
-
-        color.rgb += layer / multiplier;
+#if NOISE_TYPE == 10
+        octCount++;
+        float octSeed = s + 10.0 * float(i);
+        vec3 layer = vec3(
+            simplexRaw(st, baseFreq, octSeed),
+            simplexRaw(st, baseFreq, octSeed + 10.0),
+            simplexRaw(st, baseFreq, octSeed + 20.0)
+        );
+        color += layer * w;
+#else
+        weightNormAcc += w * w;
+        float octSeed = s + 10.0 * float(i);
+        vec3 layer = generate_octave(st, baseFreq, octSeed, blend, float(i));
+        color += (layer - 0.5) * w;
+#endif
+        multiplier *= 2.0;
     }
 
-    color.rgb /= multiplicand;
+#if NOISE_TYPE == 10
+    float invNorm = SIMPLEX_INV_NORM[clamp(octCount, 1, 8) - 1];
+    vec3 raw = color * invNorm;
+    color = vec3(
+        periodicFunction(map(raw.r, -1.0, 1.0, 0.0, 1.0) - blend),
+        periodicFunction(map(raw.g, -1.0, 1.0, 0.0, 1.0) - blend),
+        periodicFunction(map(raw.b, -1.0, 1.0, 0.0, 1.0) - blend)
+    );
+#else
+    float invRms = 1.0 / sqrt(max(weightNormAcc, 1e-12));
+    color = clamp(vec3(0.5) + color * invRms, 0.0, 1.0);
+#endif
     
-    // Simplified colorization: mono (0) or rgb (1) only
-    if (colorMode == 0) {
-        // mono - use blue channel
-        if (ridges) color.b = 1.0 - abs(color.b * 2.0 - 1.0);
-        return vec3(color.b);
-    } else {
-        // rgb
-        if (ridges) {
-            color.r = 1.0 - abs(color.r * 2.0 - 1.0);
-            color.g = 1.0 - abs(color.g * 2.0 - 1.0);
-            color.b = 1.0 - abs(color.b * 2.0 - 1.0);
-        }
-        return color;
+#if COLOR_MODE == 0
+    // mono - use blue channel
+    if (ridges) color.b = 4.0 * color.b * (1.0 - color.b);
+    return vec3(color.b);
+#elif COLOR_MODE == 1
+    // rgb
+    if (ridges) {
+        color = 4.0 * color * (1.0 - color);
     }
+    return color;
+#elif COLOR_MODE == 2
+    // srgb with hue rotation
+    color = rgb2hsv(color);
+    color.r = fract(color.r + 1.0 - (hueRotation / 360.0));
+    if (ridges) color.b = 4.0 * color.b * (1.0 - color.b);
+    return hsv2rgb(color);
+#elif COLOR_MODE == 3
+    // oklab
+    color.g = color.g * -0.509 + 0.276;
+    color.b = color.b * -0.509 + 0.198;
+    color = linearToSrgb(linear_srgb_from_oklab(color));
+    color = rgb2hsv(color);
+    color.r = fract(color.r + 1.0 - (hueRotation / 360.0));
+    if (ridges) color.b = 4.0 * color.b * (1.0 - color.b);
+    return hsv2rgb(color);
+#else
+    // hsv (COLOR_MODE == 4)
+    if (ridges) color.b = 4.0 * color.b * (1.0 - color.b);
+    color.r = color.r * hueRange * 0.01 + 1.0 - (hueRotation / 360.0);
+    return hsv2rgb(color);
+#endif
 }
 
 void nm_main() {
@@ -525,9 +723,9 @@ void nm_main() {
 
     float t = 1.0;
     if (speed < 0.0) {
-        t = time + offset(st, lf);
+        t = fract(time) + offset(st, lf);
     } else {
-        t = time - offset(st, lf);
+        t = fract(time) - offset(st, lf);
     }
     float blend = periodicFunction(t) * abs(speed) * 0.01;
 

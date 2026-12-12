@@ -315,8 +315,14 @@ class ValidatorContractTests(unittest.TestCase):
         self.assertEqual(res2['diagnostics'][0].get('column'), 9)
         self.assertEqual(res2['diagnostics'][0].get('location'), {'line': 2, 'column': 9})
 
-        # unlocated AST node does not invent location
-        missing_res = validate_dsl('search synth\n  missing().write(o0)')
+        missing_tree = parse(lex('search synth\n  missing().write(o0)'), registry)
+        located = validate(missing_tree, registry)
+        diagnostic = next(d for d in located['diagnostics'] if d.get('identifier') == 'missing')
+        self.assertEqual(diagnostic['location'], {'line': 2, 'column': 3})
+
+        # A caller-supplied AST without a source location must stay unlocated.
+        missing_tree['plans'][0]['chain'][0].pop('loc')
+        missing_res = validate(missing_tree, registry)
         missing_diag = next(d for d in missing_res.get('diagnostics', []) if d.get('identifier') == 'missing')
         self.assertEqual(missing_diag.get('code'), 'S001')
         self.assertNotIn('location', missing_diag)
@@ -1260,6 +1266,7 @@ class ValidatorContractTests(unittest.TestCase):
             {
                 "type": "Call",
                 "name": "probe",
+                "loc": {"line": 2, "col": 21},
                 "args": [],
                 "namespace": {
                     "name": "synth",

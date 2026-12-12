@@ -43,7 +43,20 @@
         "pyroclastic": 8,
         "slowDecay": 9,
         "spikeyGrowth": 10
-      }
+      },
+      "displayOrder": [
+        "amoeba",
+        "builder1",
+        "builder2",
+        "clouds",
+        "crystalGrowth",
+        "diamoeba",
+        "pyroclastic",
+        "rule445M",
+        "rule678",
+        "slowDecay",
+        "spikeyGrowth"
+      ]
     },
     "neighborMode": {
       "type": "int",
@@ -83,13 +96,15 @@
       "default": false,
       "uniform": "resetState"
     },
-    "source": {
+    "seedVol": {
       "type": "volume",
-      "default": "vol0"
+      "default": "vol0",
+      "unset": "named"
     },
-    "geoSource": {
+    "seedGeo": {
       "type": "geometry",
-      "default": "geo0"
+      "default": "geo0",
+      "unset": "named"
     },
     "weight": {
       "type": "float",
@@ -105,7 +120,7 @@
       "program": "simulate",
       "inputs": {
         "stateTex": "global_ca_state",
-        "seedTex": "source"
+        "seedTex": "seedVol"
       },
       "outputs": {
         "color": "global_ca_state"
@@ -152,5 +167,11 @@
   },
   "defaultProgram": "search synth3d, filter3d, render\n\ncellularAutomata3d(ruleIndex: diamoeba)\n.render3d()\n.write(o0)",
   "outputTex3d": "global_ca_state",
-  "outputGeo": "geoBuffer"
+  "outputGeo": "geoBuffer",
+  "paramAliases": {
+    "source": "seedVol",
+    "geoSource": "seedGeo"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame 3D cellular automata state (global_ca_state)"
 }

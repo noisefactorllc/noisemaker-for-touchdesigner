@@ -8,9 +8,10 @@
   ],
   "description": "Blend two inputs using selectable blend mode",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "mode": {
       "type": "int",
@@ -33,7 +34,25 @@
         "screen": 13,
         "softLight": 14,
         "subtract": 15
-      }
+      },
+      "displayOrder": [
+        "add",
+        "burn",
+        "darken",
+        "diff",
+        "dodge",
+        "exclusion",
+        "hardLight",
+        "lighten",
+        "mix",
+        "multiply",
+        "negation",
+        "overlay",
+        "phoenix",
+        "screen",
+        "softLight",
+        "subtract"
+      ]
     },
     "mix": {
       "type": "float",
@@ -43,13 +62,19 @@
       "max": 100
     }
   },
+  "drawKeys": {
+    "op": "mixer.blendMode",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "blendMode",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "uniforms": {
         "mixAmt": "mix"
@@ -60,5 +85,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nperlin()\n.blendMode(tex: read(o0), mode: phoenix)\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nperlin()\n.blendMode(blendTex: read(o0), mode: phoenix)\n.write(o1)",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

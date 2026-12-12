@@ -67,9 +67,10 @@
     }
   },
   "globals": {
-    "tex": {
+    "colorTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "mode": {
       "type": "int",
@@ -148,17 +149,28 @@
       }
     }
   },
+  "drawKeys": {
+    "op": "synth.subdivide",
+    "params": {
+      "colorTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "subdivide",
       "inputs": {
-        "inputTex": "tex"
+        "inputTex": "colorTex"
       },
       "outputs": {
         "fragColor": "outputTex"
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "paramAliases": {
+    "tex": "colorTex"
+  },
+  "tiling": "none",
+  "tilingReason": "maps the full input image into each subdivided cell"
 }

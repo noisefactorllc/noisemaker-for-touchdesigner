@@ -94,7 +94,17 @@ for a in "$@"; do case "$a" in
   --compare-only) stage=0; render=0 ;;
 esac; done
 
-if [ "$stage" = 1 ]; then "$PY" "$REPO/parity/stage_coverage.py" >/dev/null || exit $?; fi
+if [ "$stage" = 1 ]; then
+  mkdir -p "$OUT" || exit 2
+  NM_TD_INPUTS="$(mktemp -d "$OUT/inputs.XXXXXX")" || exit 2
+  export NM_TD_INPUTS
+  "$PY" "$HERE/compiler/check_routed.py" --native "$NM_TD_INPUTS" || exit 2
+  "$PY" "$HERE/stage_coverage.py" >/dev/null || exit $?
+  printf '%s\n' "$NM_TD_INPUTS" > "$OUT/_staged_inputs.txt" || exit 2
+elif [ -f "$OUT/_staged_inputs.txt" ]; then
+  NM_TD_INPUTS="$(cat "$OUT/_staged_inputs.txt")" || exit 2
+  export NM_TD_INPUTS
+fi
 SET="$(cat "$OUT/_render_set.txt" 2>/dev/null || true)"
 [ -n "$SET" ] || { echo "no render set — run parity/stage_coverage.py first"; exit 1; }
 EXPECTED_SET="$OUT/_render_set.txt"
@@ -123,8 +133,25 @@ esac
 render_failed=""
 if [ "$render" = 1 ]; then
   ALL=()
+  playback=""
+  if [ -n "${NM_TD_INPUTS:-}" ]; then
+    playback="$("$PY" "$HERE/stage_coverage.py" --emit playback)" || exit 2
+    timestep="$("$PY" "$HERE/stage_coverage.py" --emit timestep)" || exit 2
+  fi
   for name in $SET; do
     is_accum "$name" && continue
+    case " $playback " in
+      *" $name "*)
+        rm -f "$OUT/$name.candidate.png"
+        if ! cp "$OUT/$name.golden.png" "$OUT/$name.f0008.golden.png" ||
+           ! NM_TD_EVOLVE_INPUTS="$NM_TD_INPUTS" NM_FRAMES=8 NM_SAMPLES=8 NM_TIMESTEP="$timestep" NM_WAIT=280 \
+             TOL=2.001 SSIM=0.98 bash "$HERE/evolve.sh" "$name" >"$OUT/$name.playback.log" 2>&1 ||
+           ! cp "$OUT/$name.f0008.candidate.png" "$OUT/$name.candidate.png"; then
+          render_failed="$render_failed $name"
+          render_reason="playback failed"
+        fi
+        continue ;;
+    esac
     case "$name" in synth3d_renderCubemap3d|synth3d_renderCubemapSurface) ;; *) ALL+=("$name") ;; esac
   done
   n=${#ALL[@]}; i=0
@@ -196,6 +223,9 @@ for name in $SET; do
   fi
   record_result "$name" REPORT "$report" "$TOL" "$SSIM"
 done
+if [ "$fail" -eq 0 ] && [ -n "${NM_TD_INPUTS:-}" ]; then
+  "$PY" "$HERE/stage_coverage.py" --verify "$EXPECTED_SET" || exit 1
+fi
 if ! "$PY" "$REPO/parity/write-ledger.py" --root "$REPO" --results "$RESULTS" \
      --expected-set "$EXPECTED_SET" --output "$LEDGER_PATH"; then
   echo "[FAIL] canonical ledger contains rejecting or incomplete evidence: $LEDGER_PATH"

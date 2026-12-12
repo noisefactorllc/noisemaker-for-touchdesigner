@@ -362,6 +362,80 @@ class FakeOutput:
 
 
 class PipelineAndRendererTests(unittest.TestCase):
+    def test_constant_and_advancing_simulation_time(self):
+        # SimulationClock.advance() at the default loop duration, starting at 0.25.
+        for dt, expected in ((0, [[150]] + [[]] * 7),
+                             (1 / 600, [[i] for i in range(150, 158)])):
+            with self.subTest(dt=dt):
+                pipeline = Pipeline(None, None)
+                backend = pipeline.backend
+                feedback = mock.Mock(lock=False, totalCooks=0)
+                writer = mock.Mock(lock=False, totalCooks=0)
+                backend._feedback = {"state": feedback}
+                backend.tex_top = {"state": writer}
+                backend.has_feedback = True
+                steps = []
+
+                def cook(force):
+                    if not writer.lock and not feedback.lock and not steps[-1]:
+                        steps[-1].append(round(backend.time * 600))
+                        writer.totalCooks += 1
+                        feedback.totalCooks += 1
+
+                pipeline.output = mock.Mock(cook=cook)
+                for tick in range(8):
+                    steps.append([])
+                    if tick:
+                        cook(force=False)  # TD may pull the network before onFrameStart.
+                    pipeline.set_time(0.25 + tick * dt)
+                    cook(force=True)
+                self.assertEqual(steps, expected)
+                self.assertEqual(backend.frame, writer.totalCooks - 1)
+                self.assertEqual(backend.delta_time, 1 / 600)
+                steps.append([])
+                pipeline.set_time(0.25 + 7 * dt + 1 / 600)
+                self.assertEqual(steps[-1], [158 if dt else 151])
+                self.assertEqual(backend.frame, writer.totalCooks - 1)
+
+    def test_simulation_hold_only_releases_its_own_cooked_writers(self):
+        pipeline = Pipeline(None, None)
+        backend = pipeline.backend
+        backend.has_feedback = True
+        active = mock.Mock(lock=False, totalCooks=1)
+        pinned = mock.Mock(lock=True, totalCooks=1)
+        unused = mock.Mock(lock=False, totalCooks=0)
+        backend._feedback = {"active": mock.Mock(), "pinned": mock.Mock(), "unused": None}
+        backend.tex_top = {"active": active, "pinned": pinned, "unused": unused}
+        states = []
+        pipeline.output = mock.Mock(cook=lambda force: states.append((active.lock, pinned.lock)))
+        pipeline.set_time(0.25)
+        pipeline.set_time(0.25 + 0.5 / 600)
+        self.assertTrue(active.lock)
+        pipeline.set_time(0.25 + 1 / 600)
+        self.assertEqual(states, [(False, True), (False, True)])
+        self.assertFalse(unused.lock)
+        self.assertTrue(pinned.lock)
+        self.assertEqual(backend.frame, 1)
+
+    def test_legacy_and_stateless_time_updates_keep_the_existing_frame(self):
+        for legacy, feedback in ((True, True), (False, False)):
+            with self.subTest(legacy=legacy):
+                pipeline = Pipeline(None, None)
+                backend = pipeline.backend
+                backend._legacy_1x = legacy
+                backend.has_feedback = feedback
+                pipeline.output = mock.Mock()
+                backend.frame = 6
+                backend.delta_time = 0
+                writer = mock.Mock(lock=False, totalCooks=1)
+                backend._feedback = {"state": mock.Mock()} if feedback else {}
+                backend.tex_top = {"state": writer}
+                pipeline.set_time(0.25)
+                pipeline.set_time(0.25)
+                self.assertFalse(writer.lock)
+                self.assertEqual((backend.frame, backend.delta_time), (6, 0))
+                pipeline.output.cook.assert_not_called()
+
     def test_pipeline_rebinds_in_place_when_automated_repeat_changes(self):
         pipeline = Pipeline.__new__(Pipeline)
         pipeline._time = 0

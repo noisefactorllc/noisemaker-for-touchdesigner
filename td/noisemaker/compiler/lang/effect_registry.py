@@ -41,7 +41,7 @@ _PIPELINE_INPUTS = frozenset([
 class ParamDef:
     """The op param spec the Validator iterates (reference/02 §5.5)."""
     __slots__ = ('name', 'type', 'default', 'has_min', 'min', 'has_max', 'max',
-                 'uniform', 'enum', 'enum_path', 'choices', 'default_from')
+                 'uniform', 'enum', 'enum_path', 'choices', 'default_from', 'inherits_seed')
 
     def __init__(self):
         self.name = None
@@ -56,6 +56,7 @@ class ParamDef:
         self.enum_path = None
         self.choices = None      # dict name->value, or None
         self.default_from = None
+        self.inherits_seed = False
 
 
 class OpSpec:
@@ -351,6 +352,7 @@ class EffectRegistry:
 
                 pd = ParamDef()
                 pd.name = key
+                pd.inherits_seed = g.get('inheritsSeed') is True
                 pd.type = 'color' if gtype == 'vec4' else gtype  # vec4->color is the ONLY rewrite
                 pd.default = g.get('default')
                 pd.uniform = _str(g, 'uniform')

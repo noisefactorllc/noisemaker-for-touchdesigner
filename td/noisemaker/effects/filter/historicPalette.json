@@ -35,7 +35,30 @@
         "renaissance": 18,
         "surrealism": 19,
         "ukiyoe": 20
-      }
+      },
+      "displayOrder": [
+        "aboriginalDot",
+        "abstractExpressionism",
+        "artDeco",
+        "artNouveau",
+        "bauhaus",
+        "caveArt",
+        "chineseInk",
+        "dutchGoldenAge",
+        "fauvism",
+        "impressionism",
+        "indianMiniature",
+        "islamicGeometric",
+        "kenteCloth",
+        "maoriCarving",
+        "mexicanMuralism",
+        "minimalism",
+        "persianMiniature",
+        "popArt",
+        "renaissance",
+        "surrealism",
+        "ukiyoe"
+      ]
     },
     "rotation": {
       "type": "float",
@@ -48,7 +71,7 @@
       }
     },
     "offset": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "uniform": "offset",
       "min": 0,
@@ -89,5 +112,7 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search filter, synth\n\nnoise(ridges: true, colorMode: mono)\n.historicPalette()\n.write(o0)"
+  "defaultProgram": "search filter, synth\n\nnoise(ridges: true, colorMode: mono)\n.historicPalette()\n.write(o0)",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

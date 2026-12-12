@@ -28,7 +28,24 @@
         "horizontal": 12,
         "vertical": 13,
         "speckle": 14
-      }
+      },
+      "displayOrder": [
+        "canvas",
+        "clumped",
+        "contrasty",
+        "crosshatch",
+        "enlarged",
+        "halftone",
+        "horizontal",
+        "paper",
+        "regular",
+        "soft",
+        "speckle",
+        "sprinkles",
+        "stippled",
+        "stucco",
+        "vertical"
+      ]
     },
     "alpha": {
       "type": "float",
@@ -84,5 +101,8 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search filter, synth\n\nsolid(color: #d1d1d1)\n  .texture(alpha: 0.75)\n  .write(o0)"
+  "defaultProgram": "search filter, synth\n\nsolid(color: #d1d1d1)\n  .texture(alpha: 0.75)\n  .write(o0)",
+  "tiling": "overlap",
+  "samplingRadius": 1,
+  "loopLevel": "exact"
 }

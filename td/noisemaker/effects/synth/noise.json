@@ -52,9 +52,13 @@
       "slot": 3,
       "components": "y"
     },
-    "colorMode": {
+    "hueRotation": {
       "slot": 3,
       "components": "z"
+    },
+    "hueRange": {
+      "slot": 3,
+      "components": "w"
     },
     "tileOffset": {
       "slot": 4,
@@ -80,7 +84,18 @@
         "bSpline4x4": 6,
         "simplex": 10,
         "sine": 11
-      }
+      },
+      "displayOrder": [
+        "constant",
+        "linear",
+        "hermite",
+        "catmullRom3x3",
+        "catmullRom4x4",
+        "bSpline3x3",
+        "bSpline4x4",
+        "simplex",
+        "sine"
+      ]
     },
     "octaves": {
       "type": "int",
@@ -145,7 +160,29 @@
         "noise": 300,
         "rings": 400,
         "sine": 410
-      }
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Misc:",
+        "noise",
+        "rings",
+        "sine"
+      ]
     },
     "loopScale": {
       "type": "float",
@@ -165,11 +202,28 @@
     "colorMode": {
       "type": "int",
       "default": 1,
-      "uniform": "colorMode",
+      "define": "COLOR_MODE",
       "choices": {
         "mono": 0,
-        "rgb": 1
+        "rgb": 1,
+        "srgb": 2,
+        "oklab": 3,
+        "hsv": 4
       }
+    },
+    "hueRotation": {
+      "type": "float",
+      "default": 179,
+      "uniform": "hueRotation",
+      "min": 0,
+      "max": 360
+    },
+    "hueRange": {
+      "type": "float",
+      "default": 25,
+      "uniform": "hueRange",
+      "min": 0,
+      "max": 100
     }
   },
   "passes": [
@@ -182,5 +236,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

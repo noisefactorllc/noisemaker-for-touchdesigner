@@ -1,6 +1,6 @@
 {
   "name": "CellRefract",
-  "namespace": "classicNoisedeck",
+  "namespace": "filter",
   "func": "cellRefract",
   "starter": false,
   "tags": [
@@ -106,7 +106,22 @@
         "shadow": 6,
         "sharpen": 7,
         "sobel": 8
-      }
+      },
+      "displayOrder": [
+        "none",
+        "blur",
+        "derivatives",
+        "derivDivide",
+        "edge",
+        "emboss",
+        "litEdge",
+        "outline",
+        "pixels",
+        "posterize",
+        "shadow",
+        "sharpen",
+        "sobel"
+      ]
     },
     "effectWidth": {
       "type": "int",
@@ -115,6 +130,10 @@
       "min": 0,
       "max": 10
     }
+  },
+  "drawKeys": {
+    "op": "classicNoisedeck.cellRefract",
+    "params": {}
   },
   "passes": [
     {
@@ -128,5 +147,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input sampling by resolution-proportional UV refraction offsets",
+  "loopLevel": "exact"
 }

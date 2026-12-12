@@ -31,7 +31,7 @@
       "zero": 0
     },
     "rotation": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "uniform": "rotation",
       "min": -180,
@@ -55,5 +55,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

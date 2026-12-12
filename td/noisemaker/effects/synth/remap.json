@@ -1217,10 +1217,11 @@
       "min": 0,
       "max": 1
     },
-    "zone0_tex": {
+    "zone0Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone0_active"
+      "colorModeUniform": "zone0_active",
+      "unset": "own"
     },
     "zone0_count": {
       "type": "int",
@@ -1566,10 +1567,11 @@
       ],
       "uniform": "zone0_v31"
     },
-    "zone1_tex": {
+    "zone1Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone1_active"
+      "colorModeUniform": "zone1_active",
+      "unset": "own"
     },
     "zone1_count": {
       "type": "int",
@@ -1915,10 +1917,11 @@
       ],
       "uniform": "zone1_v31"
     },
-    "zone2_tex": {
+    "zone2Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone2_active"
+      "colorModeUniform": "zone2_active",
+      "unset": "own"
     },
     "zone2_count": {
       "type": "int",
@@ -2264,10 +2267,11 @@
       ],
       "uniform": "zone2_v31"
     },
-    "zone3_tex": {
+    "zone3Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone3_active"
+      "colorModeUniform": "zone3_active",
+      "unset": "own"
     },
     "zone3_count": {
       "type": "int",
@@ -2613,10 +2617,11 @@
       ],
       "uniform": "zone3_v31"
     },
-    "zone4_tex": {
+    "zone4Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone4_active"
+      "colorModeUniform": "zone4_active",
+      "unset": "own"
     },
     "zone4_count": {
       "type": "int",
@@ -2962,10 +2967,11 @@
       ],
       "uniform": "zone4_v31"
     },
-    "zone5_tex": {
+    "zone5Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone5_active"
+      "colorModeUniform": "zone5_active",
+      "unset": "own"
     },
     "zone5_count": {
       "type": "int",
@@ -3311,10 +3317,11 @@
       ],
       "uniform": "zone5_v31"
     },
-    "zone6_tex": {
+    "zone6Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone6_active"
+      "colorModeUniform": "zone6_active",
+      "unset": "own"
     },
     "zone6_count": {
       "type": "int",
@@ -3660,10 +3667,11 @@
       ],
       "uniform": "zone6_v31"
     },
-    "zone7_tex": {
+    "zone7Tex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "zone7_active"
+      "colorModeUniform": "zone7_active",
+      "unset": "own"
     },
     "zone7_count": {
       "type": "int",
@@ -4010,19 +4018,32 @@
       "uniform": "zone7_v31"
     }
   },
+  "drawKeys": {
+    "op": "synth.remap",
+    "params": {
+      "zone0Tex": "zone0_tex",
+      "zone1Tex": "zone1_tex",
+      "zone2Tex": "zone2_tex",
+      "zone3Tex": "zone3_tex",
+      "zone4Tex": "zone4_tex",
+      "zone5Tex": "zone5_tex",
+      "zone6Tex": "zone6_tex",
+      "zone7Tex": "zone7_tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "remap",
       "inputs": {
-        "zone0_tex": "zone0_tex",
-        "zone1_tex": "zone1_tex",
-        "zone2_tex": "zone2_tex",
-        "zone3_tex": "zone3_tex",
-        "zone4_tex": "zone4_tex",
-        "zone5_tex": "zone5_tex",
-        "zone6_tex": "zone6_tex",
-        "zone7_tex": "zone7_tex"
+        "zone0_tex": "zone0Tex",
+        "zone1_tex": "zone1Tex",
+        "zone2_tex": "zone2Tex",
+        "zone3_tex": "zone3Tex",
+        "zone4_tex": "zone4Tex",
+        "zone5_tex": "zone5Tex",
+        "zone6_tex": "zone6Tex",
+        "zone7_tex": "zone7Tex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -4030,5 +4051,17 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search synth\n\nnoise(ridges: true).write(o1)\nperlin(scale: 50).write(o2)\n\nremap(bgColor: #336699, bgAlpha: 1, zoneCount: 8, smoothEdge: 0.1,\n  zone0_tex: read(o1), zone0_count: 4, zone0_v0: [0.2, 0.44, 0.04, 0.46], zone0_v1: [0.06, 0.06, 0.22, 0.04],\n  zone1_tex: read(o2), zone1_count: 4, zone1_v0: [0.46, 0.44, 0.28, 0.44], zone1_v1: [0.28, 0.06, 0.46, 0.06],\n  zone2_tex: read(o1), zone2_count: 4, zone2_v0: [0.72, 0.44, 0.52, 0.42], zone2_v1: [0.5, 0.06, 0.7, 0.08],\n  zone3_tex: read(o2), zone3_count: 4, zone3_v0: [0.92, 0.44, 0.76, 0.46], zone3_v1: [0.78, 0.06, 0.94, 0.04],\n  zone4_tex: read(o1), zone4_count: 4, zone4_v0: [0.22, 0.94, 0.04, 0.94], zone4_v1: [0.04, 0.56, 0.22, 0.56],\n  zone5_tex: read(o2), zone5_count: 4, zone5_v0: [0.48, 0.94, 0.28, 0.92], zone5_v1: [0.26, 0.56, 0.46, 0.58],\n  zone6_tex: read(o1), zone6_count: 4, zone6_v0: [0.68, 0.94, 0.52, 0.96], zone6_v1: [0.54, 0.56, 0.7, 0.54],\n  zone7_tex: read(o2), zone7_count: 4, zone7_v0: [0.94, 0.94, 0.76, 0.94], zone7_v1: [0.76, 0.56, 0.94, 0.56]\n).write(o0)\nrender(o0)"
+  "defaultProgram": "search synth\n\nnoise(ridges: true).write(o1)\nperlin(scale: 50).write(o2)\n\nremap(bgColor: #336699, bgAlpha: 1, zoneCount: 8, smoothEdge: 0.1,\n  zone0Tex: read(o1), zone0_count: 4, zone0_v0: [0.2, 0.44, 0.04, 0.46], zone0_v1: [0.06, 0.06, 0.22, 0.04],\n  zone1Tex: read(o2), zone1_count: 4, zone1_v0: [0.46, 0.44, 0.28, 0.44], zone1_v1: [0.28, 0.06, 0.46, 0.06],\n  zone2Tex: read(o1), zone2_count: 4, zone2_v0: [0.72, 0.44, 0.52, 0.42], zone2_v1: [0.5, 0.06, 0.7, 0.08],\n  zone3Tex: read(o2), zone3_count: 4, zone3_v0: [0.92, 0.44, 0.76, 0.46], zone3_v1: [0.78, 0.06, 0.94, 0.04],\n  zone4Tex: read(o1), zone4_count: 4, zone4_v0: [0.22, 0.94, 0.04, 0.94], zone4_v1: [0.04, 0.56, 0.22, 0.56],\n  zone5Tex: read(o2), zone5_count: 4, zone5_v0: [0.48, 0.94, 0.28, 0.92], zone5_v1: [0.26, 0.56, 0.46, 0.58],\n  zone6Tex: read(o1), zone6_count: 4, zone6_v0: [0.68, 0.94, 0.52, 0.96], zone6_v1: [0.54, 0.56, 0.7, 0.54],\n  zone7Tex: read(o2), zone7_count: 4, zone7_v0: [0.94, 0.94, 0.76, 0.94], zone7_v1: [0.76, 0.56, 0.94, 0.56]\n).write(o0)\nrender(o0)",
+  "paramAliases": {
+    "zone0_tex": "zone0Tex",
+    "zone1_tex": "zone1Tex",
+    "zone2_tex": "zone2Tex",
+    "zone3_tex": "zone3Tex",
+    "zone4_tex": "zone4Tex",
+    "zone5_tex": "zone5Tex",
+    "zone6_tex": "zone6Tex",
+    "zone7_tex": "zone7Tex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

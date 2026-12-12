@@ -8,9 +8,10 @@
   ],
   "description": "Split/wipe between two inputs",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "invert": {
       "type": "int",
@@ -52,13 +53,19 @@
       "zero": 0
     }
   },
+  "drawKeys": {
+    "op": "mixer.split",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "split",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -66,5 +73,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(seed: 2, ridges: true)\n.split(tex: read(o0), softness: 1)\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(seed: 2, ridges: true)\n.split(blendTex: read(o0), softness: 1)\n.write(o1)",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

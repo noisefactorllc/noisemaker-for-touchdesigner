@@ -19,6 +19,7 @@ Coverage:
     `drawMode:"points"` scatter via a Geometry COMP + GLSL MAT + Render TOP; std140 UBO effects
     (remap) via the Arrays page; cross-frame surface feedback via surface_manager.
 """
+import math
 import os
 import re
 
@@ -150,6 +151,11 @@ class TDBackend:
         self.time = time                           # normalized 0..1 baked into engine uniforms
         self.external_state = external_state or {}
         self.surfaces = surface_manager            # optional SurfaceManager for feedback
+        self.frame = 0
+        self.delta_time = 0.0
+        self._simulation_tick = None
+        self._held_writers = []
+        self.mesh_vertex_counts = {}
         self.tex_top = {}                          # texId -> producing TOP (LAST writer so far)
         self.ops = []                              # everything we created (for teardown)
         self.warnings = []
@@ -183,6 +189,18 @@ class TDBackend:
 
     def state_keys_of(self, step_index):
         return self._graph.state_keys_of(step_index) if self._graph is not None else None
+
+    def _submission_uniforms(self, p, resolved):
+        """Convert only the renderers whose shaders take rotation in radians."""
+        if (self._legacy_1x or getattr(p, 'namespace', None) != 'render' or
+                p.func not in ('renderLandscape3d', 'pointsRender', 'pointsBillboardRender')):
+            return resolved
+        degrees = resolved.get('rotation')
+        if isinstance(degrees, (list, tuple)):
+            return dict(resolved, rotation=[v * math.pi / 180 for v in degrees])
+        if isinstance(degrees, (int, float)):
+            return dict(resolved, rotation=degrees * math.pi / 180)
+        return resolved
 
     def _load_effect_frag(self, p, graph):
         """Load the TD `.frag` source for pass `p` from the active edition (isolated legacy_1x or rolling)."""
@@ -220,7 +238,7 @@ class TDBackend:
                 continue
             if p.is_blit:
                 self._build_blit(p, graph)
-            elif p.is_scatter:
+            elif p.is_scatter or p.draw_mode == 'triangles':
                 self._build_points(p, graph)
             else:
                 # Iteration k reads iteration k-1 through tex_top. Automated counts pre-build the
@@ -368,12 +386,37 @@ class TDBackend:
                 'op': selector, 'pass': p, 'stage_count': len(stages),
             })
 
+    def step_simulation(self, normalized_time, external_state, output):
+        """Cook at most one feedback step per tick of the default loop."""
+        # The reference advances at 60 Hz over a ten-second loop.
+        steps_per_loop = 600
+        tick = math.floor(normalized_time * steps_per_loop + 1e-6)
+        if tick == self._simulation_tick:
+            self.refresh_uniforms(normalized_time, external_state)
+            return
+        for writer in self._held_writers:
+            writer.lock = False
+        self._held_writers.clear()
+        self.frame = 0 if self._simulation_tick is None else self.frame + 1
+        self.delta_time = 1 / steps_per_loop
+        self.refresh_uniforms(normalized_time, external_state)
+        output.cook(force=True)
+        # TD can pull the network before the next time callback. A lock
+        # applied only when that callback sees a repeated tick is too late.
+        for key in self._feedback:
+            writer = self.tex_top.get(key)
+            if writer is not None and writer.totalCooks and not writer.lock:
+                writer.lock = True
+                self._held_writers.append(writer)
+        self._simulation_tick = tick
+
     def refresh_uniforms(self, normalized_time, external_state=None):
         """Re-evaluate descriptor uniforms and bind the complete declared uniform sets."""
         self.time = float(normalized_time)
         if external_state is not None:
             self.external_state = external_state
-        engine = engine_uniforms(self.width, self.height, self.time)
+        engine = engine_uniforms(self.width, self.height, self.time, frame=self.frame,
+                                 delta_time=self.delta_time)
         resolved_cache = {}
 
         def resolved_for(record):
@@ -389,7 +432,7 @@ class TDBackend:
         for record in self._dynamic_uniforms:
             resolved = resolved_for(record)
             merged = dict(engine) if record['engine'] else {}
-            merged.update(resolved)
+            merged.update(self._submission_uniforms(record['pass'], resolved))
             bound = record['bound']
             bound.clear()
             bound.update({key: value for key, value in merged.items()
@@ -615,7 +658,7 @@ class TDBackend:
                 p.uniforms, p.uniform_specs, self.time, self.external_state,
                 legacy_1x=self._legacy_1x)
         merged = dict(engine_uniforms(self.width, self.height, self.time))
-        merged.update(resolved_uniforms)
+        merged.update(self._submission_uniforms(p, resolved_uniforms))
         declared = uniform_binder.declared_uniform_names(frag)
         bound = {k: v for k, v in merged.items() if k in declared}
         uniform_binder.bind_uniforms(g, bound)
@@ -778,32 +821,54 @@ class TDBackend:
             p.uniforms, p.uniform_specs, self.time, self.external_state,
             legacy_1x=self._legacy_1x)
         is_volume = 'stateTex1' in p.inputs
-        xyz_id = p.inputs.get('xyzTex') or p.inputs.get('stateTex1')
-        rgba_id = p.inputs.get('rgbaTex') or p.inputs.get('stateTex2')
-        xyz = self._resolve_read(xyz_id) if xyz_id else None
-        rgba = self._resolve_read(rgba_id) if rgba_id else None
-        if xyz is None or rgba is None:
-            self._warn('points %s: unresolved agent state (xyz=%s rgba=%s) — skipped' % (
-                p.id, xyz_id, rgba_id))
-            return
-        # stateSize = the agent grid width (xyz texture width).
-        ss = None
-        rw = self._tex_res.get(xyz_id)
-        if rw and rw[0]:
-            ss = int(rw[0])
-        if not ss:
+        mesh = p.draw_mode == 'triangles'
+        material = not self._legacy_1x and not is_volume and p.namespace and p.func
+        if mesh and (not material or (p.namespace, p.func) != ('render', 'meshRender')):
+            raise ValueError('unsupported triangle pass: %s' % p.id)
+        if material:
+            path = os.path.join(self.shaders_root, p.namespace, p.func, p.prog_name)
+            defines = _defines_for_pass(p)
+            with open(path + '.vert.glsl', encoding='utf-8') as vertex:
+                vsrc = _assemble_effect_source(vertex.read(), defines)
+            with open(path + '.frag.glsl', encoding='utf-8') as pixel:
+                fsrc = _assemble_effect_source(pixel.read(), defines)
+            names = re.findall(r'\buniform\s+sampler2D\s+(\w+)\s*;', vsrc + '\n' + fsrc)
+            samplers = {}
+            for name in names:
+                texture = p.inputs.get(name)
+                top = self._resolve_read(texture) if texture and texture != 'none' else None
+                if top is None and name not in ('spriteTex', 'spriteMeanTex', 'orderTex'):
+                    raise ValueError('missing %s input for %s' % (name, p.id))
+                samplers[name] = top if top is not None else self._default_input_top()
+            primary = names[0]
+            xyz_id = p.inputs[primary]
+            xyz = samplers[primary]
+        else:
+            xyz_id = p.inputs.get('xyzTex') or p.inputs.get('stateTex1')
+            rgba_id = p.inputs.get('rgbaTex') or p.inputs.get('stateTex2')
+            xyz = self._resolve_read(xyz_id) if xyz_id else None
+            rgba = self._resolve_read(rgba_id) if rgba_id else None
+            if xyz is None or rgba is None:
+                self._warn('points %s: unresolved agent state (xyz=%s rgba=%s) — skipped' % (
+                    p.id, xyz_id, rgba_id))
+                return
+            samplers = {'xyzTex': xyz, 'rgbaTex': rgba}
+            vsrc, fsrc = deposit_shaders.shaders_for('points3d' if is_volume else p.draw_mode)
+            if p.draw_mode == 'billboards':
+                vsrc = '#define BLUR_LAYER %d\n' % int(_defines_for_pass(p).get('BLUR_LAYER', 0)) + vsrc
+                for name in ('spriteTex', 'orderTex', 'spriteMeanTex'):
+                    samplers[name] = self._resolve_read(p.inputs.get(name)) or self._default_input_top()
+        dims = self._tex_res.get(xyz_id)
+        if not dims or not all(dims):
             try:
-                ss = int(xyz.par.resolutionw.eval())
+                dims = (int(xyz.par.resolutionw.eval()), int(xyz.par.resolutionh.eval()))
             except Exception:
-                ss = None
-        if not ss:
-            for k, v in resolved_uniforms.items():
-                if k.startswith('stateSize') and v:
-                    ss = int(v)
-                    break
-        if not ss:
-            self._warn('points %s: could not resolve stateSize — skipped' % p.id)
-            return
+                size = next((int(v) for k, v in resolved_uniforms.items()
+                             if k.startswith('stateSize') and v), None)
+                dims = (size, size)
+        if not all(dims):
+            raise ValueError('missing draw dimensions for %s' % p.id)
+        ss, rows = map(int, dims)
 
         trail_id = p.outputs.get('fragColor') or next(iter(p.outputs.values()), None)
         spec = graph.spec_for(trail_id)
@@ -821,7 +886,25 @@ class TDBackend:
         self.ops.append(geo)
         for _c in list(geo.children):             # a fresh Geo COMP ships a default torus1 SOP
             _try(lambda _c=_c: _c.destroy())
-        if p.draw_mode == 'billboards':
+        if mesh:
+            # A single instanced triangle. The x coordinate indexes each corner
+            # into the packed, de-indexed mesh textures.
+            count = self.mesh_vertex_counts.get(xyz_id, ss * rows)
+            if count < 3 or count % 3 or count > ss * rows:
+                raise ValueError('invalid mesh vertex count')
+            script = geo.create(_td('textDAT'), tag + '_corners')
+            script.text = ("def onCook(op):\n"
+                           "    op.clear()\n"
+                           "    tri = op.appendPoly(3, closed=True, addPoints=True)\n"
+                           "    for i in range(3):\n"
+                           "        tri[i].point.P = (i, int(i == 1), 0)\n")
+            tri = geo.create(_td('scriptSOP'), tag + '_tri')
+            tri.par.callbacks = script
+            geo.par.instancing = True
+            geo.par.instancecountmode = 'manual'
+            geo.par.numinstances = count // 3
+            renderables = ((tri, True),)
+        elif p.draw_mode == 'billboards':
             # The reference draws one screen-space QUAD (two triangles) per agent. Instance a
             # corner-at-+-1 rectangle once per agent; TDInstanceID() is the reference's
             # gl_VertexID / 6 and TDPos() the quad corner, so coverage and sprite UVs match exactly.
@@ -834,7 +917,7 @@ class TDBackend:
             renderables = ((quad, True),)
         else:
             grid = geo.create(_td('gridSOP'), tag + '_grid')
-            for _p, _v in (('rows', ss), ('cols', ss), ('sizex', 2), ('sizey', 2), ('orient', 'xy')):
+            for _p, _v in (('rows', rows), ('cols', ss), ('sizex', 2), ('sizey', 2), ('orient', 'xy')):
                 _try(lambda _p=_p, _v=_v: setattr(grid.par, _p, _v))
             conv = geo.create(_td('convertSOP'), tag + '_conv')
             conv.inputConnectors[0].connect(grid)
@@ -845,11 +928,6 @@ class TDBackend:
             for _f in ('render', 'display'):
                 _try(lambda _o=_o, _f=_f, _r=_r: setattr(_o, _f, _r))
 
-        # -- material: the deposit vertex/pixel shader (flow3d -> 3D volume-atlas variant) --
-        vsrc, fsrc = deposit_shaders.shaders_for('points3d' if is_volume else p.draw_mode)
-        if p.draw_mode == 'billboards':
-            # depositDefocus clones compile with BLUR_LAYER 1, every other deposit with 0.
-            vsrc = '#define BLUR_LAYER %d\n' % int(_defines_for_pass(p).get('BLUR_LAYER', 0)) + vsrc
         mat = self.parent.create(_td('glslMAT'), tag + '_mat')
         self.ops.append(mat)
         vdat = self.parent.create(_td('textDAT'), tag + '_vert')
@@ -860,25 +938,9 @@ class TDBackend:
         _try(lambda: setattr(mat.par, 'glslversion', '4.60'))
         mat.par.vdat = vdat
         mat.par.pdat = pdat
-        _try(lambda: setattr(mat.par, 'sampler0name', 'xyzTex'))
-        _try(lambda: setattr(mat.par, 'sampler0top', xyz))
-        _try(lambda: setattr(mat.par, 'sampler1name', 'rgbaTex'))
-        _try(lambda: setattr(mat.par, 'sampler1top', rgba))
-        if p.draw_mode == 'billboards':            # spriteTex must be bound even if shapeMode != 0
-            sprite = self._resolve_read(p.inputs.get('spriteTex')) or self._default_input_top()
-            _try(lambda: setattr(mat.par, 'sampler2name', 'spriteTex'))
-            _try(lambda s=sprite: setattr(mat.par, 'sampler2top', s))
-            # orderTex (reference 0ed489ec): depthKeys+depthMerge's back-to-front agent order,
-            # read by the BLEND_MODE==1 reindex in BILLBOARD_VERT. Bound even for additive-mode
-            # clones (harmless — that branch never executes when blendMode!=1).
-            order = self._resolve_read(p.inputs.get('orderTex')) or self._default_input_top()
-            _try(lambda: setattr(mat.par, 'sampler3name', 'orderTex'))
-            _try(lambda s=order: setattr(mat.par, 'sampler3top', s))
-            # spriteMeanTex: the aperture-defocus kernel's mean sprite coverage (5x5 rgba32f).
-            sprite_mean = (self._resolve_read(p.inputs.get('spriteMeanTex'))
-                           or self._default_input_top())
-            _try(lambda: setattr(mat.par, 'sampler4name', 'spriteMeanTex'))
-            _try(lambda s=sprite_mean: setattr(mat.par, 'sampler4top', s))
+        for slot, (name, top) in enumerate(samplers.items()):
+            setattr(mat.par, 'sampler%dname' % slot, name)
+            setattr(mat.par, 'sampler%dtop' % slot, top)
         # Deposit blend from the pass spec: True -> additive ONE/ONE (default), or an explicit
         # factor pair like ['ONE','ONE_MINUS_SRC_ALPHA'] (premultiplied OVER, pointsBillboardRender
         # alpha mode). Map reference GL factor names -> TD MAT blend enum values. blendop stays 'add'
@@ -886,16 +948,20 @@ class TDBackend:
         factors = p.blend_factors or ("ONE", "ONE")
         srcf = _BLEND_FACTOR_MAP.get(factors[0], 'one')
         dstf = _BLEND_FACTOR_MAP.get(factors[1], 'one')
-        for _p, _v in (('blending', True), ('srcblend', srcf), ('destblend', dstf),
-                       ('blendop', 'add'), ('depthtest', False), ('depthwriting', False)):
+        for _p, _v in (('blending', not mesh), ('srcblend', srcf), ('destblend', dstf),
+                       ('blendop', 'add'), ('depthtest', mesh), ('depthwriting', mesh)):
             _try(lambda _p=_p, _v=_v: setattr(mat.par, _p, _v))
+        if mesh:
+            # Match the WebGL effect pass, including coincident triangle depths.
+            mat.par.cullface = 'backfaces'
+            mat.par.depthfunc = 'less'
         declared = uniform_binder.declared_uniform_names(vsrc + '\n' + fsrc)
         # Reference 0ed489ec's perspective viewMode needs the engine-global `resolution` (aspect
         # correction) — no prior deposit shader declared an engine global, so this merge (already
         # standard for every other GLSL TOP pass, see engine_uniforms() call above) was never
         # needed here before.
         merged = dict(engine_uniforms(self.width, self.height, self.time))
-        merged.update(resolved_uniforms)
+        merged.update(self._submission_uniforms(p, resolved_uniforms))
         bound = {k: v for k, v in merged.items() if k in declared}
         uniform_binder.bind_uniforms(mat, bound)
         self._effect_uniforms.append((mat, bound))
@@ -924,7 +990,7 @@ class TDBackend:
             _try(lambda _p=_p, _v=_v: setattr(rnd.par, _p, _v))
         _try(lambda: setattr(rnd.par, 'antialias', 'aa1'))   # aa1 = 1x (off); '1' selects index 1 = aa2
 
-        over = tuple(factors) == ('ONE', 'ONE_MINUS_SRC_ALPHA')
+        over = mesh or tuple(factors) == ('ONE', 'ONE_MINUS_SRC_ALPHA')
         out = rnd if prior is None else self._add_top(prior, rnd, tag + '_acc', tw, th, fmt, over=over)
         self._prog_tops.setdefault(p.prog_name, []).append(rnd)
         self._tex_res[trail_id] = (tw, th)

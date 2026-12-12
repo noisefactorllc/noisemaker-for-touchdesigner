@@ -94,5 +94,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": 1,
+  "loopLevel": "exact"
 }

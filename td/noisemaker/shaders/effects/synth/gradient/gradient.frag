@@ -23,6 +23,12 @@ uniform float speed;
 out vec4 fragColor;
 
 #define PI 3.14159265359
+
+float nmPolarAngle(float y, float x) {
+    if (x == 0.0 || y == 0.0) return atan(y, x);
+    float angle = atan(y / x);
+    return x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle;
+}
 #define TAU 6.28318530718
 
 vec2 rotate2D(vec2 st, float angle) {
@@ -134,7 +140,7 @@ void nm_main() {
 
     if (gradientType == 0) {
         // Conic/angular gradient
-        float a = atan(rotatedCentered.y, rotatedCentered.x);
+        float a = nmPolarAngle(rotatedCentered.y, rotatedCentered.x);
         t = (a + PI) / TAU;
         t = fract(t * float(repeat) + timeOffset);
         color = blendColors(t);
@@ -176,7 +182,7 @@ void nm_main() {
         color = blendColors(t);
     } else if (gradientType == 6) {
         // Spiral gradient - angle + distance
-        float a = atan(rotatedCentered.y, rotatedCentered.x);
+        float a = nmPolarAngle(rotatedCentered.y, rotatedCentered.x);
         float dist = length(centered);
         t = fract(a / TAU + dist * 2.0);
         t = fract(t * float(repeat) + timeOffset);

@@ -44,32 +44,50 @@ function parseArgs (argv) {
 }
 
 // Drive the demo to load one DSL and read back o0 as linear-quantised RGBA8 top-down.
-async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 0, veltex = null) {
+async function renderOne (page, dsl, size, time, lastId, frames, timestep, veltex, graph, bindings, bundle) {
   const baselineId = lastId
-  await page.evaluate((src) => {
-    const ed = document.getElementById('dsl-editor'); const run = document.getElementById('dsl-run-btn')
-    ed.value = src; ed.dispatchEvent(new Event('input', { bubbles: true })); run.click()
-  }, dsl)
-  // Wait until OUR DSL has actually compiled and SETTLED. A bare `graph.id !==
-  // base` check races: on load the demo runs its own default DSL and recompiles
-  // it, which bumps graph.id BEFORE our reactionDiffusion/etc. graph lands — so a
-  // naive id-change check returns while the live pipeline still holds the default
-  // graph (and its RAF-warmed sim). We therefore wait for: (a) no error in
-  // status, (b) the status reports a successful "compiled" of the new effect,
-  // (c) compilation finished (isCompiling===false), and (d) the graph id is
-  // stable across two consecutive polls (no recompile in flight). Together these
-  // guarantee the graph we then clear+render is OUR DSL, not the default.
+  const effects = graph.passes.filter(p => p.namespace && p.func).map(p => p.namespace + '/' + p.func)
+  // Use the demo's dependency resolver without asking for live microphone or MIDI devices.
+  await page.evaluate(async ({ dsl, effects, bundle, size }) => {
+    let r = window.__noisemakerCanvasRenderer
+    window.__noisemakerSetPaused(true)
+    r.stop()
+    if (bundle) {
+      // The page receives plain data. Restore the renderer's lifecycle methods.
+      const { Effect } = await import('/shaders/src/runtime/effect.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const CanvasRenderer = r.constructor
+      r = new CanvasRenderer({
+        canvas, width: size, height: size, basePath: '/shaders', preferWebGPU: false,
+        legacyShadersProvider: { '1': {
+          manifest: bundle.manifest,
+          loadEffect (id) {
+            if (!Object.hasOwn(bundle.effects, id)) throw new Error('Missing host effect: ' + id)
+            return new Effect(bundle.effects[id])
+          }
+        } }
+      })
+      await r.loadManifest()
+      window.__noisemakerCanvasRenderer = r
+    } else {
+      const { extractEffectNamesFromDsl } = await import('./lib/demo-ui.js')
+      const names = extractEffectNamesFromDsl(dsl, r.manifest).map(e => e.effectId)
+      const ids = [...new Set([...names, ...effects])].filter(id => r.manifest[id] && !r.loadedEffects.has(id))
+      if (ids.length) await r.loadEffects(ids)
+    }
+    await r.compile(dsl)
+    if (!r.pipeline?.graph || r.pipeline.isCompiling) throw new Error('DSL did not compile')
+    if (bundle && r.pipeline.graph.shaders !== '1') throw new Error('Renderer did not select shaders 1')
+    window.__noisemakerRenderingPipeline = r.pipeline
+    window.__nmExpectedGraph = r.pipeline.graph
+  }, { dsl, effects, bundle, size })
   await page.waitForFunction((base) => {
-    const s = (document.getElementById('status')?.textContent || '').toLowerCase()
-    if (s.includes('error') || s.includes('failed')) throw new Error('DSL compile failed: ' + document.getElementById('status')?.textContent)
     const p = window.__noisemakerRenderingPipeline
-    if (!(p && p.graph && p.graph.id !== base && p.isCompiling === false)) return false
-    if (!s.includes('compiled')) return false
-    // Require the graph id to hold steady across two polls so we don't capture a
-    // transient default graph mid-recompile.
-    if (window.__nmStableId === p.graph.id) { window.__nmStableCount = (window.__nmStableCount || 0) + 1 }
-    else { window.__nmStableId = p.graph.id; window.__nmStableCount = 0 }
-    return window.__nmStableCount >= 1
+    if (!(p && p.graph === window.__nmExpectedGraph && p.graph.id !== base && p.isCompiling === false)) return false
+    if (window.__nmStableId === p.graph.id) return true
+    window.__nmStableId = p.graph.id
+    return false
   }, baselineId, { timeout: STATUS_TIMEOUT })
   // DETERMINISM STEP 1 — STOP the free-running RAF loop. The demo starts an
   // animation loop on load and on every recompile; while it runs it advances the
@@ -98,7 +116,7 @@ async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 
   // Together these make the golden the SAME clean N-frames-from-zero render the
   // Unity side does, and removes the warm-up pollution + cross-effect leakage that
   // made stateful goldens bimodal.
-  await page.evaluate(({ t, frames, ts }) => {
+  await page.evaluate(async ({ t, frames, ts, bindings, stepped }) => {
     const p = window.__noisemakerRenderingPipeline
     if (window.__noisemakerSetPausedTime) window.__noisemakerSetPausedTime(t)
     if (p) {
@@ -113,8 +131,10 @@ async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 
       // bimodal golden). A freshly-Init'd Unity pipeline starts with every
       // texture zeroed; reproduce that by clearing the whole backend registry.
       const backend = p.backend
+      await p.whenAsyncInitsSettled?.()
+      const overlays = new Set(p.graph.passes.flatMap(pass => pass.inputs?.overlayTex ? [pass.inputs.overlayTex] : []))
       if (backend?.textures && typeof backend.clearTexture === 'function') {
-        for (const texId of backend.textures.keys()) backend.clearTexture(texId)
+        for (const texId of backend.textures.keys()) if (!overlays.has(texId)) backend.clearTexture(texId)
       }
       // Restore the canonical ping-pong orientation for double-buffered surfaces.
       // clearSurface/clearTexture zero the physical buffers, but the read/write
@@ -138,14 +158,41 @@ async function renderOne (page, dsl, size, time, lastId, frames = 8, timestep = 
       // render() computes deltaTime=0 (the `lastTime>0` guard), and every later
       // frame is at the same fixed `time`, so deltaTime stays 0 throughout —
       // identical to the Unity 8×Render(0.25)-from-zero contract.
+      p.resetSimulation?.()
       p.frameIndex = 0
       p.lastTime = 0
+      const declared = new Set(p.graph.passes.flatMap(pass => Object.values(pass.inputs || {})))
+      for (const [binding, spec] of Object.entries(bindings)) {
+        if (!declared.has(binding)) throw new Error('undeclared fixture input: ' + binding)
+        const pixels = new Float32Array(spec.pixels)
+        if (pixels.length !== 4 * spec.width * spec.height || !pixels.every(Number.isFinite)) throw new Error('bad input: ' + binding)
+        const surface = /^global_(o[0-9]+)$/.exec(binding)
+        if (surface) {
+          const { read, write } = p.surfaces.get(surface[1])
+          for (const id of [read, write]) backend.uploadDataTexture(id, pixels, spec.width, spec.height)
+        } else {
+          backend.uploadDataTexture(binding, pixels, spec.width, spec.height)
+        }
+        const media = /^imageTex_step_([0-9]+)$/.exec(binding)
+        if (media) window.__noisemakerCanvasRenderer.applyStepParameterValues({
+          ['step_' + media[1]]: { imageSize: [spec.width, spec.height] }
+        })
+        if (binding === 'midiNoteGrid') p.externalState.midi = { noteGrid: pixels, updateNoteGrid () {} }
+      }
     }
     const r = window.__noisemakerCanvasRenderer
     // ts>0 ADVANCES time per frame (animated input — reproduces the live demo's
     // normalized=(Time.time/dur)%1); ts=0 keeps the fixed-time deterministic render.
-    for (let i = 0; i < frames; i++) { const tt = ts > 0 ? (t + i * ts) % 1 : t; if (p && p.render) p.render(tt); else if (r && r.render) r.render(tt) }
-  }, { t: time, frames, ts: timestep })
+    for (let i = 0; i < frames; i++) {
+      const tt = ts > 0 ? (t + i * ts) % 1 : t
+      if (p && p.render) p.render(tt)
+      else if (r && r.render) r.render(tt)
+      if (stepped && (!p.hasSimulation || p.clock.stepSize !== ts ||
+          p.lastClockResult?.steps.length !== 1 || p.clock.stepsSinceStart !== i + 1)) {
+        throw new Error('Expected one simulation step at render ' + (i + 1))
+      }
+    }
+  }, { t: time, frames, ts: timestep, bindings, stepped: Boolean(process.env.NM_TD_INPUTS) && timestep > 0 })
   const result = await page.evaluate(() => {
     const pipeline = window.__noisemakerRenderingPipeline
     const gl = pipeline?.backend?.gl
@@ -203,7 +250,10 @@ async function main () {
   const items = readFileSync(o.manifest, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
     .map(l => { const p = l.split(/\s+/); return { name: p[0], dslPath: p[1] } })
 
-  const { exportGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
+  const inputRoot = process.env.NM_TD_INPUTS
+  const coverage = inputRoot ? JSON.parse(readFileSync(join(inputRoot, 'coverage.json'), 'utf8')) : {}
+  const { exportGraph, exportLegacyGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
+  const archive = process.env.NM_TD_LEGACY_EDITION
 
   process.env.SHADE_VIEWER_ROOT = REFERENCE_ROOT
   process.env.SHADE_VIEWER_PATH = '/demo/shaders/'
@@ -241,9 +291,13 @@ async function main () {
         firstItem = false
         const dsl = readFileSync(it.dslPath, 'utf8')
         // graph.json (no browser needed; uses the reference compiler).
-        try { const g = await exportGraph(dsl); writeFileSync(join(o.outDir, `${it.name}.graph.json`), JSON.stringify(g, null, 2) + '\n') }
-        catch (e) { process.stderr.write(`[batch] ${it.name} GRAPH-FAIL ${e?.message || e}\n`); fail++; continue }
-        const { png, graphId, vel } = await renderOne(page, dsl, o.size, o.time, lastId, o.frames, o.timestep, o.veltex)
+        let graph, bundle
+        try {
+          if (archive) ({ graph, bundle } = await exportLegacyGraph(dsl, archive))
+          else graph = await exportGraph(dsl)
+          writeFileSync(join(o.outDir, `${it.name}.graph.json`), JSON.stringify(graph, null, 2) + '\n')
+        } catch (e) { process.stderr.write(`[batch] ${it.name} GRAPH-FAIL ${e?.message || e}\n`); fail++; continue }
+        const { png, graphId, vel } = await renderOne(page, dsl, o.size, o.time, lastId, o.frames, o.timestep, o.veltex, graph, coverage[it.name]?.bindings ?? {}, bundle)
         lastId = graphId
         writeFileSync(join(o.outDir, `${it.name}.golden.png`), png)
         if (vel) {

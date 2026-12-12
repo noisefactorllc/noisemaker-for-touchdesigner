@@ -32,13 +32,14 @@
   },
   "passes": [
     {
-      "name": "blend",
-      "program": "fibersBlend",
+      "name": "main",
+      "program": "fibers",
       "inputs": {
-        "inputTex": "inputTex",
-        "overlayTex": "overlayTex"
+        "inputTex": "inputTex"
       },
       "uniforms": {
+        "density": "density",
+        "seed": "seed",
         "alpha": "alpha"
       },
       "outputs": {
@@ -46,12 +47,8 @@
       }
     }
   ],
-  "textures": {
-    "overlayTex": {
-      "width": "screen",
-      "height": "screen",
-      "format": "rgba8"
-    }
-  },
-  "defaultProgram": "search filter, synth\n\nsolid(color: #000000)\n.fibers(density: 1)\n.write(o0)"
+  "textures": {},
+  "defaultProgram": "search filter, synth\n\nsolid(color: #000000)\n.fibers(density: 1)\n.write(o0)",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

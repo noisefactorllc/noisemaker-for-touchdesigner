@@ -9,9 +9,10 @@
   ],
   "description": "Split between inputs using Voronoi cell regions",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "invert": {
       "type": "int",
@@ -61,13 +62,19 @@
       "zero": 0
     }
   },
+  "drawKeys": {
+    "op": "mixer.cellSplit",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "cellSplit",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -75,5 +82,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nsolid(color: #000000)\n.write(o0)\n\nnoise()\n.cellSplit(invert: sourceB)\n.write(o1)\n"
+  "defaultProgram": "search mixer, synth\n\nsolid(color: #000000)\n.write(o0)\n\nnoise()\n.cellSplit(invert: sourceB)\n.write(o1)\n",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

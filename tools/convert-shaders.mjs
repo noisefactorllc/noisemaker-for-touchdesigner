@@ -7,8 +7,7 @@
 //
 // WHY GLSL, not WGSL: TouchDesigner's GLSL TOP is OpenGL GLSL with the SAME bottom-left
 // raster origin as the reference's WebGL2 backend, so the reference GLSL is the closest
-// possible source — the transform is purely structural (no math edits, no Y-flip by
-// default), which is why this can be automated. See ARCHITECTURE.md / PORTING-GUIDE.md.
+// possible source. The transform preserves the raster origin by default.
 //
 // The transform (and ONLY this):
 //   1. strip `#version …`, `precision …`, and `#ifdef GL_ES … #endif` precision guards
@@ -22,7 +21,8 @@
 //      e.g. agent passes) are emitted verbatim and FLAGGED for manual review (no auto-wrap).
 //   4. everything else — uniforms, helpers (PCG/prng/map/…), `gl_FragCoord`, `textureSize`,
 //      `#ifndef X #define X default #endif` define-fallbacks, the entire body — is preserved
-//      VERBATIM, except source-bound phase precision and median selection adaptations. Per-pass compile-time define overrides (NOISE_TYPE, LOOP_OFFSET) are injected
+//      VERBATIM, except source-bound phase, polar angle and median adaptations.
+//      Per-pass compile-time define overrides (NOISE_TYPE, LOOP_OFFSET) are injected
 //      by the builder at network-build time, not baked here.
 //
 // Y-flip: default OFF (TD == reference == OpenGL bottom-left, verified at bring-up Task 2.3).
@@ -276,9 +276,12 @@ function* enumeratePrograms (filter) {
   }
 }
 
-// Preserve the measured phase precision and bounded median selection on regeneration.
+// Preserve the measured shader adaptations on regeneration.
 function adaptShaderSource (source, key) {
   const contracts = {
+    'filter/spiral/spiral': { angles: ['atan(uv.y, uv.x)'] },
+    'filter/tunnel/tunnel': { angles: ['atan(uv.x, uv.y)', 'atan(centered.y, centered.x)'] },
+    'synth/gradient/gradient': { angles: Array(2).fill('atan(rotatedCentered.y, rotatedCentered.x)') },
     'synth/noise/noise': {
       declaration: 'float periodicFunction(float p) {',
       shas: [
@@ -291,6 +294,21 @@ function adaptShaderSource (source, key) {
   const contract = contracts[key]
   if (!contract) return source
   const fail = () => { throw new Error(`${key}: source shape changed; review the shader adaptation`) }
+  if (contract.angles) {
+    const calls = source.match(/\batan\s*\([^()]*\)/g) || []
+    const pi = /^(?:#define PI 3\.14159265359|const float PI = 3\.14159265359;)$/m
+    if (!pi.test(source) || calls.length !== contract.angles.length ||
+        calls.some((call, i) => call !== contract.angles[i])) fail()
+    // TD's two-argument atan rounds differently at texel boundaries.
+    // Match the reference ratio and quadrant arithmetic, keeping axes native.
+    return source.replace(/\batan\(/g, 'nmPolarAngle(').replace(pi, `$&
+
+float nmPolarAngle(float y, float x) {
+    if (x == 0.0 || y == 0.0) return atan(y, x);
+    float angle = atan(y / x);
+    return x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle;
+}`)
+  }
   const verifyFunction = ({ declaration, sha, shas }) => {
     const start = source.indexOf(declaration)
     if (start < 0 || source.indexOf(declaration, start + 1) >= 0) fail()
@@ -453,7 +471,8 @@ float simplexOffset(vec2 st, vec2 freq, float s) {
 }`
     return source.replace(simplexTargetBody, () => replacement)
       .replace(offset.body, () => offsetReplacement)
-      .replace(body, () => 'precise ' + body)
+      // Only the legacy map-based phase needs precise. Preserve the 2.x fused arithmetic.
+      .replace(body, () => isV2 ? body : 'precise ' + body)
   }
   for (const helper of [
   {
@@ -522,12 +541,71 @@ float simplexOffset(vec2 st, vec2 freq, float s) {
   return source.slice(0, start) + body.replace(previous, () => replacement) + source.slice(end)
 }
 
+// GLSL MAT uses named samplers. Reconstruct the reference's bufferless
+// vertex index from a grid, an instanced rectangle or a triangle SOP.
+const materialPrograms = [
+  'render/meshRender/render', 'filter/wormhole/deposit', 'points/dla/depositGrid',
+  'points/lenia/deposit', 'points/physarum/deposit', 'render/pointsRender/deposit',
+  'render/pointsBillboardRender/deposit'
+]
+
+function convertMaterial (id, stage, source) {
+  let body = source.replace(/^(?:#version|precision)\b.*$/gm, '').trim()
+    .replace(/^[ \t]*out vec4 fragColor;/m, 'layout(location = 0) out vec4 fragColor;')
+    .replace(/uniform int (shapeMode|wrap|wireframe);/g, 'uniform float $1;')
+  if (stage === 'frag') {
+    body = body.replace(/fragColor = (.*);/g, 'fragColor = TDOutputSwizzle($1);')
+    if (!body.includes('TDOutputSwizzle(')) throw new Error('missing material output ' + id)
+  } else if (id === 'render/pointsBillboardRender/deposit') {
+    body = body.replace('gl_VertexID / 6', 'TDInstanceID()')
+      .replace('    int vertexInQuad = gl_VertexID % 6;', '')
+      .replace(/    \/\/ Quad vertex offsets[^]*?vec2 offset = offsets\[vertexInQuad\];/, '    vec2 offset = TDPos().xy;')
+    if (!body.includes('TDPos().xy') || body.includes('vertexInQuad')) throw new Error('billboard corner mismatch')
+  } else if (id === 'render/meshRender/render') {
+    // Map OpenGL depth to the Render TOP's Vulkan clip interval before division.
+    body = body.replaceAll('gl_VertexID', '(3 * TDInstanceID() + int(TDPos().x))')
+      .replace('zGL * tileXY.w', '(0.5 * zGL + 0.5) * tileXY.w')
+    if (!body.includes('(0.5 * zGL + 0.5) * tileXY.w')) throw new Error('mesh depth mismatch')
+  } else {
+    const sampler = id === 'filter/wormhole/deposit' ? 'inputTex' : 'xyzTex'
+    const main = 'void main() {'
+    const prologue = [
+      main,
+      '    ivec2 nmGrid = textureSize(' + sampler + ', 0);',
+      '    ivec2 nmCoord = ivec2(floor((TDPos().xy * 0.5 + 0.5) * vec2(nmGrid - 1) + 0.5));',
+      '    int nmVertexID = nmCoord.y * nmGrid.x + nmCoord.x;'
+    ].join('\n')
+    if (!body.includes(main)) throw new Error('missing point entry ' + id)
+    body = body.replaceAll('gl_VertexID', 'nmVertexID').replace(main, prologue)
+  }
+  if (body.includes('gl_VertexID')) throw new Error('unmapped material vertex ' + id)
+  return body.replace(/[ \t]+$/gm, '') + '\n'
+}
+
+function writeMaterials (filter, dryRun) {
+  for (const id of materialPrograms) {
+    const [namespace, name, program] = id.split('/')
+    if (filter && namespace + '/' + name !== filter) continue
+    const dir = join(OUT_DIR, namespace, name)
+    for (const stage of ['vert', 'frag']) {
+      const file = program + '.' + stage
+      const input = join(EFFECTS_DIR, namespace, name, 'glsl', file)
+      const result = convertMaterial(id, stage, readFileSync(input, 'utf8'))
+      if (!dryRun) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, file + '.glsl'), result)
+      }
+    }
+  }
+}
+
 function main () {
   const argv = process.argv.slice(2)
   const dryRun = argv.includes('--dry-run')
   const flipY = argv.includes('--flip-y')
   const filter = argv.find(a => !a.startsWith('--')) || null
 
+  writeMaterials(filter, dryRun)
   let written = 0, flagged = 0, failed = 0, programs = 0
   const flags = []
 

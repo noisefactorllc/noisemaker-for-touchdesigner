@@ -23,7 +23,7 @@
       "max": 2
     },
     "rotation": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "uniform": "rotation",
       "min": -180,
@@ -96,5 +96,7 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "scatters points across the full frame (drawMode: points)"
 }

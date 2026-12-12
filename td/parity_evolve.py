@@ -95,8 +95,9 @@ def evolve_setup():
         _quit()
         return
 
-    dsl_path = os.path.join(REPO, 'parity', 'corpus', '%s.dsl' % PROG)
-    if not os.path.exists(dsl_path):
+    routed = os.environ.get('NM_TD_EVOLVE_INPUTS')
+    dsl_path = os.path.join(routed or os.path.join(REPO, 'parity', 'corpus'), '%s.dsl' % PROG)
+    if not routed and not os.path.exists(dsl_path):
         dsl_path = os.path.join(REPO, 'parity', 'programs', '%s.dsl' % PROG)
     if not os.path.exists(dsl_path):
         log('no dsl for %s (looked in parity/corpus + parity/programs)' % PROG)
@@ -116,7 +117,13 @@ def evolve_setup():
     try:
         nm = NMRenderer(sub, width=SIZE, height=SIZE, time=BASE_TIME)
         with open(dsl_path) as f:
-            nm.set_dsl(f.read())
+            if os.environ.get('NM_TD_INPUTS'):
+                from parity_inputs import build_fixture
+                build_fixture(nm, PROG, f.read())
+                nm.pipeline.backend.delta_time = TIMESTEP
+                nm.pipeline.backend.refresh_uniforms(BASE_TIME)
+            else:
+                nm.set_dsl(f.read())
     except Exception:
         log('BUILD FAIL:\n' + traceback.format_exc())
         _quit()
@@ -195,7 +202,11 @@ def _steps():
 def _save_sample(step, out):
     path = os.path.join(OUT, '%s.f%04d.candidate.png' % (PROG, step))
     try:
-        saved = out.save(path)
+        if os.environ.get('NM_TD_INPUTS') and TIMESTEP > 0:
+            from parity_inputs import save_fixture
+            saved = save_fixture(out, path)
+        else:
+            saved = out.save(path)
         stats = ''
         try:
             a = out.numpyArray()           # HxWx4 float (TD: 0..1 for fixed, raw for float)
@@ -250,9 +261,19 @@ def evolve_frame_start(frame):
     i = _steps() - (1 if latched else 0)
     tt = (BASE_TIME + i * TIMESTEP) % 1.0
     try:
-        nm.pipeline.set_time(tt)
+        if os.environ.get('NM_TD_INPUTS') and TIMESTEP > 0:
+            nm.pipeline.set_time(tt)
+            backend = nm.pipeline.backend
+            if backend.frame != i or backend.delta_time != TIMESTEP:
+                raise ValueError('unexpected simulation step %d at sample %d' % (backend.frame, i + 1))
+        else:
+            # Preserve historical drivers, including present_hero.
+            nm.pipeline.backend.frame = i
+            nm.pipeline.backend.refresh_uniforms(tt)
     except Exception:
-        pass
+        log('time update failed: ' + traceback.format_exc())
+        _quit()
+        return
     try:
         out.cook(force=True)                    # pull the graph before the end-of-frame latch
     except Exception:

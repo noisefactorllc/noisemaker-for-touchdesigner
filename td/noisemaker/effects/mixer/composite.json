@@ -1,6 +1,6 @@
 {
   "name": "Composite",
-  "namespace": "classicNoisedeck",
+  "namespace": "mixer",
   "func": "composite",
   "starter": false,
   "tags": [
@@ -8,10 +8,11 @@
   ],
   "description": "Multi-layer compositing",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
       "default": "none",
-      "uniform": "tex"
+      "uniform": "tex",
+      "unset": "black"
     },
     "blendMode": {
       "type": "int",
@@ -34,7 +35,25 @@
         "mix": 13,
         "psychedelic": 14,
         "psychedelic2": 15
-      }
+      },
+      "displayOrder": [
+        "aBBlack",
+        "aBColorBlack",
+        "aBHue",
+        "aBSaturation",
+        "aBValue",
+        "bABlack",
+        "bAColorBlack",
+        "bAHue",
+        "bASaturation",
+        "bAValue",
+        "colorSplash",
+        "greenscreenAB",
+        "greenscreenBA",
+        "mix",
+        "psychedelic",
+        "psychedelic2"
+      ]
     },
     "inputColor": {
       "type": "color",
@@ -60,13 +79,19 @@
       "max": 100
     }
   },
+  "drawKeys": {
+    "op": "classicNoisedeck.composite",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "composite",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "uniforms": {
         "mixAmt": "mix"
@@ -76,5 +101,10 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

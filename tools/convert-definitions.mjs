@@ -149,7 +149,7 @@ function projectTextures (textures, is3D) {
   return out
 }
 
-function convertEffect (instance, namespace, name, manifest) {
+function convertEffect (instance, namespace, name, manifest, migration) {
   const func = instance.func || name
   const def = {
     name: instance.name || func,
@@ -174,6 +174,18 @@ function convertEffect (instance, namespace, name, manifest) {
   if (instance.uniformLayout) def.uniformLayout = instance.uniformLayout
   if (instance.uniformLayouts) def.uniformLayouts = instance.uniformLayouts
   def.globals = projectGlobals(instance.globals)
+  // Seeded inputs retain their first names across effect and parameter renames.
+  if (migration) {
+    const op = namespace + '.' + func
+    const drawOp = migration.drawKeyEffectName(op)
+    const params = {}
+    for (const [key, spec] of Object.entries(def.globals)) {
+      if (spec.type !== 'surface' && key !== 'seed' && !spec.inheritsSeed) continue
+      const original = migration.drawKeyParamName(op, key)
+      if (original !== key) params[key] = original
+    }
+    if (drawOp !== op || Object.keys(params).length) def.drawKeys = { op: drawOp, params }
+  }
   const rawPasses = Array.isArray(instance.passes)
     ? instance.passes
     : (instance.passes && typeof instance.passes === 'object'
@@ -269,6 +281,8 @@ async function main () {
   // Reference engine root from NM_REFERENCE_ROOT (no default — no sibling assumed on clone).
   const referenceDir = referenceRoot()
   const effectsDir = join(referenceDir, 'shaders', 'effects')
+  const entries = join(referenceDir, 'shaders/src/lang/migration-entries.js')
+  const migration = existsSync(entries) ? await import(pathToFileURL(entries)) : null
   const outDir = process.env.NM_OUT_DIR
     ? resolve(process.env.NM_OUT_DIR)
     : resolve(__dirname, '..', 'td', 'noisemaker', 'effects')
@@ -306,7 +320,7 @@ async function main () {
       continue
     }
     const func = instance.func || name
-    const def = convertEffect(instance, namespace, name, manifest)
+    const def = convertEffect(instance, namespace, name, manifest, migration)
     const outNsDir = join(outDir, namespace)
     const outPath = join(outNsDir, `${func}.json`)
     pending.push({ namespace, name, func, outNsDir, outPath, content: JSON.stringify(def, null, 2) + '\n' })

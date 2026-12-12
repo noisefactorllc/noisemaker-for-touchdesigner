@@ -11,7 +11,8 @@
     "diffuseTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "diffuseActive"
+      "colorModeUniform": "diffuseActive",
+      "unset": "own"
     },
     "muK": {
       "type": "float",
@@ -56,7 +57,7 @@
       "max": 0.5
     },
     "searchRadius": {
-      "type": "float",
+      "type": "int",
       "default": 25,
       "uniform": "searchRadius",
       "min": 5,
@@ -68,6 +69,11 @@
       "uniform": "depositAmount",
       "min": 0.1,
       "max": 5
+    },
+    "stateSize": {
+      "type": "int",
+      "default": 256,
+      "uniform": "stateSize"
     }
   },
   "passes": [
@@ -152,12 +158,10 @@
     "global_lenia_base_color": {
       "width": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "height": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "format": "rgba8"
@@ -172,5 +176,21 @@
       "height": "50%",
       "format": "rgba16f"
     }
-  }
+  },
+  "outputXyz": "global_xyz",
+  "outputVel": "global_vel",
+  "outputRgba": "global_rgba",
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader-writer",
+      "resources": {
+        "global_xyz": "read-write",
+        "global_vel": "read-write",
+        "global_rgba": "read-write"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads and writes shared particle state buffers and scatters points"
 }

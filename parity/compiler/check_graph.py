@@ -9,7 +9,8 @@ top-level `id`/`source` (a hash + the input text). Numbers compare by value (5 =
 Classification:
   PASS   graph matches the oracle (0 deltas)
   DIFF   graph mismatch (prints the first delta path)
-  STAGE  the port raised UnsupportedDsl (compute/MRT/3D-agent pass) — staged exactly as hlsl
+  REFUSAL  both compilers emitted the same error codes and severities
+  STAGE  the port raised UnsupportedDsl (fails the gate)
   ERR    other port error / oracle failure
 
 Usage:
@@ -43,13 +44,18 @@ def reg():
     return _REG
 
 
-def oracle(path):
-    # Inherit NM_REFERENCE_ROOT from the environment (no '..' default — no sibling assumed on clone).
-    # export-graph.mjs errors clearly (exit 3) if it is unset.
-    r = subprocess.run(['node', EXPORT, '--file', path], capture_output=True, text=True)
-    if r.returncode != 0:
-        return None, (r.stderr or r.stdout or 'node failed').strip().splitlines()[-1]
-    return json.loads(r.stdout), None
+def oracle(files):
+    result = subprocess.run(['node', EXPORT, '--batch', *files], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr or 'reference graph export failed')
+    records = json.loads(result.stdout)
+    if [row['path'] for row in records] != files:
+        raise ValueError('missing or reordered reference graph results')
+    return records
+
+
+def diagnostic_codes(diagnostics):
+    return [(d['code'], d['severity']) for d in diagnostics]
 
 
 def diff(a, b, path='$'):
@@ -78,28 +84,25 @@ def diff(a, b, path='$'):
     return path, 'ref=%r mine=%r' % (a, b)
 
 
-def compare(path):
-    ref, err = oracle(path)
-    if ref is None:
-        # The oracle REJECTED the program (invalid DSL) vs a tooling failure. When the reference
-        # rejects, the port must reject too — that's parity, not a port bug.
-        if 'ERR_COMPILATION_FAILED' in err or 'ERR_EXPANSION_FAILED' in err:
-            try:
-                with open(path) as f:
-                    compile_graph(f.read(), reg())
-            except Exception:
-                return 'SKIP', 'both reject (invalid program)'
-            return 'DIFF', 'oracle rejects but port compiled it'
-        return 'ERR', 'oracle: ' + err
+def compare(path, reference):
+    ref = reference.get('graph')
     try:
         with open(path) as f:
             got = compile_graph(f.read(), reg())
     except UnsupportedDsl as e:
         return 'STAGE', str(e).splitlines()[0][:80]
     except CompileError as e:
+        if ref is None and reference.get('diagnostics') and e.diagnostics:
+            expected = diagnostic_codes(reference['diagnostics'])
+            actual = diagnostic_codes(e.diagnostics)
+            if actual == expected and any(severity == 'error' for code, severity in actual):
+                return 'REFUSAL', str(actual)
+            return 'DIFF', f'refusal: expected {expected}, got {actual}'
         return 'ERR', 'CompileError: %s' % e
     except Exception:
         return 'ERR', traceback.format_exc().strip().splitlines()[-1]
+    if ref is None:
+        return 'DIFF', 'reference refused but port compiled it'
     exp = {k: v for k, v in ref.items() if k not in _IGNORE_TOP}
     act = {k: v for k, v in got.items() if k not in _IGNORE_TOP}
     d = diff(exp, act)
@@ -113,16 +116,17 @@ def main():
     if not files:
         files = (sorted(glob.glob(os.path.join(REPO, 'parity', 'corpus', '*.dsl')))
                  + sorted(glob.glob(os.path.join(REPO, 'parity', 'programs', '*.dsl'))))
-    counts = {'PASS': 0, 'DIFF': 0, 'STAGE': 0, 'SKIP': 0, 'ERR': 0}
-    for f in files:
-        status, info = compare(f)
-        counts[status] += 1
-        name = os.path.relpath(f, REPO)
-        if status not in ('PASS', 'SKIP'):
-            print('%-32s %-6s %s' % (name, status, info))
-    print('=== graph parity: %d PASS / %d DIFF / %d STAGE / %d SKIP / %d ERR  (of %d) ===' % (
-        counts['PASS'], counts['DIFF'], counts['STAGE'], counts['SKIP'], counts['ERR'], len(files)))
-    sys.exit(1 if (counts['DIFF'] or counts['ERR']) else 0)
+    if not files:
+        raise ValueError('empty graph suite')
+    passed = 0
+    for path, reference in zip(files, oracle(files)):
+        status, info = compare(path, reference)
+        if status != 'PASS':
+            print('%-32s %-8s %s' % (os.path.relpath(path, REPO), status, info))
+        if status in ('PASS', 'REFUSAL'):
+            passed += 1
+    print('=== graph parity: %d/%d PASS ===' % (passed, len(files)))
+    sys.exit(0 if passed == len(files) else 1)
 
 
 if __name__ == '__main__':

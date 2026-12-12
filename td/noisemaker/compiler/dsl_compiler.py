@@ -122,6 +122,8 @@ def compile_graph(dsl, reg, options=None, **kwargs):
     }
     if shaders_version is not None:
         graph['shaders'] = shaders_version
+    if 'gamut' in validated:
+        graph['gamut'] = validated['gamut']
     if expanded.get('elementKeys'):
         graph['elementKeys'] = expanded['elementKeys']
     if expanded.get('stepStateKeys'):

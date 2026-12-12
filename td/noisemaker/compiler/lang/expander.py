@@ -323,6 +323,7 @@ class _Expander:
         self._active_loop_group_id = 0
         self._active_loop_iterations = 0
         self._current_particle_pipeline_id = None
+        self._particle_owner = None
         self._current_particle_height_tex = None
         self._current_particle_diffuse_tex = None
         self._current_particle_field_active = 0
@@ -358,6 +359,17 @@ class _Expander:
         self._step_state_keys = {}
         self._current_element_state = None
         self._current_own_state = None
+
+    def _record_shared(self, name, key, group, owner):
+        record = self._step_state_keys[str(self._current_step)]
+        shared = record.setdefault('shared', {})
+        if name in shared:
+            return
+        shared[name] = {
+            'step': self._current_step, 'op': record['op'], 'identity': self._current_identity,
+            'resource': name, 'key': key, **group,
+            **{k: owner.get(k) for k in ('ownerStep', 'ownerOp', 'ownerIdentity', 'ownerKey')},
+        }
 
     def _record_state(self, name, keyed, own):
         if own and self._current_own_state is not None:
@@ -454,6 +466,7 @@ class _Expander:
         pipe = {}  # pipelineUniforms: name -> value
         chain_scope_id = "chain_" + str(plan_index)
         self._current_particle_pipeline_id = None
+        self._particle_owner = None
         self._current_particle_height_tex = None
         self._current_particle_diffuse_tex = None
         self._current_particle_field_active = 0
@@ -610,6 +623,8 @@ class _Expander:
                 self._current_element_state = None
             step_record = {'op': effect_name, 'state': {}}
             self._step_state_keys[str(temp)] = step_record
+            self._current_step = temp
+            self._current_identity = identity
             self._current_own_state = step_record['state']
             # Preserve legacy IDs for the first instance under shaders 1*.
             if self._legacy_1x:
@@ -642,6 +657,8 @@ class _Expander:
             self._creates_particle_textures = creates_particle_textures
             if creates_particle_textures:
                 self._current_particle_pipeline_id = state_id
+                self._particle_owner = {'ownerStep': temp, 'ownerOp': effect_name,
+                                        'ownerIdentity': identity, 'ownerKey': state_key}
                 self._current_input_xyz = self._current_input_vel = self._current_input_rgba = None
 
             # 2.x inline starter input binding: bind upstream texture to first unset matching input.
@@ -1176,6 +1193,15 @@ class _Expander:
                             spec['min'] = min_v
                             spec['max'] = max_v
                         p['uniformSpecs'][uniform] = spec
+                    elif type_ == 'vec3':
+                        bounds = {}
+                        for bound in ('min', 'max'):
+                            value = def_.get(bound)
+                            vector = value if isinstance(value, list) else [value] * 3
+                            if len(vector) == 3 and all(_is_number(v) and math.isfinite(v) for v in vector):
+                                bounds[bound] = list(vector)
+                        if len(bounds) == 2:
+                            p['uniformSpecs'][uniform] = {'type': 'vec3', **bounds}
 
             # args -> uniforms (step 7)
             for arg_name, arg in step['args'].items():
@@ -1549,11 +1575,15 @@ class _Expander:
                         'group': grp,
                         'scopeId': state_key if (is_owner and state_key) else chain_scope_id,
                         'ownerStep': step['temp'] if is_owner else None,
+                        'ownerOp': step['op'] if is_owner else None,
+                        'ownerIdentity': identity if is_owner else None,
+                        'ownerKey': state_key if is_owner else None,
                     }
                 elif is_owner and existing['ownerStep'] is None:
                     if state_key:
                         existing['scopeId'] = state_key
-                    existing['ownerStep'] = step['temp']
+                    existing.update(ownerStep=step['temp'], ownerOp=step['op'],
+                                    ownerIdentity=identity, ownerKey=state_key)
         return groups
 
     def _private_global_scope(self, tex_name, chain_scope_id):
@@ -1593,12 +1623,16 @@ class _Expander:
                             or bool(self._creates_particle_textures)
                             or not self._current_particle_pipeline_id)
                 self._record_state(tex_name, virtual_tex_id, is_owner)
+                if not is_owner and self._particle_owner:
+                    self._record_shared(tex_name, virtual_tex_id, group_decl, self._particle_owner)
                 return virtual_tex_id
             group_info = self._chain_cooperating_groups.get(group_decl['group'])
             scope = group_info['scopeId'] if group_info is not None else chain_scope_id
             virtual_tex_id = tex_name + "_" + scope
             is_owner = group_decl.get('role') in _GROUP_OWNER_ROLES
             self._record_state(tex_name, virtual_tex_id, is_owner)
+            if not is_owner:
+                self._record_shared(tex_name, virtual_tex_id, group_decl, group_info or {})
             return virtual_tex_id
         virtual_tex_id = tex_name + "_" + self._private_global_scope(tex_name, chain_scope_id)
         self._record_state(tex_name, virtual_tex_id, True)

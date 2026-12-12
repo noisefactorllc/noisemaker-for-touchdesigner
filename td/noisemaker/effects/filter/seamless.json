@@ -18,7 +18,7 @@
       "zero": 0
     },
     "repeat": {
-      "type": "float",
+      "type": "int",
       "default": 2,
       "uniform": "repeat",
       "min": 1,
@@ -48,5 +48,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "blends half-image-offset wrapped samples across the full frame",
+  "loopLevel": "exact"
 }

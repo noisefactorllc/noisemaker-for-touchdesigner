@@ -15,6 +15,27 @@ sys.path.insert(0, str(REPO / "td"))
 from noisemaker.runtime import td_backend  # noqa: E402
 
 
+class FixtureCaptureTests(unittest.TestCase):
+    def test_capture_rounds_raw_channels_and_flips_bottom_up_rows(self):
+        import numpy as np
+        from PIL import Image
+        from parity_inputs import save_fixture
+
+        pixels = np.array([[[0.1, 0.5, 0.9, 0.25]], [[-0.1, 1.1, 0.0, 1.0]]], dtype=np.float32)
+        out = SimpleNamespace(width=1, height=2, numpyArray=lambda: pixels)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "frame.png"
+            save_fixture(out, path)
+            with Image.open(path) as img:
+                self.assertEqual(img.mode, "RGBA")
+                self.assertEqual(img.getpixel((0, 0)), (0, 255, 0, 255))
+                self.assertEqual(img.getpixel((0, 1)), (26, 128, 229, 64))
+            for invalid in (pixels[:, :, :3], np.full_like(pixels, np.nan)):
+                out.numpyArray = lambda: invalid
+                with self.assertRaises(ValueError):
+                    save_fixture(out, path)
+
+
 class BoolDefineScanTests(unittest.TestCase):
     def test_block_comment_boolean_patterns_do_not_classify_numeric_define(self):
         source = (
@@ -204,7 +225,7 @@ class DepositRenderSettingsTests(unittest.TestCase):
     TD_BLEND_MENU = ("zero", "dcol", "omdcol", "sa", "omsa", "da", "omda", "sas", "one",
                      "constantcol", "omconstantcol", "constanta", "omconstanta")
 
-    def _build(self, pass_dict, prior=False):
+    def _build(self, pass_dict, prior=False, dimensions=(16, 16)):
         from noisemaker.runtime.render_graph import Pass
 
         created = {}
@@ -215,16 +236,26 @@ class DepositRenderSettingsTests(unittest.TestCase):
             return op
 
         class FakeParent:
-            def create(self, _operator_type, name):
-                return fake_op(name)
+            def op(self, name):
+                return created.get(name)
 
-        backend = td_backend.TDBackend(FakeParent(), "/unused", width=256, height=256, time=0)
+            def create(self, _operator_type, name):
+                op = fake_op(name)
+                op.parent = lambda: self
+                op.rows = []
+                op.clear = op.rows.clear
+                op.appendRow = op.rows.append
+                return op
+
+        backend = td_backend.TDBackend(FakeParent(), str(REPO / "td" / "noisemaker" / "shaders" / "effects"),
+                                       width=256, height=256, time=0)
         backend.tex_top = {"xyz": fake_op("xyz_top"), "rgba": fake_op("rgba_top")}
         if prior:
             backend.tex_top["trail"] = fake_op("trail_prior")
-        backend._tex_res["xyz"] = (16, 16)
+        backend._tex_res["xyz"] = dimensions
         graph = SimpleNamespace(spec_for=lambda tex_id: None)
-        with mock.patch.object(td_backend, "_td", return_value="op"):
+        with mock.patch.object(td_backend, "_td", return_value="op"), \
+                mock.patch.dict(sys.modules, td=SimpleNamespace(tableDAT="tableDAT")):
             backend._build_points(Pass.from_dict(pass_dict), graph)
         return created
 
@@ -244,6 +275,79 @@ class DepositRenderSettingsTests(unittest.TestCase):
         matches = [op for name, op in created.items() if name.endswith(suffix)]
         assert len(matches) == 1, (suffix, sorted(created))
         return matches[0]
+
+    def test_bufferless_draws_use_their_own_material_and_sampler_set(self):
+        cases = [
+            ("filter", "wormhole", "deposit", ["inputTex"]),
+            ("points", "lenia", "deposit", ["xyzTex"]),
+            ("points", "physarum", "deposit", ["xyzTex", "rgbaTex"]),
+            ("points", "dla", "depositGrid", ["xyzTex", "velTex", "rgbaTex"]),
+            ("render", "pointsRender", "deposit", ["xyzTex", "rgbaTex"]),
+        ]
+        for ns, func, program, samplers in cases:
+            with self.subTest(func=func):
+                created = self._build({
+                    "id": func, "drawMode": "points", "namespace": ns, "func": func,
+                    "progName": program, "inputs": {k: "xyz" for k in samplers},
+                    "outputs": {"fragColor": "trail"}, "defines": {"VIEW_MODE": 0},
+                }, dimensions=(32, 16))
+                mat = self._one(created, "_mat")
+                self.assertEqual([getattr(mat.par, f"sampler{i}name") for i in range(len(samplers))],
+                                 samplers)
+                self.assertIn("TDPos().xy", mat.par.vdat.text)
+                self.assertNotIn("gl_VertexID", mat.par.vdat.text)
+                self.assertIn("TDOutputSwizzle(", mat.par.pdat.text)
+                geo = self._one(created, "_geo")
+                self.assertEqual((geo.children[0].par.cols, geo.children[0].par.rows), (32, 16))
+
+    def test_mesh_draw_uses_packed_triangle_indices_and_depth(self):
+        spec = {"id": "mesh", "namespace": "render", "func": "meshRender",
+                "progName": "render", "drawMode": "triangles",
+                "inputs": {"meshPositions": "xyz", "meshNormals": "rgba"},
+                "outputs": {"fragColor": "trail"}}
+        created = self._build(spec, prior=True, dimensions=(36, 1))
+        mat = self._one(created, "_mat")
+        self.assertEqual((mat.par.sampler0name, mat.par.sampler1name), ("meshPositions", "meshNormals"))
+        self.assertEqual(self._one(created, "_geo").par.numinstances, 12)
+        self.assertIn("3 * TDInstanceID() + int(TDPos().x)", mat.par.vdat.text)
+        self.assertIn("vec4(tileXY.xy, (0.5 * zGL + 0.5) * tileXY.w, tileXY.w)", mat.par.vdat.text)
+        self.assertEqual({mat.par.matrix0name, mat.par.matrix1name}, {"viewMatrix", "projectionMatrix"})
+        self.assertEqual(len(mat.par.matrix0value.rows), 4)
+        self.assertTrue(mat.par.depthtest and mat.par.depthwriting)
+        self.assertEqual(mat.par.cullface, "backfaces")
+        self.assertEqual(mat.par.depthfunc, "less")
+        self.assertFalse(mat.par.blending)
+        with self.assertRaisesRegex(ValueError, "vertex count"):
+            self._build(spec, dimensions=(35, 1))
+
+    def test_billboard_material_gets_the_clone_defines(self):
+        spec = self._billboard("bb", True, 1, 0)
+        spec.update(namespace="render", func="pointsBillboardRender")
+        mat = self._one(self._build(spec), "_mat")
+        for source in (mat.par.vdat.text, mat.par.pdat.text):
+            for define in ("BLEND_MODE 0", "BLUR_LAYER 1", "VIEW_MODE 2"):
+                self.assertIn("#define " + define, source)
+        self.assertIn('TDInstanceID()', mat.par.vdat.text)
+        self.assertIn('TDPos().xy', mat.par.vdat.text)
+
+    def test_default_view_and_rotation_submission(self):
+        from math import pi
+        view = td_backend.engine_uniforms(320, 160, 0)
+        self.assertEqual(view["viewPosition"], [0, 0, 5])
+        self.assertEqual(view["viewMatrix"][14], -5)
+        self.assertAlmostEqual(view["projectionMatrix"][0], 0.5 / view["viewTanHalfFov"])
+        self.assertEqual((view["viewNear"], view["viewFar"], view["viewOrthoHeight"]), (0.1, 1000, 2))
+        backend = td_backend.TDBackend(None, "/unused")
+        values = {"rotation": [90, 180, 0]}
+        for func in ("pointsRender", "pointsBillboardRender", "renderLandscape3d"):
+            p = SimpleNamespace(namespace="render", func=func)
+            self.assertEqual(backend._submission_uniforms(p, values)["rotation"], [pi / 2, pi, 0])
+            self.assertEqual(values["rotation"], [90, 180, 0])
+        p = SimpleNamespace(namespace="render", func="meshRender")
+        self.assertIs(backend._submission_uniforms(p, values), values)
+        backend._legacy_1x = True
+        p.func = "pointsRender"
+        self.assertIs(backend._submission_uniforms(p, values), values)
 
     def test_blend_factor_map_uses_installed_menu_names(self):
         for value in td_backend._BLEND_FACTOR_MAP.values():

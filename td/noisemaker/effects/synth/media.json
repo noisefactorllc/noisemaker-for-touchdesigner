@@ -81,7 +81,18 @@
         "bottomLeft": 6,
         "bottomCenter": 7,
         "bottomRight": 8
-      }
+      },
+      "displayOrder": [
+        "topLeft",
+        "topCenter",
+        "topRight",
+        "midLeft",
+        "midCenter",
+        "midRight",
+        "bottomLeft",
+        "bottomCenter",
+        "bottomRight"
+      ]
     },
     "tiling": {
       "type": "int",
@@ -111,7 +122,21 @@
         "mirrorLtoRDtoU": 16,
         "mirrorRtoLUtoD": 17,
         "mirrorRtoLDtoU": 18
-      }
+      },
+      "displayOrder": [
+        "none",
+        "all",
+        "horizontal",
+        "vertical",
+        "mirrorLtoR",
+        "mirrorRtoL",
+        "mirrorUtoD",
+        "mirrorDtoU",
+        "mirrorLtoRUtoD",
+        "mirrorLtoRDtoU",
+        "mirrorRtoLUtoD",
+        "mirrorRtoLDtoU"
+      ]
     },
     "scaleAmt": {
       "type": "float",
@@ -179,5 +204,7 @@
     }
   ],
   "textures": {},
-  "externalTexture": "imageTex"
+  "externalTexture": "imageTex",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

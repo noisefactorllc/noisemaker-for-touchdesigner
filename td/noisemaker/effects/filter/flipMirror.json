@@ -25,7 +25,21 @@
         "mirrorLtoRDtoU": 16,
         "mirrorRtoLUtoD": 17,
         "mirrorRtoLDtoU": 18
-      }
+      },
+      "displayOrder": [
+        "none",
+        "all",
+        "horizontal",
+        "vertical",
+        "mirrorLtoR",
+        "mirrorRtoL",
+        "mirrorUtoD",
+        "mirrorDtoU",
+        "mirrorLtoRUtoD",
+        "mirrorLtoRDtoU",
+        "mirrorRtoLUtoD",
+        "mirrorRtoLDtoU"
+      ]
     }
   },
   "passes": [
@@ -40,5 +54,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "mirrors and flips input coordinates across the full frame",
+  "loopLevel": "exact"
 }

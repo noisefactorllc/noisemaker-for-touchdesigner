@@ -35,7 +35,7 @@
       }
     },
     "density": {
-      "type": "float",
+      "type": "int",
       "default": 20,
       "uniform": "density",
       "min": 1,
@@ -63,21 +63,21 @@
       "max": 10
     },
     "intensity": {
-      "type": "float",
+      "type": "int",
       "default": 90,
       "uniform": "intensity",
       "min": 0,
       "max": 100
     },
     "inputIntensity": {
-      "type": "float",
+      "type": "int",
       "default": 50,
       "uniform": "inputIntensity",
       "min": 0,
       "max": 100
     },
     "lifetime": {
-      "type": "float",
+      "type": "int",
       "default": 30,
       "uniform": "lifetime",
       "min": 0,
@@ -232,5 +232,7 @@
     }
   },
   "outputTex3d": "global_flow3d_blended",
-  "outputGeo": "geoBuffer"
+  "outputGeo": "geoBuffer",
+  "tiling": "none",
+  "tilingReason": "reads and writes persistent 3D agent state (global_flow3d_*) and scatters points"
 }

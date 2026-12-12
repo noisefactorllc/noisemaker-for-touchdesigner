@@ -125,6 +125,19 @@ class TestEffectValidator(unittest.TestCase):
     def test_valid_plain_object_definition_returns_no_errors(self):
         self.assertEqual(validate_effect_definition(valid_definition()), [])
 
+    def test_converted_draw_keys_identify_original_names(self):
+        d = valid_definition()
+        d['drawKeys'] = {'op': 'synth.oldProbe', 'params': {'surfaceIn': 'tex'}}
+        self.assertEqual(validate_effect_definition(d), [])
+        for invalid in (None, {}, {'op': 'synth.oldProbe', 'params': {}, 'extra': 1},
+                        {'op': 'oldProbe', 'params': {}},
+                        {'op': 'synth.oldProbe', 'params': []},
+                        {'op': 'synth.oldProbe', 'params': {'missing': 'tex'}},
+                        {'op': 'synth.oldProbe', 'params': {'surfaceIn': ''}}):
+            with self.subTest(draw_keys=invalid):
+                d['drawKeys'] = invalid
+                self.assertTrue(any('drawKeys' in e for e in validate_effect_definition(d)))
+
     def test_unknown_top_level_field_is_diagnosed(self):
         d = valid_definition()
         d['globalz'] = d['globals']

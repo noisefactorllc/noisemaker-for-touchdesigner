@@ -11,7 +11,8 @@
     "diffuseTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "diffuseActive"
+      "colorModeUniform": "diffuseActive",
+      "unset": "own"
     },
     "stateSize": {
       "type": "int",
@@ -77,11 +78,12 @@
       }
     },
     "matrixSeed": {
-      "type": "float",
+      "type": "int",
       "default": 42,
       "uniform": "matrixSeed",
       "min": 0,
-      "max": 1000
+      "max": 1000,
+      "inheritsSeed": true
     },
     "symmetricForces": {
       "type": "boolean",
@@ -109,6 +111,20 @@
       }
     },
     {
+      "name": "baseColor",
+      "program": "baseColor",
+      "inputs": {
+        "xyzTex": "global_xyz",
+        "rgbaTex": "global_rgba",
+        "baseColorTex": "global_life_base_color",
+        "inputTex": "inputTex"
+      },
+      "uniforms": {},
+      "outputs": {
+        "fragColor": "global_life_base_color"
+      }
+    },
+    {
       "name": "agent",
       "program": "agent",
       "inputs": {
@@ -117,7 +133,7 @@
         "rgbaTex": "global_rgba",
         "dataTex": "global_life_data",
         "forceMatrix": "forceMatrix",
-        "inputTex": "inputTex",
+        "baseColorTex": "global_life_base_color",
         "diffuseTex": "diffuseTex"
       },
       "uniforms": {
@@ -169,6 +185,33 @@
       "width": 8,
       "height": 8,
       "format": "rgba16f"
+    },
+    "global_life_base_color": {
+      "width": {
+        "param": "stateSize",
+        "default": 256
+      },
+      "height": {
+        "param": "stateSize",
+        "default": 256
+      },
+      "format": "rgba8"
     }
-  }
+  },
+  "outputXyz": "global_xyz",
+  "outputVel": "global_vel",
+  "outputRgba": "global_rgba",
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader-writer",
+      "resources": {
+        "global_xyz": "read-write",
+        "global_vel": "read-write",
+        "global_rgba": "read-write"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads and writes shared particle state buffers"
 }

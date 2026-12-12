@@ -9,7 +9,44 @@ are excluded (infinite-lived). Fully deterministic, no float math.
 """
 
 
-def _analyze_liveness(passes):
+import re
+
+
+def _textures(pass_, *fields):
+    for field in fields:
+        for texture in (pass_.get(field) or {}).values():
+            if isinstance(texture, str) and texture:
+                yield texture
+
+
+def _outputs(pass_):
+    return _textures(pass_, 'outputs', 'storageTextures')
+
+
+def _input_aliases(passes):
+    written = {output for pass_ in passes for output in _outputs(pass_)}
+    aliases = {}
+    for index, pass_ in enumerate(passes):
+        node = pass_.get('nodeId')
+        own = pass_.get('stateId') or node
+        if not node:
+            continue
+        for texture in _textures(pass_, 'inputs'):
+            if texture in aliases or texture in written:
+                continue
+            if texture not in (own + '_inputTex', own + '_inputColor'):
+                continue
+            # A private color input aliases the closest earlier node output.
+            for previous in range(index - 1, -1, -1):
+                upstream = next((t for t in _outputs(passes[previous])
+                                 if t != node + '_out' and re.fullmatch(r'node_[0-9]+_out', t)), None)
+                if upstream:
+                    aliases[texture] = upstream
+                    break
+    return aliases
+
+
+def _analyze_liveness(passes, aliases):
     lifetime = {}  # texId -> [start, end]
 
     def touch(tex_id, index):
@@ -27,24 +64,24 @@ def _analyze_liveness(passes):
                 l[1] = index
 
     for index, pass_ in enumerate(passes):
-        for tex in (pass_.get('inputs') or {}).values():
-            touch(tex, index)
-        for tex in (pass_.get('outputs') or {}).values():
+        for tex in _textures(pass_, 'inputs'):
+            touch(aliases.get(tex, tex), index)
+        for tex in _outputs(pass_):
             touch(tex, index)
     return lifetime
 
 
 def allocate_resources(passes):
-    lifetime = _analyze_liveness(passes)
+    aliases = _input_aliases(passes)
+    lifetime = _analyze_liveness(passes, aliases)
     allocations = {}            # texId -> "phys_N" (insertion-ordered)
     free_list = []              # list of [phys_id, available_after]
     physical_count = 0
 
     for i, pass_ in enumerate(passes):
         # 1. allocate outputs (definitions)
-        for tex_id in (pass_.get('outputs') or {}).values():
-            if tex_id is None:
-                continue
+        outputs = list(_outputs(pass_))
+        for tex_id in outputs:
             if tex_id.startswith('global_'):
                 continue
             if tex_id in allocations:
@@ -61,17 +98,10 @@ def allocate_resources(passes):
                 allocations[tex_id] = 'phys_%d' % physical_count
                 physical_count += 1
 
-        # 2. release inputs (last uses). A pass may read one texture under several names
-        # (lighting's inputTex and heightMap); release it once, or its slot is handed to two
-        # textures that are live together.
-        for tex_id in dict.fromkeys((pass_.get('inputs') or {}).values()):
-            if tex_id is None:
-                continue
-            if tex_id.startswith('global_'):
-                continue
-            l = lifetime.get(tex_id)
-            if l is not None and l[1] == i:
-                phys = allocations.get(tex_id)
-                if phys is not None:
-                    free_list.append([phys, i])
+        # Release every last use once, including outputs with no subsequent reader.
+        touched = dict.fromkeys(aliases.get(t, t) for t in _textures(pass_, 'inputs'))
+        touched.update(dict.fromkeys(outputs))
+        for tex_id in touched:
+            if tex_id in allocations and lifetime[tex_id][1] == i:
+                free_list.append([allocations[tex_id], i])
     return allocations

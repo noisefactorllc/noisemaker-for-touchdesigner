@@ -52,6 +52,8 @@ def global_ssim(a: np.ndarray, b: np.ndarray) -> float:
     """
     # Rec. 601 luma, matching the harness's luma weighting.
     def luma(x):
+        # Float32 reductions can give SSIM > 1 for nearly identical captures.
+        x = x.astype(np.float64, copy=False)
         return 0.299 * x[..., 0] + 0.587 * x[..., 1] + 0.114 * x[..., 2]
 
     la, lb = luma(a).ravel(), luma(b).ravel()

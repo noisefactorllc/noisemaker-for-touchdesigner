@@ -1,6 +1,6 @@
 {
   "name": "Refract",
-  "namespace": "classicNoisedeck",
+  "namespace": "filter",
   "func": "refract",
   "starter": false,
   "tags": [
@@ -31,7 +31,27 @@
         "screen": 16,
         "softLight": 17,
         "subtract": 18
-      }
+      },
+      "displayOrder": [
+        "add",
+        "colorBurn",
+        "colorDodge",
+        "darken",
+        "difference",
+        "exclusion",
+        "glow",
+        "hardLight",
+        "lighten",
+        "mix",
+        "multiply",
+        "negation",
+        "overlay",
+        "phoenix",
+        "reflect",
+        "screen",
+        "softLight",
+        "subtract"
+      ]
     },
     "mix": {
       "type": "float",
@@ -74,6 +94,10 @@
       }
     }
   },
+  "drawKeys": {
+    "op": "classicNoisedeck.refract",
+    "params": {}
+  },
   "passes": [
     {
       "name": "render",
@@ -89,5 +113,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input sampling by resolution-proportional UV offsets",
+  "loopLevel": "exact"
 }

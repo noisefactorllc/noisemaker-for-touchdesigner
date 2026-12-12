@@ -48,6 +48,7 @@ const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
 // the reference compile()/validate() reads). Additive — does not change golden-graph output.
 export async function bootstrapReference () {
   const mod = await import(pathToFileURL(SRC_INDEX).href)
+  const { registerParamAliases } = await import(pathToFileURL(join(REFERENCE_ROOT, 'shaders/src/lang/paramAliases.js')).href)
   const {
     compileGraph, registerEffect, registerOp, registerStarterOps,
     mergeIntoEnums, stdEnums, sanitizeEnumName
@@ -111,6 +112,8 @@ export async function bootstrapReference () {
 
       const func = instance.func || name
       // Register under every key form the engine may resolve `step.op` by.
+      // Match CanvasRenderer's registration before validating deprecated argument names.
+      if (instance.paramAliases) registerParamAliases(`${namespace}.${func}`, instance.paramAliases)
       registerEffect(func, instance)
       registerEffect(`${namespace}.${func}`, instance)
       registerEffect(`${namespace}/${name}`, instance)
@@ -141,6 +144,7 @@ export async function bootstrapReference () {
           min: spec.min,
           max: spec.max,
           uniform: spec.uniform,
+          ...(spec.inheritsSeed && { inheritsSeed: true }),
           choices: spec.choices
         }
       })
@@ -226,6 +230,7 @@ function normalizePass (pass, programs, defineMap) {
     inputs: pass.inputs || {},
     outputs: pass.outputs || {},
     uniforms: { ...(pass.uniforms || {}) },
+    ...(pass.inheritsStateSize && { inheritsStateSize: true }),
     uniformSpecs: pass.uniformSpecs || {}
   }
 
@@ -282,6 +287,10 @@ export function normalizeGraph (graph, defineMap) {
   return {
     id: graph.id,
     source: graph.source,
+    ...(graph.gamut != null && { gamut: graph.gamut }),
+    ...(graph.shaders != null && { shaders: graph.shaders }),
+    ...(graph.elementKeys && { elementKeys: graph.elementKeys }),
+    ...(graph.stepStateKeys && { stepStateKeys: graph.stepStateKeys }),
     renderSurface: graph.renderSurface ?? null,
     passes: (graph.passes || []).map(p => normalizePass(p, programs, defineMap)),
     allocations: mapToObject(graph.allocations),
@@ -296,6 +305,43 @@ export async function exportGraph (dsl) {
   return normalizeGraph(graph, defineMap)
 }
 
+// Use the pinned renderer to resolve the DSL's dependencies. Only the manifest,
+// definitions and WebGL programs come from the verified edition archive.
+export async function exportLegacyGraph (dsl, archive) {
+  const src = join(REFERENCE_ROOT, 'shaders/src')
+  const { CanvasRenderer } = await import(pathToFileURL(join(src, 'renderer/canvas.js')))
+  const { extractShadersPragma, withLegacyEdition } = await import(pathToFileURL(join(src, 'runtime/shaders-pragma.js')))
+  if (extractShadersPragma(dsl) !== '1') throw new Error('Expected a migrated shaders 1 program')
+  const { compileGraph } = await bootstrapReference()
+  const dir = join(archive, 'shaders/effects')
+  const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
+  const effects = {}
+  const defineMap = {}
+  async function loadEffect (id) {
+    if (!Object.hasOwn(manifest, id)) throw new Error('Missing legacy effect: ' + id)
+    const { default: definition } = await import(pathToFileURL(join(dir, id, 'definition.js')))
+    const effect = JSON.parse(JSON.stringify(typeof definition === 'function' ? new definition() : definition))
+    effect.shaders = {}
+    for (const file of readdirSync(join(dir, id, 'glsl'))) {
+      if (!file.endsWith('.glsl')) continue
+      const glsl = readFileSync(join(dir, id, 'glsl', file), 'utf8')
+      effect.shaders[basename(file, '.glsl')] = { glsl }
+    }
+    const defs = {}
+    for (const [key, spec] of Object.entries(effect.globals || {})) {
+      if (spec.define) defs[key] = spec.define
+    }
+    defineMap[id.split('/')[0] + '.' + effect.func] = defs
+    effects[id] = effect
+    return effect
+  }
+  const renderer = new CanvasRenderer({ legacyShadersProvider: { '1': { manifest, loadEffect } } })
+  const edition = await renderer._ensureLegacyEditionForDsl('1', dsl)
+  const graph = withLegacyEdition(edition, () => compileGraph(dsl))
+  if (graph.shaders !== '1' || !edition.loadedEffects.size) throw new Error('Legacy edition was not loaded')
+  return { graph: normalizeGraph(graph, defineMap), bundle: { manifest, effects } }
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
@@ -305,6 +351,21 @@ async function main () {
     process.stderr.write('usage: node export-graph.mjs "<dsl>" [out.json]\n' +
       '       node export-graph.mjs --file program.dsl [out.json]\n')
     process.exit(2)
+  }
+
+  if (argv[0] === '--batch') {
+    const { compileGraph, defineMap } = await bootstrapReference()
+    const results = argv.slice(1).map(path => {
+      const source = readFileSync(path, 'utf8')
+      try {
+        return { path, graph: normalizeGraph(compileGraph(source), defineMap) }
+      } catch (e) {
+        if (e.code !== 'ERR_COMPILATION_FAILED' || !e.diagnostics?.some(d => d.severity === 'error')) throw e
+        return { path, diagnostics: e.diagnostics }
+      }
+    })
+    process.stdout.write(JSON.stringify(results))
+    return
   }
 
   let dsl

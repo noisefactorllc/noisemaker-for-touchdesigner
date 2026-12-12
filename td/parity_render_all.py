@@ -121,8 +121,9 @@ def render_all():
     ok = 0
     for prog in TIER1:
         graph = os.path.join(OUT, '%s.graph.json' % prog)
-        dsl = os.path.join(REPO, 'parity', 'programs', '%s.dsl' % prog)
-        if not os.path.exists(dsl):  # blaster corpus comps live under parity/corpus/
+        inputs = os.environ.get('NM_TD_INPUTS')
+        dsl = os.path.join(inputs or os.path.join(REPO, 'parity', 'programs'), '%s.dsl' % prog)
+        if not inputs and not os.path.exists(dsl):  # blaster corpus comps live under parity/corpus/
             dsl = os.path.join(REPO, 'parity', 'corpus', '%s.dsl' % prog)
         cand = os.path.join(OUT, '%s.candidate.png' % prog)
         # NM_LIVE_DSL: render via the live in-engine Polymorphic compiler (nm.set_dsl) instead of
@@ -141,10 +142,11 @@ def render_all():
             sub.destroy()
         sub = holder.create(baseCOMP, safe)
         try:
-            nm = NMRenderer(sub, width=WIDTH, height=HEIGHT)
+            nm = NMRenderer(sub, width=WIDTH, height=HEIGHT, time=TIME)
             if live:
                 with open(dsl) as _f:
-                    nm.set_dsl(_f.read())
+                    from parity_inputs import build_fixture
+                    build_fixture(nm, prog, _f.read())
             else:
                 nm.set_graph(graph)
             warns = getattr(nm.pipeline.backend, 'warnings', [])
@@ -191,7 +193,14 @@ def render_all():
                         log('  frame %d mean? %s' % (step, e))
             errs = out.errors() if hasattr(out, 'errors') else ''
             shader_errs = _shader_errors(nm.pipeline.backend.ops)   # GLSL compile errors (red/blue placeholder)
-            saved = out.save(cand)
+            if inputs and (errs or shader_errs):
+                log('%-10s FAIL: %s %s' % (prog, errs, shader_errs))
+                continue
+            if inputs:
+                from parity_inputs import save_fixture
+                saved = save_fixture(out, cand)
+            else:
+                saved = out.save(cand)
             log('%-10s %s -> %s  (%dx%d)%s%s%s' % (
                 prog, 'ERR' if shader_errs else 'OK',
                 os.path.basename(str(saved)), out.width, out.height,

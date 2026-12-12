@@ -142,6 +142,7 @@ class RenderGraph:
     textures: dict[str, TextureSpec]            # texId -> spec
     programs: dict[str, Any]                    # program id -> {uniformLayout, defines}
     shaders: Optional[str] = None
+    gamut: Optional[str] = None
     element_keys: dict[str, Any] = field(default_factory=dict)
     step_state_keys: dict[str, Any] = field(default_factory=dict)
 
@@ -181,6 +182,7 @@ class RenderGraph:
             textures={k: TextureSpec.from_dict(v) for k, v in d.get("textures", {}).items()},
             programs=dict(d.get("programs", {})),
             shaders=d.get("shaders"),
+            gamut=d.get("gamut"),
             element_keys=dict(d.get("elementKeys") or {}),
             step_state_keys=dict(d.get("stepStateKeys") or {}),
         )

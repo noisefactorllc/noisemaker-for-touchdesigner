@@ -78,6 +78,12 @@ case "${1:-all}" in all) PROGS="$ALL";; *) PROGS="$1";; esac
 
 # 1. goldens — graph JSON (unchanged reference compileGraph) + golden PNG (reference WebGL2 render)
 for p in $PROGS; do
+  if [ -n "${NM_TD_INPUTS:-}" ]; then
+    [ -s "$NM_TD_INPUTS/$p.dsl" ] && [ -s "$OUT/$p.graph.json" ] && [ -s "$OUT/$p.golden.png" ] \
+      || { echo "FAIL: incomplete staged input for $p"; exit 1; }
+    export NM_LIVE_DSL=1
+    continue
+  fi
   DSL="$REPO/parity/programs/$p.dsl"; [ -f "$DSL" ] || DSL="$REPO/parity/corpus/$p.dsl"   # comps live in corpus/
   NM_REFERENCE_ROOT="$REF" node "$REPO/tools/export-graph.mjs" --file "$DSL" "$OUT/$p.graph.json" >/dev/null 2>&1 \
     || { echo "FAIL: export-graph $p"; exit 1; }

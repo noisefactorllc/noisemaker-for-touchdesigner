@@ -16,6 +16,18 @@ from noisemaker.compiler.graph.resources import allocate_resources  # noqa: E402
 
 
 class AllocateResourcesTests(unittest.TestCase):
+    def test_write_only_slots_and_pipeline_aliases(self):
+        allocations = allocate_resources([
+            {'outputs': {'color': 'node_1_out', 'unused': 'scratch'}},
+            {'outputs': {'color': 'node_2_tmp'}, 'storageTextures': {'a': 'storage'}},
+            {'nodeId': 'node_2', 'stateId': 'id_x', 'inputs': {'color': 'id_x_inputTex'},
+             'outputs': {'color': 'node_2_out'}},
+            {'inputs': {'storage': 'storage'}, 'outputs': {'color': 'node_3_out'}},
+        ])
+        self.assertEqual(allocations['node_2_tmp'], allocations['scratch'])
+        self.assertNotEqual(allocations['node_2_out'], allocations['node_1_out'])
+        self.assertNotEqual(allocations['node_3_out'], allocations['storage'])
+
     def test_a_texture_read_under_two_names_in_one_pass_is_released_once(self):
         allocations = allocate_resources([
             {"outputs": {"out": "A"}},

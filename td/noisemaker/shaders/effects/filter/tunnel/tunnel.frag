@@ -23,10 +23,16 @@ uniform bool antialias;
 out vec4 fragColor;
 
 const float PI = 3.14159265359;
+
+float nmPolarAngle(float y, float x) {
+    if (x == 0.0 || y == 0.0) return atan(y, x);
+    float angle = atan(y / x);
+    return x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle;
+}
 const float TAU = 6.28318530718;
 
 float polygonShape(vec2 uv, int sides) {
-    float a = atan(uv.x, uv.y) + PI;
+    float a = nmPolarAngle(uv.x, uv.y) + PI;
     float r = TAU / float(sides);
     return cos(floor(0.5 + a / r) * r - a) * length(uv);
 }
@@ -48,7 +54,7 @@ void nm_main() {
     float aspectRatio = fullRes.x / fullRes.y;
     if (aspectLens) { centered.x *= aspectRatio; }
     
-    float a = atan(centered.y, centered.x);
+    float a = nmPolarAngle(centered.y, centered.x);
     float r;
     
     if (shape == 0) {

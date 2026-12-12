@@ -101,6 +101,20 @@ def _decode_json_string_literal_content(raw):
         return ''.join(decoded)
 
 
+def _draw_u32(seed, key):
+    """Unsigned seed mix and UTF-8 FNV-1a from the reference draws.js."""
+    def mix(x):
+        z = (x + 0x9E3779B9) & 0xffffffff
+        z = ((z ^ (z >> 16)) * 0x21F0AAAD) & 0xffffffff
+        z = ((z ^ (z >> 15)) * 0x735A2D97) & 0xffffffff
+        return z ^ (z >> 15)
+
+    h = 0x811C9DC5
+    for byte in key.encode('utf-8'):
+        h = ((h ^ byte) * 0x01000193) & 0xffffffff
+    return mix(mix(seed) ^ h)
+
+
 def validate(ast, registry):
     return _Validator(registry)._run(ast)
 
@@ -126,9 +140,16 @@ class _Validator:
         self._element_id_records = {}
         self._let_id_uses = set()
         self._let_id_origins = 0
+        self._occurrences = {}
+        self._authored_ids = set()
+        self._claimed_ids = set()
+        self._given_names = set()
+        self._let_declarations = {}
+        self._value_scope = None
 
     def _run(self, ast):
         render = ast['render']['name'] if ast.get('render') else None
+        self._program_seed = ast['seed']['value'] if 'seed' in ast else None
         shaders_meta = ast.get('shaders')
         shaders_value = (shaders_meta.get('value') if isinstance(shaders_meta, dict)
                          else (shaders_meta if isinstance(shaders_meta, str) else None))
@@ -140,6 +161,7 @@ class _Validator:
             raise Exception("Missing required 'search' directive. Every program must start with "
                             "'search <namespace>, ...' to specify namespace search order.")
 
+        self._collect_ids(ast)
         plans = []
         # Statements compile in order. Each one sees the lets written before
         # it, and the latest assignment of a name wins. Lets that come after
@@ -162,17 +184,55 @@ class _Validator:
             'render': render,
             'searchNamespaces': list(self._search_order),
         }
+        for name in ('migration', 'seed', 'gamut'):
+            if name in ast:
+                result[name] = ast[name]['value']
         if shaders_value is not None:
             result['shaders'] = shaders_value
         return result
 
-    def _mark_let_ids(self, node):
+    def _collect_ids(self, node):
         if isinstance(node, list):
             for item in node:
-                self._mark_let_ids(item)
+                self._collect_ids(item)
+        elif isinstance(node, dict):
+            identifier = node.get('_id')
+            if (isinstance(identifier, dict) and identifier.get('type') == K.String
+                    and _ELEMENT_ID_RE.fullmatch(identifier.get('value') or '')):
+                self._authored_ids.add(identifier['value'])
+            for value in node.values():
+                self._collect_ids(value)
+
+    def _occurrence(self, name):
+        count = self._occurrences.get(name, 0) + 1
+        self._occurrences[name] = count
+        return f'{name}_{count}'
+
+    def _element_key(self, occurrence, call, original):
+        node = (call.get('kwargs') or {}).get('_id')
+        if (isinstance(node, dict) and node.get('type') == K.String and '_varRef' not in node
+                and _ELEMENT_ID_RE.fullmatch(node.get('value') or '')
+                and node['value'] not in self._claimed_ids):
+            self._claimed_ids.add(node['value'])
+            return node['value']
+        key = occurrence
+        while key in self._authored_ids or key in self._given_names:
+            key += "'"
+        self._given_names.add(key)
+        if key != occurrence:
+            self._push_diag('S014', original, f"'{occurrence}' is another element's _id:, so this element draws as '{key}'")
+        return key
+
+    def _mark_let_ids(self, node, let_key):
+        if isinstance(node, list):
+            for item in node:
+                self._mark_let_ids(item, let_key)
             return
         if not isinstance(node, dict):
             return
+        if node.get('type') == K.Call:
+            node['_letOccurrence'] = self._occurrence(node['name'])
+            node['_letKey'] = let_key
         for holder in (node, node.get('kwargs')):
             if isinstance(holder, dict):
                 id_node = holder.get('_id')
@@ -180,7 +240,7 @@ class _Validator:
                     self._let_id_origins += 1
                     id_node['_letIdOrigin'] = self._let_id_origins
         for value in node.values():
-            self._mark_let_ids(value)
+            self._mark_let_ids(value, let_key)
 
     def _record_element_id(self, id_node, element, args):
         if id_node is None:
@@ -279,7 +339,10 @@ class _Validator:
 
     def _declare_var(self, v):
         cloned_expr = _json_clone(v['expr'])
-        self._mark_let_ids(cloned_expr)
+        name = v['name']
+        count = self._let_declarations.get(name, 0) + 1
+        self._let_declarations[name] = count
+        self._mark_let_ids(cloned_expr, f'let:{name}' + (f'#{count}' if count > 1 else ''))
         expr = self._substitute(cloned_expr, [v['name']])
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
@@ -408,21 +471,13 @@ class _Validator:
             new_chain = []
             for e in node['chain']:
                 if e.get('type') == K.Call:
-                    mapped = {'type': K.Call, 'name': e['name'],
-                              'args': [self._substitute(a, resolving) for a in e['args']]}
-                    if e.get('kwargs') is not None:
-                        mapped['kwargs'] = {
-                            k: self._substitute(val, resolving) for k, val in e['kwargs'].items()
-                        }
-                    new_chain.append(self._resolve_call(mapped))
+                    new_chain.append(self._substitute(e, resolving))
                 else:
                     new_chain.append(e)
             return {'type': K.Chain, 'chain': new_chain}
         if t == K.Call:
-            mapped = {'type': K.Call, 'name': node['name'],
-                      'args': [self._substitute(a, resolving) for a in node['args']]}
-            if node.get('namespace') is not None:
-                mapped['namespace'] = node['namespace']
+            mapped = dict(node)
+            mapped['args'] = [self._substitute(a, resolving) for a in node['args']]
             if node.get('kwargs') is not None:
                 mapped['kwargs'] = {
                     k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
@@ -459,6 +514,9 @@ class _Validator:
                         merged_kw = {}
                     merged_kw.update(call['kwargs'])  # call-site wins
                 merged = {'type': K.Call, 'name': val['name'], 'args': merged_args}
+                if '_letOccurrence' in val:
+                    merged['_letOccurrence'] = val['_letOccurrence']
+                    merged['_letKey'] = val['_letKey']
                 if merged_kw is not None:
                     merged['kwargs'] = merged_kw
                 nsv = call.get('namespace') or val.get('namespace')
@@ -740,19 +798,41 @@ class _Validator:
             authored_inputs = [] if (starter_has_input and not self._is_legacy_1x) else None
 
             args = {}
+            held_by_let = '_letOccurrence' in call
+            if not held_by_let:
+                occurrence = self._occurrence(call['name'])
+                key_name = self._element_key(occurrence, call, original)
             # Resolve deprecated param aliases (reference validator.js: S007) before
             # arg processing so an aliased kwarg validates against its current name.
             kw = call.get('kwargs')
             if kw:
                 for alias_warning in self._reg.resolve_param_aliases(op_name, kw):
                     self._push_diag("S007", call, alias_warning)
+            if held_by_let:
+                id_node = (kw or {}).get('_id') or {}
+                key_name = id_node.get('value') or call['_letOccurrence']
+            scope = self._draw_scope(call, spec, op_name, key_name)
             arg_sources = self._resolve_args(chain, spec, call, op_name, original, args, write_name,
-                                             authored_inputs=authored_inputs)
+                                             scope=scope, authored_inputs=authored_inputs)
 
             idx = self._temp_index
             self._temp_index += 1
             step = self._step(op_name, args, from_input, idx,
                               comments=original.get('leadingComments'))
+            if ns:
+                snapshot = {k: ns.get(k) for k in ('name', 'resolved', 'explicit', 'source')}
+                if isinstance(ns.get('searchOrder'), list):
+                    snapshot['searchOrder'] = list(ns['searchOrder'])
+                if ns.get('fromOverride'):
+                    snapshot['fromOverride'] = True
+                step['namespace'] = {'call': snapshot}
+                if ns.get('resolved'):
+                    step['namespace']['resolved'] = ns['resolved']
+            if not held_by_let:
+                step['occurrence'] = occurrence
+                step['keyName'] = key_name
+            if scope[0] is not None:
+                self._inherit_seeds(step, spec, call, scope)
             if arg_sources is not None:
                 step['argSources'] = arg_sources
             if starter_has_input and not self._is_legacy_1x:
@@ -781,7 +861,45 @@ class _Validator:
 
     # --- argument resolution (reference/02 §6) --------------------------
 
-    def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, authored_inputs=None):
+    def _draw_scope(self, call, spec, op_name, key):
+        """Seed and stable key of this element and its argument chains."""
+        kw = call.get('kwargs') or {}
+        seed, parent = self._value_scope or (self._program_seed, None)
+        keys = spec.effect.raw.get('drawKeys', {}) if spec.effect else {}
+        op = keys.get('op', op_name)
+        element = f'{op}@{key}'
+        if '_seed' in kw:
+            node = kw['_seed']
+            value = node.get('value')
+            if node.get('type') != K.Number or not 0 <= value <= 0xffffffff or int(value) != value:
+                self._push_diag('S012', node, '_seed must be a whole number from 0 to 4294967295')
+            else:
+                seed = int(value)
+                element = op
+        elif '_letKey' in call:
+            element = call['_letKey'] + '/' + element
+        elif parent:
+            element = parent + '/e:' + op
+        return seed, element, keys.get('params', {})
+
+    @staticmethod
+    def _inherit_seeds(step, spec, call, scope):
+        seed, element, params = scope
+        kw = call.get('kwargs') or {}
+        if '_seed' in kw:
+            step['args']['_seed'] = seed
+        for i, d in enumerate(spec.args):
+            if d.name != 'seed' and not d.inherits_seed:
+                continue
+            if d.name in kw or i < len(call['args']):
+                step.setdefault('authoredSeeds', []).append(d.name)
+            elif d.has_min and d.has_max:
+                low, high = sorted((math.ceil(d.min), math.floor(d.max)))
+                draw = _draw_u32(seed, f'{element}/{params.get(d.name, d.name)}/inherit')
+                step['args'][d.name] = low + draw % (high - low + 1)
+                step.setdefault('inheritedSeeds', {})[d.name] = True
+
+    def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, scope, authored_inputs=None):
         kw = call.get('kwargs')
         seen = set()
         spec_args = spec.args
@@ -837,7 +955,13 @@ class _Validator:
 
             ty = d.type
             if ty == "surface":
-                self._resolve_surface_arg(chain, d, node, call, args, arg_key, write_name)
+                previous = self._value_scope
+                seed, element, params = scope
+                self._value_scope = seed, element + '/' + params.get(arg_key, arg_key)
+                try:
+                    self._resolve_surface_arg(chain, d, node, call, args, arg_key, write_name)
+                finally:
+                    self._value_scope = previous
             elif (node is not None and node.get('type') == K.Call
                   and len(node.get('args') or []) == (2 if node.get('name') == 'vec2' else 4)
                   and ((ty == "vec2" and node.get('name') == 'vec2')
@@ -869,6 +993,8 @@ class _Validator:
                 self._resolve_numeric_arg(d, node, call, args, arg_key)
             i += 1
 
+        if kw and '_seed' in kw:
+            seen.add('_seed')
         # _id meta-arg (2.x element identity)
         if kw is not None and "_id" in kw:
             self._record_element_id(self._substitute(kw["_id"]), call, args)
@@ -878,6 +1004,9 @@ class _Validator:
             skip_node = kw["_skip"]
             args["_skip"] = (skip_node.get('type') == K.Boolean and skip_node.get('value') is True)
             seen.add("_skip")
+        if len(call['args']) > len(spec_args):
+            self._push_diag("S009", call['args'][len(spec_args)],
+                            f"Too many positional arguments for {call['name']}(): '{call['name']}' takes {len(spec_args)}")
         # unknown-kwarg sweep (reference/02 §6.14)
         if kw is not None:
             for key in kw:

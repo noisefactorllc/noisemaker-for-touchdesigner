@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'td'))
 
-from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.dsl_compiler import CompileError, compile_graph  # noqa: E402
 from noisemaker.compiler.lang import discrete_int  # noqa: E402
 from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
@@ -248,12 +248,112 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(r_max_exact['plans'][0]['chain'][0]['args']['loopOffset'], 16777215)
         self.assertEqual([], r_max_exact['diagnostics'])
 
+    def test_named_steps_reserve_authored_ids_and_count_let_calls_at_declaration(self):
+        src = ('search synth\nmigration 9\nlet a = noise()\n'
+               'a().write(o0)\nnoise().write(o1)\nnoise(_id: "noise_2").write(o2)')
+        tree = parse(lex(src), self.registry)
+        self.assertEqual(tree['migration'], {'value': 9, 'loc': {'line': 2, 'col': 1}})
+        validated = validate(tree, self.registry)
+        self.assertEqual(validated['migration'], 9)
+        names = [(s.get('occurrence'), s.get('keyName')) for p in validated['plans']
+                 for s in p['chain'] if not s.get('builtin')]
+        self.assertEqual(names, [(None, None), ('noise_2', "noise_2'"), ('noise_3', 'noise_2')])
+        self.assertEqual([d['code'] for d in validated['diagnostics']], ['S014'])
+
+    def test_migration_bounds_and_surplus_arguments(self):
+        for value in ('0', '4294967296', '1.5', '2\nmigration 3'):
+            with self.subTest(value=value), self.assertRaises(DslSyntaxError) as caught:
+                parse(lex('search synth\nmigration ' + value + '\nnoise().write(o0)'), self.registry)
+            self.assertIn('migration', str(caught.exception))
+        tree = parse(lex('search synth\nsolid(0.2, 0.6, 0.9).write(o0)'), self.registry)
+        diagnostic = validate(tree, self.registry)['diagnostics'][-1]
+        self.assertEqual((diagnostic['code'], diagnostic['severity']), ('S009', 'error'))
+        self.assertEqual(diagnostic['location'], {'line': 2, 'column': 17})
+
+    def test_surplus_positionals_in_bundled_editions(self):
+        for version, args in [('1', '5, 1.0, true, 2'), ('1.0', '5, 1.0, true, 2, 3')]:
+            src = f'search synth, filter\nshaders {version}\nnoise().posterize({args}).write(o0)'
+            with self.subTest(version=version), self.assertRaises(CompileError) as caught:
+                compile_graph(src, self.registry)
+            self.assertEqual([(d['code'], d['severity']) for d in caught.exception.diagnostics],
+                             [('S009', 'error')])
+
+    def test_program_directives_and_seed_inheritance(self):
+        for expression, seed in [('noise()', 8), ('noise(_seed: 7)', 61),
+                                 ('noise(_id: "foo")', 1), ('noise(seed: 19)', 19),
+                                 ('let x = noise()\nx()', 84)]:
+            with self.subTest(expression=expression):
+                src = 'search synth\nmigration 2\nseed 7\ngamut p3\n' + expression + '.write(o0)'
+                tree = parse(lex(src), self.registry)
+                self.assertEqual(tree['seed'], {'value': 7, 'loc': {'line': 3, 'col': 1}})
+                self.assertEqual(tree['gamut'], {'value': 'p3', 'loc': {'line': 4, 'col': 1}})
+                validated = validate(tree, self.registry)
+                self.assertEqual((validated['seed'], validated['gamut']), (7, 'p3'))
+                step = validated['plans'][0]['chain'][0]
+                if 'seed: 19' in expression:
+                    self.assertEqual(step['authoredSeeds'], ['seed'])
+                else:
+                    self.assertEqual(step['inheritedSeeds'], {'seed': True})
+                graph = compile_graph(src, self.registry)
+                self.assertEqual(graph['gamut'], 'p3')
+                self.assertEqual(graph['passes'][0]['uniforms']['seed'], seed)
+                self.assertNotIn('_seed', graph['passes'][0]['uniforms'])
+
+    def test_seed_inherits_on_designated_non_seed_parameter(self):
+        src = 'search synth, points, render\nseed 7\nnoise().pointsEmit().life().pointsRender().write(o0)'
+        validated = validate(parse(lex(src), self.registry), self.registry)
+        step = validated['plans'][0]['chain'][2]
+        self.assertEqual(step['inheritedSeeds'], {'matrixSeed': True})
+        self.assertEqual(step['args']['matrixSeed'], 210)
+
+    def test_seeded_surface_chains_follow_the_parent_draw_key(self):
+        for statement, seeds in [
+                ('noise().blendMode(blendTex: noise())', [8, 93]),
+                ('noise().blendMode(_seed: 11, blendTex: noise())', [8, 13]),
+                ('noise().blendMode(_id: "m", blendTex: noise())', [8, 44]),
+                ('noise().blendMode(blendTex: noise().blendMode(blendTex: noise()))', [8, 93, 40]),
+                ('noise().applyMode(blendTex: noise())', [8, 18]),
+                ('let x = noise()\nnoise().blendMode(blendTex: x())', [22, 84])]:
+            with self.subTest(statement=statement):
+                graph = compile_graph('search synth, mixer\nseed 7\n' + statement + '.write(o0)', self.registry)
+                self.assertEqual([p['uniforms']['seed'] for p in graph['passes']
+                                  if p['func'] == 'noise'], seeds)
+        graph = compile_graph('search synth, mixer\nnoise().blendMode(_seed: 7, blendTex: noise()).write(o0)',
+                              self.registry)
+        self.assertEqual([p['uniforms']['seed'] for p in graph['passes'] if p['func'] == 'noise'], [1, 2])
+
+    def test_seed_and_gamut_validation(self):
+        for number in (0, 4294967295):
+            tree = parse(lex(f'search synth\nseed {number}\nnoise().write(o0)'), self.registry)
+            self.assertEqual(tree['seed']['value'], number)
+        for directive, code in [('seed 4294967296', 'P011'), ('seed 1.0', 'P011'),
+                                ('seed 1\nseed 0', 'P011'), ('gamut srgb', 'P012'),
+                                ('gamut p3\ngamut p3', 'P012')]:
+            with self.subTest(directive=directive), self.assertRaises(DslSyntaxError) as error:
+                parse(lex('search synth\n' + directive + '\nnoise().write(o0)'), self.registry)
+            self.assertEqual(error.exception.diagnostic['code'], code)
+        with self.assertRaises(CompileError) as caught:
+            compile_graph('search synth\nnoise(_seed: 4294967296).write(o0)', self.registry)
+        self.assertEqual(caught.exception.diagnostics[0]['code'], 'S012')
+
+    def test_particle_reader_keeps_its_emitter_identity(self):
+        graph = compile_graph('search synth, render, points\n'
+                              'noise().pointsEmit(_id: "source", stateSize: x64)'
+                              '.buddhabrot().pointsRender().write(o0)', self.registry)
+        record = graph['stepStateKeys']['2']
+        binding = record['shared']['global_xyz']
+        self.assertEqual(binding['ownerIdentity'], 'source')
+        self.assertEqual(binding['ownerStep'], 1)
+        self.assertEqual(binding['ownerKey'], graph['elementKeys']['source']['key'])
+        self.assertEqual(binding['key'], graph['stepStateKeys']['1']['state']['global_xyz'])
+        self.assertNotIn('global_xyz', record['state'])
+
     def test_element_id_validation_duplicates_and_expander_keying(self):
         # Valid _id on effect, read, write, and duplicate detection in traversal order
         src = (
             'search synth, filter, mixer\n'
             'reactionDiffusion(_id: "rdA", zoom: x4)'
-            '.blendMode(tex: reactionDiffusion(_id: "rdA", zoom: x16))'
+            '.blendMode(blendTex: reactionDiffusion(_id: "rdA", zoom: x16))'
             '.write(o0, _id: "out0")\n'
             'read(o0, _id: "in0").write(o1)\n'
             'render(o1)\n'
@@ -286,7 +386,7 @@ class Contracts2xTests(unittest.TestCase):
             'search synth\nnoise(_id: 123).write(o0)\n',
             'search synth\nnoise(_id: "1bad").write(o0)\n',
             'search synth\nlet tag = "ok"\nnoise(_id: tag).write(o0)\n',
-            'search synth, mixer\nnoise().write(o1)\nnoise().blendMode(tex: read(o1, _id: "val")).write(o0)\n',
+            'search synth, mixer\nnoise().write(o1)\nnoise().blendMode(blendTex: read(o1, _id: "val")).write(o0)\n',
         ):
             with self.subTest(bad_src=bad_src):
                 r = validate(parse(lex(bad_src), self.registry), self.registry)
@@ -296,7 +396,7 @@ class Contracts2xTests(unittest.TestCase):
         let_dup = (
             'search synth, mixer\n'
             'let n = noise(_id: "sharedLet")\n'
-            'n().blendMode(tex: n()).write(o0)\n'
+            'n().blendMode(blendTex: n()).write(o0)\n'
         )
         r_let = validate(parse(lex(let_dup), self.registry), self.registry)
         self.assertTrue(any(d['code'] == 'S011' for d in r_let['diagnostics']))

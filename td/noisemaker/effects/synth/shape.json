@@ -84,7 +84,38 @@
         "Misc:": null,
         "rings": 400,
         "sine": 410
-      }
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Noise:",
+        "noiseConstant",
+        "noiseLinear",
+        "noiseHermite",
+        "noiseCatmullRom3x3",
+        "noiseCatmullRom4x4",
+        "noiseBSpline3x3",
+        "noiseBSpline4x4",
+        "noiseSimplex",
+        "noiseSine",
+        "Misc:",
+        "rings",
+        "sine"
+      ]
     },
     "loopBOffset": {
       "type": "int",
@@ -120,7 +151,38 @@
         "Misc:": null,
         "rings": 400,
         "sine": 410
-      }
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Noise:",
+        "noiseConstant",
+        "noiseLinear",
+        "noiseHermite",
+        "noiseCatmullRom3x3",
+        "noiseCatmullRom4x4",
+        "noiseBSpline3x3",
+        "noiseBSpline4x4",
+        "noiseSimplex",
+        "noiseSine",
+        "Misc:",
+        "rings",
+        "sine"
+      ]
     },
     "loopAScale": {
       "type": "float",
@@ -175,5 +237,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

@@ -45,5 +45,11 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "cellSize",
+    "renderScale": true
+  },
+  "loopLevel": "exact"
 }

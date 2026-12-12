@@ -26,11 +26,25 @@ def engine_uniforms(width, height, time, *, frame=0, delta_time=0.0,
         fr = [w, h]
         full_aspect = aspect_value
 
+    # The stable renderers consume the default view even without a scene.
+    near, far = 0.1, 1000.0
+    tangent = 0.5773502691896257
+    focal = 1 / tangent
+    depth = 1 / (near - far)
+
     # Correctly-rounded reciprocals (reference/04 §10.1): shaders multiply by
     # these instead of dividing so a relaxed-math backend never lowers the
     # division to an approximate reciprocal multiply (aspectInv backs
     # rotate2D's final rescale; invFullResolution backs the uv chain).
     return {
+        'viewPosition': [0.0, 0.0, 5.0],
+        'viewNear': near, 'viewFar': far,
+        'viewTanHalfFov': tangent, 'viewOrthoHeight': 2.0,
+        'viewMatrix': [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1],
+        'projectionMatrix': [
+            focal / (full_aspect or 1), 0, 0, 0, 0, focal, 0, 0,
+            0, 0, (far + near) * depth, -1, 0, 0, 2 * far * near * depth, 0,
+        ],
         'time': float(time),
         'deltaTime': float(delta_time),
         'frame': int(frame),
@@ -52,4 +66,6 @@ ENGINE_UNIFORM_NAMES = frozenset({
     'time', 'deltaTime', 'frame', 'resolution', 'tileOffset',
     'fullResolution', 'aspect', 'aspectRatio', 'aspectInv',
     'invFullResolution', 'renderScale',
+    'viewPosition', 'viewNear', 'viewFar', 'viewTanHalfFov', 'viewOrthoHeight',
+    'viewMatrix', 'projectionMatrix',
 })

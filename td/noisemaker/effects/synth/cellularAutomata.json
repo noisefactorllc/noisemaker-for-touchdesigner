@@ -86,9 +86,10 @@
     }
   },
   "globals": {
-    "tex": {
+    "seedTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "zoom": {
       "type": "int",
@@ -126,7 +127,27 @@
         "simpleReplicator": 15,
         "waffles": 16,
         "pondLife": 17
-      }
+      },
+      "displayOrder": [
+        "amoeba",
+        "anneal",
+        "classicLife",
+        "coral",
+        "dayNight",
+        "diamoeba",
+        "gliderWalk",
+        "highlife",
+        "lifeWithoutDeath",
+        "maze",
+        "morley",
+        "pondLife",
+        "replicator",
+        "seeds",
+        "simpleReplicator",
+        "size2x2",
+        "size34Life",
+        "waffles"
+      ]
     },
     "smoothing": {
       "type": "int",
@@ -176,13 +197,19 @@
       "max": 7
     }
   },
+  "drawKeys": {
+    "op": "synth.cellularAutomata",
+    "params": {
+      "seedTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "update",
       "program": "caFb",
       "inputs": {
         "bufTex": "global_ca_state",
-        "tex": "tex"
+        "tex": "seedTex"
       },
       "outputs": {
         "fragColor": "global_ca_state"
@@ -195,7 +222,7 @@
         "fbTex": "global_ca_state",
         "prevFrameTex": "global_ca_state",
         "bufTex": "global_ca_state",
-        "tex": "tex"
+        "tex": "seedTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -214,5 +241,10 @@
       },
       "format": "rgba16f"
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "seedTex"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame cellular automata state (global_ca_state)"
 }

@@ -1,6 +1,6 @@
 {
   "name": "Kaleido",
-  "namespace": "classicNoisedeck",
+  "namespace": "filter",
   "func": "kaleido",
   "starter": false,
   "tags": [
@@ -63,7 +63,38 @@
         "Misc:": null,
         "rings": 400,
         "sine": 410
-      }
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Noise:",
+        "noiseConstant",
+        "noiseLinear",
+        "noiseHermite",
+        "noiseCatmullRom3x3",
+        "noiseCatmullRom4x4",
+        "noiseBSpline3x3",
+        "noiseBSpline4x4",
+        "noiseSimplex",
+        "noiseSine",
+        "Misc:",
+        "rings",
+        "sine"
+      ]
     },
     "loopScale": {
       "type": "float",
@@ -119,7 +150,21 @@
         "shadow": 6,
         "sharpen": 7,
         "sobel": 8
-      }
+      },
+      "displayOrder": [
+        "none",
+        "blur",
+        "derivatives",
+        "derivDivide",
+        "edge",
+        "emboss",
+        "outline",
+        "pixels",
+        "posterize",
+        "shadow",
+        "sharpen",
+        "sobel"
+      ]
     },
     "effectWidth": {
       "type": "float",
@@ -128,6 +173,10 @@
       "min": 0,
       "max": 10
     }
+  },
+  "drawKeys": {
+    "op": "classicNoisedeck.kaleido",
+    "params": {}
   },
   "passes": [
     {
@@ -141,5 +190,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "folds input coordinates radially across the full frame",
+  "loopLevel": "exact"
 }

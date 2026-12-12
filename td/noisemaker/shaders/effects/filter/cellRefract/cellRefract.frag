@@ -8,6 +8,75 @@
  */
 
 
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
 // SHAPE and KERNEL are compile-time defines injected by the runtime (see
 // definition.js `globals.{shape,kernel}.define`). Same Knob 2 rationale as
 // classicNoisedeck/effects: shape is dispatched 25 times per pixel inside
@@ -115,28 +184,9 @@ float map(float value, float inMin, float inMax, float outMin, float outMax) {
     return outMin + (outMax - outMin) * (value - inMin) / (inMax - inMin);
 }
 
-// PCG PRNG - MIT License
-// https://github.com/riccardoscalco/glsl-pcg-prng
-uvec3 pcg(uvec3 v) {
-	v = v * uint(1664525) + uint(1013904223);
-
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-
-	v ^= v >> uint(16);
-
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-
-	return v;
+vec3 prng(uvec3 p) {
+	return vec3(nm_pcg3d(p)) / float(uint(0xffffffff));
 }
-
-vec3 prng (vec3 p) {
-	return vec3(pcg(uvec3(p))) / float(uint(0xffffffff));
-}
-// end PCG PRNG
 
 vec3 hsv2rgb(vec3 hsv) {
     float h = fract(hsv.x);
@@ -368,9 +418,10 @@ float smin(float a, float b, float k) {
 
 float cells(vec2 st, float freq, float cellSize) {
 	st *= freq;
-	st += prng(vec3(float(seed))).xy;
+	uint seedBits = nm_seed_u32(seed);
+	st += prng(uvec3(seedBits)).xy;
 
-	vec2 i = floor(st);
+	ivec2 i = nm_lattice_ivec2(st);
 	vec2 f = fract(st);
 
 	float d = 1.0;
@@ -378,12 +429,12 @@ float cells(vec2 st, float freq, float cellSize) {
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
 			vec2 n = vec2(float(x), float(y));
-			vec2 wrap = i + n;
-            //wrap = wrapEdges(wrap, freq);
-			vec2 point = prng(vec3(wrap, float(seed))).xy;
+			ivec2 cell = i + ivec2(x, y);
+			uvec2 cellBits = uvec2(uint(cell.x), uint(cell.y));
+			vec2 point = prng(uvec3(cellBits, seedBits)).xy;
 
-            vec3 r1 = prng(vec3(float(seed), wrap)) * 0.5 - 0.25;
-			vec3 r2 = prng(vec3(wrap, float(seed))) * 2.0 - 1.0;
+			vec3 r1 = prng(uvec3(seedBits, cellBits)) * 0.5 - 0.25;
+			vec3 r2 = prng(uvec3(cellBits, seedBits)) * 2.0 - 1.0;
             float spd = floor(speed);
             point += vec2(sin(time * TAU * spd + r2.x) * r1.x, cos(time * TAU * spd + r2.y) * r1.y);
 

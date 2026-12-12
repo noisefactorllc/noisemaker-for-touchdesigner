@@ -26,7 +26,21 @@
         "triangularGrid": 8,
         "waves": 10,
         "zigzag": 11
-      }
+      },
+      "displayOrder": [
+        "checkerboard",
+        "concentricRings",
+        "dots",
+        "grid",
+        "hearts",
+        "hexagons",
+        "radialLines",
+        "spiral",
+        "stripes",
+        "triangularGrid",
+        "waves",
+        "zigzag"
+      ]
     },
     "scale": {
       "type": "float",
@@ -110,5 +124,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

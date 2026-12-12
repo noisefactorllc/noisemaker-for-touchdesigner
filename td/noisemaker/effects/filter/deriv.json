@@ -28,5 +28,12 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "amount",
+    "renderScale": true,
+    "max": 256
+  },
+  "loopLevel": "exact"
 }

@@ -20,6 +20,11 @@ void main() {
     vec2 uv = (vec2(coord) + 0.5) / vec2(stateSize);
     vec3 heightColor = texture(heightTex, uv).rgb;
     float elevation = dot(heightColor, vec3(0.2126, 0.7152, 0.0722));
+    // The grid is gridScale wide, and as deep as the frame's shape makes it.
+    // Every surface has the frame's shape, so what is drawn on the grid keeps
+    // its proportions. aspectInv is the frame's height over its width. It is
+    // computed outside the shader, so both backends multiply by one value,
+    // and on a square frame it is exactly 1.
     float gridDepth = gridScale * aspectInv;
     // XZ ground plane, Y elevation. These are world coordinates, not UVs.
     // The image's top row lies at -Z, so a view from above along -Y with
@@ -28,5 +33,10 @@ void main() {
         elevation * heightScale + heightOffset,
         (0.5 - uv.y) * gridDepth, 1.0);
     outVel = vec4(0.0, 0.0, 0.0, texelFetch(velTex, coord, 0).w);
-    outRGBA = texture(diffuseTex, uv);
+    // The state texture is rgba8, and a render target's float-to-unorm8
+    // rounding of the 127.5 halfway value differs per driver (measured 128 on
+    // SwiftShader, 127 on ANGLE D3D11). Quantize to the state grid here with
+    // the deterministic round-half-up idiom, so every driver stores the same
+    // byte and the sampled 8-bit value round-trips exactly.
+    outRGBA = floor(texture(diffuseTex, uv) * 255.0 + 0.5) / 255.0;
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """App-free regressions for parity gate failure propagation."""
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -90,7 +91,7 @@ class EvolveFrameDriverTests(unittest.TestCase):
         def numpyArray(self):
             raise RuntimeError('not needed')
 
-    def _run(self, frames, samples, timestep="0.01"):
+    def _run(self, frames, samples, timestep="0.01", *, routed=False, stalled=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "td").mkdir()
@@ -105,9 +106,21 @@ class EvolveFrameDriverTests(unittest.TestCase):
                    "NM_TIMESTEP": timestep, "NM_SAMPLES": ",".join(str(s) for s in samples)}
             with mock.patch.dict(os.environ, env):
                 exec(compile(source, "parity_evolve.py", "exec"), namespace)
-            nm = SimpleNamespace(pipeline=SimpleNamespace(
-                set_time=lambda t: setattr(out, "time", round(t, 6)),
-                backend=SimpleNamespace(_feedback={"state": feedback})))
+            def refresh(t):
+                out.time = round(t, 6)
+
+            backend = SimpleNamespace(_feedback={"state": feedback}, frame=-1,
+                                      delta_time=float(timestep), refresh_uniforms=refresh)
+
+            def set_time(t):
+                if routed and not stalled:
+                    backend.frame += 1
+                refresh(t)
+
+            nm = SimpleNamespace(pipeline=SimpleNamespace(set_time=set_time, backend=backend))
+            if routed:
+                namespace["os"] = SimpleNamespace(environ={"NM_TD_INPUTS": str(root)})
+                namespace["_save_sample"] = lambda step, top: top.save(f"{step}.png")
             namespace["_state"].update(nm=nm, out=out, done=False)
             for frame in range(1, frames + 3):
                 if namespace["_state"].get("done"):
@@ -127,8 +140,30 @@ class EvolveFrameDriverTests(unittest.TestCase):
         self.assertEqual(saved, {"probe.f0001.candidate.png": (1, 0.25), "probe.f0002.candidate.png": (2, 0.26),
                                  "probe.f0003.candidate.png": (3, 0.27), "probe.f0008.candidate.png": (8, 0.32)})
 
+    def test_routed_driver_requires_the_runtime_to_advance(self):
+        args = (8, (1, 2, 8), str(1 / 600))
+        self.assertEqual(self._run(*args, routed=True),
+                         {"1.png": (1, 0.25), "2.png": (2, 0.251667), "8.png": (8, 0.261667)})
+        self.assertEqual(self._run(*args, routed=True, stalled=True), {})
+
+    def test_historical_fixed_time_accumulation_still_cooks_each_frame(self):
+        self.assertEqual(self._run(8, (1, 2, 8), "0"), {
+            f"probe.f{step:04d}.candidate.png": (step, 0.25) for step in (1, 2, 8)})
+
 
 class HarnessContractTests(unittest.TestCase):
+    def test_ssim_resolves_small_differences_without_exceeding_unity(self):
+        import runpy
+        import numpy as np
+        ssim = runpy.run_path(str(REPO / "parity" / "compare.py"))["global_ssim"]
+        ramp = np.arange(256, dtype=np.float32) / 255
+        golden = np.tile(ramp[None, :, None], (256, 1, 4))
+        candidate = golden.copy()
+        candidate[0, 0, 1] += 1 / 255
+        self.assertEqual(ssim(golden, golden), 1.0)
+        self.assertLess(ssim(golden, candidate), 1.0)
+        self.assertAlmostEqual(ssim(golden, candidate), 0.9999999995212053, places=13)
+
     def test_candidate_binding_rejects_a_symlinked_runtime_file(self):
         spec = importlib.util.spec_from_file_location("nm_td_ledger", REPO / "parity" / "write-ledger.py")
         ledger = importlib.util.module_from_spec(spec)
@@ -222,6 +257,69 @@ class HarnessContractTests(unittest.TestCase):
 
     def test_selected_perspective_points_accumulation_enters_the_canonical_summary(self):
         self.check_selected_accumulation("heightGrid_pointsRender_perspective")
+
+    def test_routed_capture_evidence_rejects_missing_or_uniform_inputs(self):
+        stage = load_stage_coverage()
+        with tempfile.TemporaryDirectory() as work, redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, NM_REFERENCE_ROOT=work, NM_CASES=""):
+            root = Path(work)
+            programs = root / "programs"
+            inputs = root / "inputs"
+            effects = root / "shaders/effects"
+            for directory in (programs, inputs, effects):
+                directory.mkdir(parents=True)
+            manifest = effects / "manifest.json"
+            manifest.write_text('{"synth/noise": {}}')
+            stage.ORIGINALS = programs
+            stage.PROGRAMS = stage.INPUTS = inputs
+            stage.OUT = root
+            original = "solid(0.2, 0.6, 0.9)"
+            (programs / "solid.dsl").write_text(original)
+            stage.ROUTES = {"solid": {"lane": "matched-refusal", "original": original,
+                                       "originalSha256": hashlib.sha256(original.encode()).hexdigest()}}
+            name = "authority-test-noise"
+            stage.ORACLE = {"solid": {"refusal": "S009"}, name: {
+                "passes": [{"namespace": "synth", "func": "noise", "inputs": {}, "outputs": {}}]}}
+            dsl = "search synth\\nnoise().write(o0)"
+            stage.COVERAGE = {name: {"dsl": dsl, "inputSha256": hashlib.sha256(dsl.encode()).hexdigest(),
+                                     "bindings": {}, "bindingsSha256": hashlib.sha256(b"{}").hexdigest()}}
+            (inputs / (name + ".dsl")).write_text(dsl)
+            selected = root / "selected"
+            selected.write_text(name)
+            golden = root / (name + ".golden.png")
+            candidate = root / (name + ".candidate.png")
+            golden.write_bytes(fixture_png((25, 50, 75, 255), (255, 255, 255, 255)))
+            candidate.write_bytes(golden.read_bytes())
+            stage.verify_captures(selected)
+            proof = json.loads((inputs / "captures.json").read_text())[name]
+            self.assertTrue(proof["informative"])
+            self.assertEqual(proof["candidateSha256"], hashlib.sha256(candidate.read_bytes()).hexdigest())
+            manifest.write_text('{"synth/noise": {}, "synth/solid": {}}')
+            with self.assertRaisesRegex(ValueError, "missing informative"):
+                stage.verify_captures(selected)
+            for image in (fixture_png((100, 150, 200, 255)), fixture_png((0, 0, 0, 0), (10, 25, 50, 0))):
+                candidate.write_bytes(image)
+                with self.assertRaisesRegex(ValueError, "uninformative"):
+                    stage.verify_captures(selected)
+            stage.COVERAGE[name]["bindings"]["unexpected"] = {}
+            with self.assertRaisesRegex(ValueError, "texture bytes changed"):
+                stage.program_names()
+            (programs / "solid.dsl").write_text("noise()")
+            with self.assertRaisesRegex(ValueError, "original bytes changed"):
+                stage.program_names()
+
+    def test_playback_detects_self_read_and_back_edge_only(self):
+        stage = load_stage_coverage()
+        source = {"inputs": {}, "outputs": {"color": "a"}}
+        read = {"inputs": {"inputTex": "a"}, "outputs": {"color": "b"}}
+        stage.ORACLE = {
+            "plain": {"passes": [source, read]},
+            "feedback": {"passes": [read, source]},
+            "self": {"passes": [{"inputs": {"previous": "a"}, "outputs": {"new": "a"}}]},
+        }
+        self.assertFalse(stage.needs_playback("plain"))
+        self.assertTrue(stage.needs_playback("feedback"))
+        self.assertTrue(stage.needs_playback("self"))
 
     def test_stage_and_ledger_share_the_accumulation_cases(self):
         stage = load_stage_coverage()
@@ -329,7 +427,7 @@ class HarnessContractTests(unittest.TestCase):
             (root / "td" / "noisemaker" / "runtime").mkdir(parents=True)
             runtime_source = root / "td" / "noisemaker" / "runtime" / "probe.py"
             runtime_source.write_text("version = 1\n")
-            for helper in ("parity_evolve.py", "build_evolve_toe.py"):
+            for helper in ("parity_evolve.py", "parity_inputs.py", "build_evolve_toe.py"):
                 shutil.copy2(REPO / "td" / helper, root / "td" / helper)
             shutil.copy2(REPO / "scripts" / "parity-summary", root / "scripts" / "parity-summary")
             (root / "scripts" / "test").write_text('NM_REFERENCE_SHA_PINNED="' + reference_sha + '"\n')
@@ -660,6 +758,30 @@ class HarnessContractTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     stage.render_goldens(["chrome"])
             self.assertFalse(stale.exists())
+
+    def test_playback_goldens_advance_one_clock_step_per_render(self):
+        stage = load_stage_coverage()
+        with tempfile.TemporaryDirectory() as temp:
+            stage.OUT = stage.PROGRAMS = temp
+            with mock.patch.object(stage.subprocess, "run") as run:
+                stage.render_goldens(["flock"], timestep=stage.SIMULATION_STEP)
+                stage.render_goldens(["adjust"])
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual([float(cmd[cmd.index("--timestep") + 1]) for cmd in commands], [1 / 600, 0])
+
+    def test_legacy_goldens_use_migrated_dsl_and_current_renderer(self):
+        stage = load_stage_coverage()
+        with tempfile.TemporaryDirectory() as temp:
+            stage.OUT = stage.PROGRAMS = temp
+            dsl = Path(temp) / 'cnd_caustic.dsl'
+            dsl.write_text("search classicNoisedeck\nshaders 1\ncaustic().write(o0)\nrender(o0)\n")
+            with mock.patch.dict(os.environ, NM_REFERENCE_ROOT="current"), \
+                    mock.patch.object(stage.subprocess, "run") as run:
+                stage.render_goldens([dsl.stem], legacy="archive")
+            args, kwargs = run.call_args
+            self.assertEqual(Path(args[0][2]).read_text(), f"{dsl.stem} {dsl}\n")
+            self.assertEqual(kwargs["env"]["NM_REFERENCE_ROOT"], "current")
+            self.assertEqual(kwargs["env"]["NM_TD_LEGACY_EDITION"], "archive")
 
     def test_compare_only_sweep_counts_a_missing_golden_as_failure(self):
         with tempfile.TemporaryDirectory(prefix="nm-td-sweep-") as temp:

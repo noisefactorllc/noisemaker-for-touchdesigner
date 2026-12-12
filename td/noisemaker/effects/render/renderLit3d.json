@@ -48,24 +48,34 @@
       "max": 5,
       "zero": 0
     },
-    "cameraPosition": {
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        8.110048,
+        0,
+        0
+      ],
+      "uniform": "rotation",
+      "min": 0,
+      "max": 360
+    },
+    "translation": {
       "type": "vec3",
       "default": [
         0,
-        0.1425,
-        1
+        0,
+        1.464643
       ],
-      "uniform": "cameraPosition",
-      "min": [
-        -1,
-        -1,
-        -1
-      ],
-      "max": [
-        1,
-        1,
-        1
-      ]
+      "uniform": "translation",
+      "min": -100,
+      "max": 100
+    },
+    "zoom": {
+      "type": "float",
+      "default": 1.154701,
+      "uniform": "zoom",
+      "min": 0.01,
+      "max": 100
     },
     "bgColor": {
       "type": "color",
@@ -86,9 +96,9 @@
     "lightDirection": {
       "type": "vec3",
       "default": [
-        0.5,
-        0.5,
-        1
+        0.408248,
+        0.288978,
+        0.865924
       ],
       "uniform": "lightDirection"
     },
@@ -125,7 +135,7 @@
       "max": 2
     },
     "shininess": {
-      "type": "float",
+      "type": "int",
       "default": 32,
       "uniform": "shininess",
       "min": 1,
@@ -160,8 +170,7 @@
       "name": "render",
       "program": "renderLit3d",
       "inputs": {
-        "volumeCache": "inputTex3d",
-        "analyticalGeo": "inputGeo"
+        "volumeCache": "inputTex3d"
       },
       "outputs": {
         "color": "outputTex",
@@ -179,5 +188,7 @@
   },
   "defaultProgram": "search synth3d, filter3d, render\n\nnoise3d()\n.renderLit3d(specularIntensity: 2, shininess: 64)\n.write(o0)",
   "outputTex3d": "inputTex3d",
-  "outputGeo": "screenGeoBuffer"
+  "outputGeo": "screenGeoBuffer",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

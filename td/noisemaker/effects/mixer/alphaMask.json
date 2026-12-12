@@ -8,13 +8,15 @@
   ],
   "description": "Alpha transparency blend",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "baseTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "mix": {
       "type": "float",
@@ -29,13 +31,19 @@
       "uniform": "maskMode"
     }
   },
+  "drawKeys": {
+    "op": "mixer.alphaMask",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "alphaMask",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex",
+        "tex": "blendTex",
         "baseTex": "baseTex"
       },
       "uniforms": {
@@ -48,5 +56,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\npolygon(smooth: 0, bgAlpha: 0)\n  .write(o0)\n\n noise(scaleX: 100, scaleY: 100)\n  .alphaMask(tex: read(o0))\n  .write(o1)\n"
+  "defaultProgram": "search mixer, synth\n\npolygon(smooth: 0, bgAlpha: 0)\n  .write(o0)\n\n noise(scaleX: 100, scaleY: 100)\n  .alphaMask(blendTex: read(o0))\n  .write(o1)\n",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

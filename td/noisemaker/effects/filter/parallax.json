@@ -8,9 +8,10 @@
   ],
   "description": "Pseudo-3D perspective shift from a height map",
   "globals": {
-    "heightMap": {
+    "heightTex": {
       "type": "surface",
-      "default": "inputTex"
+      "default": "inputTex",
+      "unset": "chain"
     },
     "direction": {
       "type": "vec3",
@@ -29,13 +30,19 @@
       "max": 1
     }
   },
+  "drawKeys": {
+    "op": "filter.parallax",
+    "params": {
+      "heightTex": "heightMap"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "parallax",
       "inputs": {
         "inputTex": "inputTex",
-        "heightMap": "heightMap"
+        "heightMap": "heightTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -43,5 +50,11 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search filter, synth\n\nnoise(ridges: true)\n.parallax()\n.write(o0)"
+  "defaultProgram": "search filter, synth\n\nnoise(ridges: true)\n.parallax()\n.write(o0)",
+  "paramAliases": {
+    "heightMap": "heightTex"
+  },
+  "tiling": "none",
+  "tilingReason": "displaces parallax occlusion samples by resolution-proportional UV shifts",
+  "loopLevel": "exact"
 }

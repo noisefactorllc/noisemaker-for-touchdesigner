@@ -1,6 +1,6 @@
 {
   "name": "Coalesce",
-  "namespace": "classicNoisedeck",
+  "namespace": "mixer",
   "func": "coalesce",
   "starter": false,
   "tags": [
@@ -9,9 +9,10 @@
   ],
   "description": "Coalescing blend effect",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "blendMode": {
       "type": "int",
@@ -44,7 +45,35 @@
         "screen": 16,
         "softLight": 17,
         "subtract": 18
-      }
+      },
+      "displayOrder": [
+        "add",
+        "alpha",
+        "brightnessAB",
+        "brightnessBA",
+        "cloak",
+        "colorBurn",
+        "colorDodge",
+        "darken",
+        "difference",
+        "exclusion",
+        "glow",
+        "hardLight",
+        "hueAB",
+        "hueBA",
+        "lighten",
+        "mix",
+        "multiply",
+        "negation",
+        "overlay",
+        "phoenix",
+        "reflect",
+        "saturationAB",
+        "saturationBA",
+        "screen",
+        "softLight",
+        "subtract"
+      ]
     },
     "mix": {
       "type": "float",
@@ -82,13 +111,19 @@
       "max": 180
     }
   },
+  "drawKeys": {
+    "op": "classicNoisedeck.coalesce",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "coalesce",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "uniforms": {
         "mixAmt": "mix"
@@ -98,5 +133,10 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

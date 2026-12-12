@@ -89,7 +89,18 @@
         "normal": 6,
         "overlay": 7,
         "screen": 8
-      }
+      },
+      "displayOrder": [
+        "add",
+        "darken",
+        "difference",
+        "dodge",
+        "lighten",
+        "multiply",
+        "normal",
+        "overlay",
+        "screen"
+      ]
     },
     "mix": {
       "type": "float",
@@ -111,5 +122,14 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "size",
+    "add": 1,
+    "renderScale": true,
+    "min": 1,
+    "max": 3
+  },
+  "loopLevel": "exact"
 }

@@ -96,7 +96,18 @@
         "scepterValley": 3,
         "seahorseValley": 1,
         "spiralGalaxy": 7
-      }
+      },
+      "displayOrder": [
+        "manual",
+        "birdOfParadise",
+        "doubleSpiral",
+        "elephantValley",
+        "feigenbaum",
+        "miniBrot",
+        "scepterValley",
+        "seahorseValley",
+        "spiralGalaxy"
+      ]
     },
     "outputMode": {
       "type": "int",
@@ -193,5 +204,6 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact"
 }

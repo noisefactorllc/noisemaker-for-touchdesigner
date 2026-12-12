@@ -126,7 +126,7 @@ def candidate_sources(root, name="cellularAutomata"):
     if not paths:
         raise ValueError("candidate runtime sources are missing")
     paths.extend(root / name for name in (
-        "td/parity_evolve.py", "td/build_evolve_toe.py", "parity/evolve.sh",
+        "td/parity_evolve.py", "td/parity_inputs.py", "td/build_evolve_toe.py", "parity/evolve.sh",
         "parity/accumulate.sh", "parity/pylib.sh", "parity/compare.py", "parity/write-ledger.py", "parity/reference_archive.py",
         f"parity/programs/{name}.dsl",
     ))

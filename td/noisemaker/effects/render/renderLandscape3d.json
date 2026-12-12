@@ -29,10 +29,10 @@
     },
     "zoom": {
       "type": "float",
-      "default": 1,
+      "default": 0.567012,
       "uniform": "zoom",
-      "min": 0.25,
-      "max": 4
+      "min": 0.01,
+      "max": 100
     },
     "panX": {
       "type": "float",
@@ -51,9 +51,9 @@
     "lightDirection": {
       "type": "vec3",
       "default": [
-        -0.4,
-        0.85,
-        0.6
+        -0.634361,
+        0.549373,
+        0.543852
       ],
       "uniform": "lightDirection",
       "min": -1,
@@ -105,61 +105,27 @@
         "perspective": 2
       }
     },
-    "rotateX": {
-      "type": "float",
-      "default": 0.3,
-      "uniform": "rotateX",
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        45,
+        324.73561,
+        330
+      ],
+      "uniform": "rotation",
       "min": 0,
-      "max": 6.283185
+      "max": 360
     },
-    "rotateY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateY",
-      "min": 0,
-      "max": 6.283185
-    },
-    "rotateZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateZ",
-      "min": 0,
-      "max": 6.283185
-    },
-    "viewScale": {
-      "type": "float",
-      "default": 0.8,
-      "uniform": "viewScale",
-      "min": 0.1,
-      "max": 10
-    },
-    "posX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posX",
-      "min": -50,
-      "max": 50
-    },
-    "posY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posY",
-      "min": -50,
-      "max": 50
-    },
-    "posZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posZ",
-      "min": -200,
-      "max": 200
-    },
-    "fieldOfView": {
-      "type": "float",
-      "default": 60,
-      "uniform": "fieldOfView",
-      "min": 10,
-      "max": 150
+    "translation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "translation",
+      "min": -100,
+      "max": 100
     },
     "filtering": {
       "type": "int",
@@ -194,7 +160,9 @@
       "format": "rgba16f"
     }
   },
-  "defaultProgram": "search synth, synth3d, render\n\nnoise(scaleX: 90, scaleY: 90, colorMode: mono, speed: 0).write(o1)\ngradient(type: fourCorners, color1: #006e94, color2: #24e4ff, color3: #bcff46, color4: #efffff).write(o2)\nheightmap3d(heightTex: read(o1), tex: read(o2)).renderLandscape3d(zoom: 1.4, panY: -0.31, viewMode: perspective, rotateX: 0.77, rotateY: 5.66, rotateZ: 5.77, posZ: -40).write(o0)\nrender(o0)",
+  "defaultProgram": "search synth, synth3d, render\nmigration 9\ncamera(pos: [0, 0, 2], target: [0, 0, 0], up: [0, 1, 0], fov: 60, height: 2)\n\nnoise(scaleX: 90, scaleY: 90, colorMode: mono, speed: 0).write(o1)\ngradient(type: fourCorners, color1: #006e94, color2: #24e4ff, color3: #bcff46, color4: #efffff).write(o2)\nheightmap3d(heightTex: read(o1), colorTex: read(o2)).renderLandscape3d(rotation: vec3(44.11775, 324.294112, 330.596648), translation: vec3(0, 0, -1), zoom: 1.12, lightDirection: vec3(-0.4, 0.85, 0.6), panY: -0.31, viewMode: perspective).write(o0)\nrender(o0)",
   "outputTex3d": "inputTex3d",
-  "outputGeo": "screenGeoBuffer"
+  "outputGeo": "screenGeoBuffer",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

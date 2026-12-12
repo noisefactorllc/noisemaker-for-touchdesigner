@@ -8,9 +8,10 @@
   ],
   "description": "Blend using threshold masking",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "mode": {
       "type": "int",
@@ -94,13 +95,19 @@
       "max": 1
     }
   },
+  "drawKeys": {
+    "op": "mixer.thresholdMix",
+    "params": {
+      "blendTex": "tex"
+    }
+  },
   "passes": [
     {
       "name": "render",
       "program": "thresholdMix",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -108,5 +115,10 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise()\n.write(o0)\n\nsolid(color: #000000)\n.thresholdMix(tex: read(o0))\n.write(o1)\n"
+  "defaultProgram": "search mixer, synth\n\nnoise()\n.write(o0)\n\nsolid(color: #000000)\n.thresholdMix(blendTex: read(o0))\n.write(o1)\n",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

@@ -36,5 +36,11 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "distance",
+    "scale": 0.6
+  },
+  "loopLevel": "exact"
 }

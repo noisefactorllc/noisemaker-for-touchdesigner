@@ -16,68 +16,45 @@
       "min": 0.01,
       "max": 10
     },
-    "offsetX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "offsetX",
+    "offset": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "meshOffset",
       "min": -5,
       "max": 5
     },
-    "offsetY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "offsetY",
-      "min": -5,
-      "max": 5
-    },
-    "offsetZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "offsetZ",
-      "min": -5,
-      "max": 5
-    },
-    "rotateX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateX",
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "rotation",
       "min": -180,
       "max": 180
     },
-    "rotateY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateY",
-      "min": -180,
-      "max": 180
+    "translation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "translation",
+      "min": -100,
+      "max": 100
     },
-    "rotateZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateZ",
-      "min": -180,
-      "max": 180
-    },
-    "viewScale": {
+    "zoom": {
       "type": "float",
       "default": 1,
-      "uniform": "viewScale",
-      "min": 0.1,
-      "max": 10
-    },
-    "posX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posX",
-      "min": -10,
-      "max": 10
-    },
-    "posY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posY",
-      "min": -10,
-      "max": 10
+      "uniform": "zoom",
+      "min": 0.01,
+      "max": 100
     },
     "lightDirection": {
       "type": "vec3",
@@ -121,7 +98,7 @@
       "max": 2
     },
     "shininess": {
-      "type": "float",
+      "type": "int",
       "default": 32,
       "uniform": "shininess",
       "min": 1,
@@ -208,15 +185,10 @@
       },
       "uniforms": {
         "meshScale": "meshScale",
-        "meshOffsetX": "offsetX",
-        "meshOffsetY": "offsetY",
-        "meshOffsetZ": "offsetZ",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
+        "meshOffset": "meshOffset",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "lightDirection": "lightDirection",
         "diffuseColor": "diffuseColor",
         "diffuseIntensity": "diffuseIntensity",
@@ -238,5 +210,18 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search render\n\nmeshLoader()\n  .meshRender(rotateX: 20, rotateY: -30, offsetX: 0.35, offsetY: 0.2, specularIntensity: 0.5, shininess: 16)\n  .write(o0)"
+  "defaultProgram": "search render\nmigration 9\ncamera(pos: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], fov: 60, height: 2)\n\nmeshLoader()\n  .meshRender(offset: vec3(0.35, 0.2, 0), rotation: vec3(-20, 30, 0), translation: vec3(0, 0, 0), zoom: 1, specularIntensity: 0.5, shininess: 16)\n  .write(o0)",
+  "cooperatingGroups": [
+    {
+      "group": "mesh",
+      "role": "reader",
+      "resources": {
+        "global_mesh0_positions": "read",
+        "global_mesh0_normals": "read"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads shared mesh buffers and rasterizes triangles across the full frame",
+  "loopLevel": "exact"
 }

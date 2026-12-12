@@ -3,14 +3,11 @@
 #
 # Runs the suites that need neither TouchDesigner nor a GPU and report 0 skipped:
 #   1. the Python unit tests (parity/test_*.py), which must report 0 skipped;
-#   2. the compiler parity gates check_lex / check_parse / check_validate, which diff the Python
+#   2. the compiler parity gates check_lex / check_parse / check_validate / check_graph, which diff the Python
 #      compiler port against the upstream Noisemaker reference compiler run under Node.
 #
 # Not run here:
 #   - rendered parity (parity/run.sh, parity/sweep.sh): needs a licensed TouchDesigner install;
-#   - parity/compiler/check_graph.py: its classification reports an agreed rejection
-#     (parity/corpus/B5oBsA.dsl, "both reject (invalid program)") as SKIP, and this entrypoint only
-#     runs suites that report 0 skipped.
 #
 # The gates fetch the upstream reference at NM_REFERENCE_SHA_PINNED, so results do not depend on
 # upstream HEAD. This variable is the repository's record of the reference it is synced to: a change
@@ -25,7 +22,7 @@ set -euo pipefail
 
 NM_REFERENCE_REPO="https://github.com/noisefactorllc/noisemaker.git"
 REPO_URL="https://github.com/noisefactorllc/noisemaker-for-touchdesigner.git"
-NM_REFERENCE_SHA_PINNED="478f94eae7ebe34116dfc661ac52b373b884008b"
+NM_REFERENCE_SHA_PINNED="74aae7c5dd3a641a74131651a82104897d57e2dc"
 NUMPY_VERSION="2.4.6"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -272,27 +269,24 @@ elif [[ "$EXPECTED" -eq 0 ]]; then
   fail "no DSL programs found under parity/corpus or parity/programs"
 fi
 
-# Each gate runs in its own background job writing to its own log; the wait
-# below bounds the worker count at one unit phase plus three gates. Exit codes
-# and the summary lines are verified after the wait, in the main shell.
-gate_pids=()
-run_gate_bg() {
+# Run the compiler gates serially alongside the unit phase.
+run_gate() {
   local gate="$1"
   (
     set +e
     NM_REFERENCE_ROOT="$REF" "$VPY" "parity/compiler/$gate.py" "${GATE_FILES[@]+"${GATE_FILES[@]}"}" > "$LOGS/$gate.log" 2>&1
     echo "$?" > "$LOGS/$gate.rc"
-  ) &
-  gate_pids+=("$!")
+  )
 }
 
 if [[ "$GATES_SKIPPED" -eq 0 ]]; then
-  run_gate_bg check_lex
-  run_gate_bg check_parse
-  run_gate_bg check_validate
+  run_gate check_lex
+  run_gate check_parse
+  run_gate check_validate
+  run_gate check_graph
 fi
 
-wait "$UNIT_PID" ${gate_pids[@]+"${gate_pids[@]}"} || true
+wait "$UNIT_PID" || true
 
 echo "== unit tests: parity/test_*.py"
 cat "$LOGS/unit.log"
@@ -305,7 +299,11 @@ if [[ "$unit_rc" -ne 0 ]]; then
   fail "unit tests failed"
 fi
 
-for pair in check_lex:lexer check_parse:parser check_validate:validator; do
+if [[ -z "${NM_CHANGED_FILES:-}" ]]; then
+  NM_REFERENCE_ROOT="$REF" "$VPY" parity/compiler/check_routed.py || fail "routed graph parity failed"
+fi
+
+for pair in check_lex:lexer check_parse:parser check_validate:validator check_graph:graph; do
   gate="${pair%%:*}" label="${pair#*:}"
   if [[ "$GATES_SKIPPED" -eq 1 ]]; then break; fi
   echo "== compiler gate: parity/compiler/$gate.py"

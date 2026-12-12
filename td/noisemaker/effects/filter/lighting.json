@@ -48,7 +48,7 @@
       "max": 2
     },
     "shininess": {
-      "type": "float",
+      "type": "int",
       "default": 64,
       "uniform": "shininess",
       "min": 8,
@@ -93,9 +93,16 @@
       "min": 0,
       "max": 100
     },
-    "heightMap": {
+    "heightTex": {
       "type": "surface",
-      "default": "inputTex"
+      "default": "inputTex",
+      "unset": "chain"
+    }
+  },
+  "drawKeys": {
+    "op": "filter.lighting",
+    "params": {
+      "heightTex": "heightMap"
     }
   },
   "passes": [
@@ -104,7 +111,7 @@
       "program": "lighting",
       "inputs": {
         "inputTex": "inputTex",
-        "heightMap": "heightMap"
+        "heightMap": "heightTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -112,5 +119,11 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search filter, synth\n\nnoise(ridges: true)\n.lighting(normalStrength: 2)\n.write(o0)"
+  "defaultProgram": "search filter, synth\n\nnoise(ridges: true)\n.lighting(normalStrength: 2)\n.write(o0)",
+  "paramAliases": {
+    "heightMap": "heightTex"
+  },
+  "tiling": "none",
+  "tilingReason": "applies resolution-proportional refraction and reflection UV offsets",
+  "loopLevel": "exact"
 }

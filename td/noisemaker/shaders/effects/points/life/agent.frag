@@ -1,11 +1,11 @@
-// NM_INPUTS: xyzTex=0 velTex=1 rgbaTex=2 dataTex=3 forceMatrix=4 inputTex=5 diffuseTex=6
+// NM_INPUTS: xyzTex=0 velTex=1 rgbaTex=2 dataTex=3 forceMatrix=4 baseColorTex=5 diffuseTex=6
 // NM_OUTPUT: MRT outXYZ,outVel,outRGBA,outData
 #define xyzTex sTD2DInputs[0]
 #define velTex sTD2DInputs[1]
 #define rgbaTex sTD2DInputs[2]
 #define dataTex sTD2DInputs[3]
 #define forceMatrix sTD2DInputs[4]
-#define inputTex sTD2DInputs[5]
+#define baseColorTex sTD2DInputs[5]
 #define diffuseTex sTD2DInputs[6]
 // Particle Life agent pass - Common Agent Architecture middleware
 // Combined force evaluation + integration in single pass
@@ -300,7 +300,7 @@ void main() {
     age += 0.016;
     
     // Output updated state
-    outXYZ = vec4(pos, 0.0, 1.0);
+    outXYZ = vec4(pos, 0.0, alive);
     outVel = vec4(velocity, age, seed);
     
     if (diffuseActive > 0.5) {
@@ -308,7 +308,7 @@ void main() {
     } else if (useTypeColor) {
         outRGBA = vec4(typeColor(int(typeId), typeCount), 1.0);
     } else {
-        outRGBA = texture(inputTex, pos);
+        outRGBA = texelFetch(baseColorTex, coord, 0);
     }
     
     outData = vec4(typeId, mass, 0.0, 1.0);

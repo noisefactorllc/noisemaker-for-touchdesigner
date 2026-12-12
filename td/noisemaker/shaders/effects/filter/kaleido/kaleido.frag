@@ -8,6 +8,75 @@
  */
 
 
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
 // LOOP_OFFSET is a compile-time define injected by the runtime (see
 // definition.js `globals.LOOP_OFFSET.define`). When the default is circle
 // (10), the entire noise value() function and all 9 variant functions are
@@ -99,34 +168,6 @@ float diamonds(vec2 st, float freq) {
     return (sin(st.x * PI) + sin(st.y * PI));
 }
 
-// PCG PRNG - MIT License
-// https://github.com/riccardoscalco/glsl-pcg-prng
-uvec3 pcg(uvec3 v) {
-	v = v * uint(1664525) + uint(1013904223);
-
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-
-	v ^= v >> uint(16);
-
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-
-	return v;
-}
-
-vec3 prng (vec3 p) {
-	return vec3(pcg(uvec3(p))) / float(uint(0xffffffff));
-}
-
-float prng2(vec2 p) {
-    vec3 p2 = vec3(p, 0.0);
-    return float(pcg(uvec3(p2)).x) / float(uint(0xffffffff));
-}
-// end PCG PRNG
-
 float map(float value, float inMin, float inMax, float outMin, float outMax) {
     return outMin + (outMax - outMin) * (value - inMin) / (inMax - inMin);
 }
@@ -146,41 +187,18 @@ int positiveModulo(int value, int modulus) {
     return (r < 0) ? r + modulus : r;
 }
 
-vec3 randomFromLatticeWithOffset(vec2 st, float freq, ivec2 offset) {
-    vec2 lattice = st * freq;
-    vec2 baseFloor = floor(lattice);
-    ivec2 base = ivec2(baseFloor) + offset;
-    vec2 frac = lattice - baseFloor;
+vec3 randomFromLatticeCell(ivec2 cell, int freqInt) {
+    int xi = cell.x + seed;
+    int yi = cell.y;
 
-    int seedInt = seed;
-    float seedFrac = 0.0;
-
-    float xCombined = frac.x + seedFrac;
-    int xi = base.x + seedInt + int(floor(xCombined));
-    int yi = base.y;
-
-    if (wrap) {
-        int freqInt = int(freq + 0.5);
-
-        if (freqInt > 0) {
-            xi = positiveModulo(xi, freqInt);
-            yi = positiveModulo(yi, freqInt);
-        }
+    if (wrap && freqInt > 0) {
+        xi = positiveModulo(xi, freqInt);
+        yi = positiveModulo(yi, freqInt);
     }
 
-    uint xBits = uint(xi);
-    uint yBits = uint(yi);
-    uint seedBits = uint(seed);
-    uint fracBits = floatBitsToUint(seedFrac);
-
-    uvec3 jitter = uvec3(
-        (fracBits * 374761393u) ^ 0x9E3779B9u,
-        (fracBits * 668265263u) ^ 0x7F4A7C15u,
-        (fracBits * 2246822519u) ^ 0x94D049B4u
-    );
-
-    uvec3 state = uvec3(xBits, yBits, seedBits) ^ jitter;
-    uvec3 prngState = pcg(state);
+    uvec3 jitter = uvec3(0x9E3779B9u, 0x7F4A7C15u, 0x94D049B4u);
+    uvec3 state = uvec3(uint(xi), uint(yi), nm_seed_u32(seed)) ^ jitter;
+    uvec3 prngState = nm_pcg3d(state);
     float denom = float(0xffffffffu);
     return vec3(
         float(prngState.x) / denom,
@@ -190,10 +208,12 @@ vec3 randomFromLatticeWithOffset(vec2 st, float freq, ivec2 offset) {
 }
 
 float constant(vec2 st, float freq) {
-    vec3 randTime = randomFromLatticeWithOffset(st, freq, ivec2(40, 0));
-    float scaledTime = periodicFunction(randTime.x - time) * map(abs(speed), 0.0, 100.0, 0.0, 0.333);
+    ivec2 base = nm_lattice_ivec2(st * freq);
+    int freqInt = int(freq + 0.5);
+    vec3 randTime = randomFromLatticeCell(base + ivec2(40, 0), freqInt);
+    float scaledTime = periodicFunction(randTime.x - fract(time)) * map(abs(speed), 0.0, 100.0, 0.0, 0.333);
 
-    vec3 rand = randomFromLatticeWithOffset(st, freq, ivec2(0, 0));
+    vec3 rand = randomFromLatticeCell(base, freqInt);
     return periodicFunction(rand.y - scaledTime);
 }
 
@@ -357,12 +377,14 @@ float simplexValue(vec2 v) {
 
 float sineNoise(vec2 st, float freq) {
     st -= vec2(0.5 * aspectRatio, 0.5);
-    vec3 rand = randomFromLatticeWithOffset(st, freq, ivec2(20, 0));
+    ivec2 base = nm_lattice_ivec2(st * freq);
+    int freqInt = int(freq + 0.5);
+    vec3 rand = randomFromLatticeCell(base + ivec2(20, 0), freqInt);
     float waveFreq = rand.x * 50.0;
     float waveAmp = rand.y;
     float wavePhase = rand.z * TAU;
-    vec3 randTime = randomFromLatticeWithOffset(st, freq, ivec2(40, 0));
-    float phaseOffset = periodicFunction(randTime.x - time) * map(abs(speed), 0.0, 100.0, 0.0, 0.333);
+    vec3 randTime = randomFromLatticeCell(base + ivec2(40, 0), freqInt);
+    float phaseOffset = periodicFunction(randTime.x - fract(time)) * map(abs(speed), 0.0, 100.0, 0.0, 0.333);
     float dist = length(st);
     float sineWave = sin(dist * waveFreq + wavePhase - phaseOffset) * waveAmp;
     return periodicFunction(sineWave);
@@ -858,11 +880,11 @@ vec2 kaleidoscope(vec2 st, float sides, float blendy) {
 	float a = atan(st.y, st.x);
 
 #if DIRECTION == 1
-	float dir = -time;
+	float dir = -fract(time);
 #elif DIRECTION == 2
 	float dir = 1.0;
 #else
-	float dir = time;
+	float dir = fract(time);
 #endif
 	// Repeat side according to angle
 	float ma = mod(a + radians(90.0) - radians(360.0 / sides * dir), TAU/sides);
@@ -886,7 +908,7 @@ void nm_main() {
         lf = floor(lf);
     }
 
-    float t = time + offset(uv, lf) * speed * 0.01;
+    float t = fract(time) + offset(uv, lf) * speed * 0.01;
 	float blendy = periodicFunction(t) * map(abs(speed), 0.0, 100.0, 0.0, 2.0);
 
 	uv = kaleidoscope(uv, kaleido, blendy);

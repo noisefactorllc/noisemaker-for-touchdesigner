@@ -24,6 +24,26 @@ class ShaderRegeneration(unittest.TestCase):
             target = out / effect / (program + '.frag')
             return result, target.read_text() if target.exists() else None
 
+    def test_polar_angles_survive_regeneration(self):
+        for effect, angles in (
+                ('filter/spiral', ['uv.y, uv.x']),
+                ('filter/tunnel', ['uv.x, uv.y', 'centered.y, centered.x']),
+                ('synth/gradient', ['rotatedCentered.y, rotatedCentered.x'] * 2)):
+            with self.subTest(effect=effect):
+                pi = 'const float PI = 3.14159265359;' if effect == 'filter/tunnel' else '#define PI 3.14159265359'
+                expr = ' + '.join(f'atan({args})' for args in angles)
+                source = f'{pi}\nout vec4 fragColor;\nvoid main() {{ fragColor = vec4({expr}); }}\n'
+                result, output = self.convert(effect, source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expr.replace('atan(', 'nmPolarAngle('), output)
+                self.assertIn('if (x == 0.0 || y == 0.0) return atan(y, x);', output)
+                self.assertIn('float angle = atan(y / x);', output)
+                self.assertIn('x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle', output)
+                result, output = self.convert(effect, source.replace(angles[0], 'x, y', 1))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('source shape changed', result.stderr)
+                self.assertIsNone(output)
+
     def test_noise_phase_precision_survives_regeneration(self):
         result, output = self.convert('synth/noise', NOISE_CONTRACT)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -151,7 +171,8 @@ class ShaderRegeneration(unittest.TestCase):
 
         result, output = self.convert('synth/noise', noise_v2)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('precise ' + periodic_v2, output)
+        self.assertIn(periodic_v2, output)
+        self.assertNotIn('precise float periodicFunction', output)
         self.assertIn('float simplexRaw(vec2 st, vec2 freq, float s) {\n    return 130.0 * simplexDot(st, freq, s);\n}', output)
         self.assertIn('float simplexOffset(vec2 st, vec2 freq, float s) {\n    float phase = simplexDot(st, freq, s) * (130.0 * 0.5 * TAU) + (0.5 * TAU);\n    return cos(phase) * 0.5 + 0.5;\n}', output)
         self.assertIn('#if NOISE_TYPE == 10\n    return simplexOffset(st, freq, float(seed) + 50.0);', output)

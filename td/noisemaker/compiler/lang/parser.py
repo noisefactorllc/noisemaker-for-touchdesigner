@@ -19,6 +19,7 @@ preserve insertion order, matching the reference's order-significant JS kwarg ob
 
 import copy
 import math
+import re
 
 from . import ast
 from .ast import NodeKind as K
@@ -94,6 +95,7 @@ class _Parser:
         self._strict_subchain_arguments = self._options.get('subchainArguments') == 'strict'
         self._current = 0
         self._program_search_order = None         # None until `search` parsed
+        self._directives = {}
         self._program_shaders = None              # None unless `shaders` pragma present
         self._program_namespace = {'imports': [], 'default': None}
 
@@ -209,7 +211,10 @@ class _Parser:
                     raise self._parser_error_at("P004", "'search' directive must appear before other statements", t)
                 self._parse_search_directive()
                 continue
-            if self._is_shaders_directive_start():
+            if self._peek().lexeme in ('seed', 'gamut', 'migration') and self._is_directive_start(self._peek().lexeme):
+                self._parse_program_directive(plans, vars_, render)
+                continue
+            if self._is_directive_start('shaders'):
                 self._parse_shaders_directive(plans, vars_, render)
                 continue
             if self._peek().type == T.RENDER:
@@ -241,7 +246,9 @@ class _Parser:
             while self._peek().type == T.SEMICOLON:
                 self._advance()
 
-        if self._is_shaders_directive_start():
+        if self._peek().lexeme in ('seed', 'gamut', 'migration') and self._is_directive_start(self._peek().lexeme):
+            self._parse_program_directive(plans, vars_, render)
+        if self._is_directive_start('shaders'):
             self._parse_shaders_directive(plans, vars_, render)
         self._expect(T.EOF, "Expected end of input")
         if not self._program_search_order:
@@ -264,15 +271,43 @@ class _Parser:
         program = {'type': K.Program, 'plans': plans, 'render': render, 'namespace': meta}
         if self._program_shaders is not None:
             program['shaders'] = self._program_shaders
+        program.update(self._directives)
         if vars_:
             program['vars'] = vars_
         if trailing_comments:
             program['trailingComments'] = trailing_comments
         return program
 
-    def _is_shaders_directive_start(self):
+    def _parse_program_directive(self, plans, vars_, render):
+        token = self._advance()
+        name = token.lexeme
+        code = {'seed': 'P011', 'gamut': 'P012', 'migration': 'P013'}[name]
+        if name in self._directives:
+            raise self._parser_error_at(code, f"Only one {name} directive is allowed per program", token)
+        if plans or vars_ or render is not None:
+            raise self._parser_error_at(code, f"'{name}' directive must appear before other statements", token)
+        if not self._program_search_order:
+            raise self._parser_error_at(code, f"'{name}' directive must follow the search directive", token)
+        value = self._peek()
+        if name == 'gamut':
+            if value.type != T.IDENT or value.lexeme != 'p3':
+                raise self._parser_error_at(code, "The gamut must be p3", value)
+            parsed = value.lexeme
+        else:
+            lower = 0 if name == 'seed' else 1
+            if (value.type != T.NUMBER or not re.fullmatch(r'[0-9]+', value.lexeme)
+                    or not lower <= float(value.lexeme) <= 4294967295):
+                label = 'seed' if name == 'seed' else 'migration revision'
+                raise self._parser_error_at(code, f"The {label} must be a whole number from {lower} to 4294967295", value)
+            parsed = int(float(value.lexeme))
+        self._advance()
+        self._directives[name] = {'value': parsed, 'loc': ast.loc(token.line, token.col)}
+        while self._peek().type == T.SEMICOLON:
+            self._advance()
+
+    def _is_directive_start(self, name):
         t = self._peek()
-        if t is None or t.type != T.IDENT or t.lexeme != 'shaders':
+        if t is None or t.type != T.IDENT or t.lexeme != name:
             return False
         nxt = self._token_at(self._current + 1)
         nxt_type = nxt.type if nxt is not None else None
@@ -396,7 +431,10 @@ class _Parser:
         if self._peek().type == T.SEARCH:
             t = self._peek()
             raise self._parser_error_at("P004", "'search' directive is only allowed at the start of the program", t)
-        if self._is_shaders_directive_start():
+        for name, code in (('seed', 'P011'), ('gamut', 'P012'), ('migration', 'P013')):
+            if self._is_directive_start(name):
+                raise self._parser_error_at(code, f"'{name}' directive must appear before other statements", self._peek())
+        if self._is_directive_start('shaders'):
             t = self._peek()
             raise self._parser_error_at("P014", "'shaders' directive must appear before other statements", t)
         if self._peek().type == T.LET:
@@ -754,7 +792,8 @@ class _Parser:
                     break
         self._expect(T.RPAREN, "Expect ')'")
 
-        call = {'type': K.Call, 'name': name_token.lexeme, 'args': args}
+        call = {'type': K.Call, 'name': name_token.lexeme, 'args': args,
+                'loc': ast.loc(name_token.line, name_token.col)}
         if keyword:
             call['kwargs'] = kwargs
 
@@ -854,6 +893,8 @@ class _Parser:
             fail("'from' second argument must be a call expression")
 
         replacement = {'type': K.Call, 'name': target_call['name'], 'args': list(target_call['args'])}
+        if 'loc' in target_call:
+            replacement['loc'] = target_call['loc']
         if target_call.get('kwargs') is not None:
             replacement['kwargs'] = dict(target_call['kwargs'])
         replacement['namespace'] = {
@@ -1037,7 +1078,7 @@ class _Parser:
             right = self._parse_multiplicative()
             l = self._to_number(node)
             r = self._to_number(right)
-            node = ast.number(l + r if op == T.PLUS else l - r)
+            node = ast.number(l + r if op == T.PLUS else l - r, node.get('loc'))
         return node
 
     def _parse_multiplicative(self):
@@ -1054,7 +1095,7 @@ class _Parser:
                          math.copysign(math.inf, math.copysign(1, l) * math.copysign(1, r)))
             else:
                 value = l / r
-            node = ast.number(value)
+            node = ast.number(value, node.get('loc'))
         return node
 
     def _parse_unary(self):
@@ -1064,21 +1105,25 @@ class _Parser:
         if self._peek().type == T.MINUS:
             self._advance()
             val = self._parse_unary()
-            return ast.number(-self._to_number(val))
+            return ast.number(-self._to_number(val), val.get('loc') if isinstance(val, dict) else None)
         return self._parse_primary()
 
     def _to_number(self, node):
         if isinstance(node, dict) and node.get('type') == K.Number:
             return node['value']
         pos = getattr(node, 'position', None) if node is not None else None
-        loc = node.get('loc') if isinstance(node, dict) and isinstance(node.get('loc'), dict) else {}
+        loc = {}
+        if isinstance(node, dict) and node.get('type') not in (K.Ident, K.Call):
+            candidate = node.get('loc')
+            if isinstance(candidate, dict):
+                loc = candidate
         raise self._parser_error(
             'P001',
             'Expected number',
             token={
                 'position': pos,
                 'line': loc.get('line'),
-                'col': loc.get('col')
+                'col': loc.get('column', loc.get('col'))
             }
         )
 
@@ -1087,13 +1132,15 @@ class _Parser:
         tt = token.type
         if tt == T.NUMBER:
             self._advance()
-            return ast.number(_parse_float_js(token.lexeme))
+            return ast.number(_parse_float_js(token.lexeme), ast.loc(token.line, token.col))
         if tt == T.STRING:
             self._advance()
             return {'type': K.String, 'value': token.lexeme}
         if tt == T.HEX:
             self._advance()
-            return _parse_hex(token.lexeme)
+            node = _parse_hex(token.lexeme)
+            node['loc'] = ast.loc(token.line, token.col)
+            return node
         if tt == T.LBRACKET:
             sl = token.line
             sc = token.col
@@ -1114,10 +1161,10 @@ class _Parser:
             return {'type': K.Func, 'src': token.lexeme}
         if tt == T.TRUE:
             self._advance()
-            return {'type': K.Boolean, 'value': True}
+            return {'type': K.Boolean, 'value': True, 'loc': ast.loc(token.line, token.col)}
         if tt == T.FALSE:
             self._advance()
-            return {'type': K.Boolean, 'value': False}
+            return {'type': K.Boolean, 'value': False, 'loc': ast.loc(token.line, token.col)}
         if tt == T.IDENT:
             # Math.PI
             nxt = self._token_at(self._current + 1)
@@ -1127,7 +1174,7 @@ class _Parser:
                 self._advance()
                 self._advance()
                 self._advance()
-                return ast.number(3.141592653589793)
+                return ast.number(3.141592653589793, ast.loc(token.line, token.col))
             # member-then-call OR direct call -> parse as chain (expression context)
             if (nxt is not None and nxt.type == T.LPAREN) or self._has_call_after_dot(self._current):
                 chain = self._parse_chain("expression")

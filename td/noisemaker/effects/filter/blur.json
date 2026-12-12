@@ -9,7 +9,7 @@
   "description": "Gaussian blur with separate X and Y radius controls",
   "globals": {
     "radiusX": {
-      "type": "float",
+      "type": "int",
       "default": 5,
       "uniform": "radiusX",
       "min": 0,
@@ -17,7 +17,7 @@
       "zero": 0
     },
     "radiusY": {
-      "type": "float",
+      "type": "int",
       "default": 5,
       "uniform": "radiusY",
       "min": 0,
@@ -53,5 +53,19 @@
       "height": "input",
       "format": "rgba8unorm"
     }
-  }
+  },
+  "tiling": "overlap",
+  "samplingRadius": {
+    "max": [
+      {
+        "param": "radiusX",
+        "renderScale": true
+      },
+      {
+        "param": "radiusY",
+        "renderScale": true
+      }
+    ]
+  },
+  "loopLevel": "exact"
 }

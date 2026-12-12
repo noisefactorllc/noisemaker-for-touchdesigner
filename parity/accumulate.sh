@@ -2,8 +2,8 @@
 # parity/accumulate.sh — parity for the multi-frame FEEDBACK-ACCUMULATION effects.
 #
 # The single-frame sweep.sh force-cooks ONE frame, which cannot drive a stateful effect whose state
-# only latches on a real engine tick. These cases instead evolve 8 frames-from-zero (timestep 0 — the
-# reference golden protocol, parity/batch-golden.mjs) through the evolve harness (non-real-time
+# only latches on a real engine tick. These cases instead evolve 8 frames-from-zero
+# through the evolve harness (non-real-time
 # timeline playback; one simulation step per Feedback TOP latch), then grade frames 1, 2 and 8
 # against batch-golden references.
 #
@@ -67,15 +67,21 @@ Path(sys.argv[2]).write_text(json.dumps(sources))
 PY
 fi
 
-# 1. Reference goldens — batch-golden.mjs renders frame N from a clean zeroed start (timestep 0,
-#    time 0.25). One run per frame count over the case manifest; rename to <name>.f<NNNN>.golden.
+# A routed simulation must advance one grid step per Feedback TOP latch.
+# Preserve the historical fixed-time contract outside the routed sweep.
+timestep=0
+if [ -n "${NM_TD_INPUTS:-}" ] && [ -n "$selected" ] && [ "$selected" != present_hero ]; then
+  timestep="$("$PY" "$HERE/stage_coverage.py" --emit timestep)" || exit 2
+fi
+
+# 1. Reference goldens — render each sample from a clean zeroed start.
 if [ "$stage" = 1 ]; then
   command -v node >/dev/null || { echo "node not found (needed to regenerate goldens); use --no-stage"; exit 2; }
   MAN="$(mktemp)"; for e in $EFFECTS; do echo "$e parity/programs/$e.dsl" >> "$MAN"; done
   backend_args=(); [ "$selected" != present_hero ] || backend_args=(--backend webgl2)
   for N in $GRADE_FRAMES; do
     f="$(printf '%04d' "$N")"; gdir="$OUT/_acc_g$N"; rm -rf "$gdir"
-    ( cd "$REPO" && node parity/batch-golden.mjs "$MAN" "$gdir" --size 256 --frames "$N" --timestep 0 --time 0.25 ${backend_args[@]+"${backend_args[@]}"} ) \
+    ( cd "$REPO" && node parity/batch-golden.mjs "$MAN" "$gdir" --size 256 --frames "$N" --timestep "$timestep" --time 0.25 ${backend_args[@]+"${backend_args[@]}"} ) \
       >/dev/null 2>&1 || { echo "golden gen failed at frames=$N (set NM_REFERENCE_ROOT to the upstream engine)"; exit 2; }
     for e in $EFFECTS; do
       cp "$gdir/$e.golden.png" "$OUT/$e.f$f.golden.png" || exit 2
@@ -92,7 +98,7 @@ SMPL="$(echo $GRADE_FRAMES | tr ' ' ',')"
 for e in $EFFECTS; do
   evolve_size="${NM_SIZE:-256}"; [ "$e" != present_hero ] || evolve_size=256
   native_env=(); [ "$e" != present_hero ] || native_env=(env -u NM_DUMP_PROG -u NM_DUMP_TEXID)
-  if ! NM_SIZE="$evolve_size" NM_FRAMES=8 NM_TIMESTEP=0 NM_TIME=0.25 NM_SAMPLES="$SMPL" NM_WAIT="${NM_WAIT:-280}" \
+  if ! NM_SIZE="$evolve_size" NM_FRAMES=8 NM_TIMESTEP="$timestep" NM_TIME=0.25 NM_SAMPLES="$SMPL" NM_WAIT="${NM_WAIT:-280}" \
     TOL=255 SSIM=0 ${native_env[@]+"${native_env[@]}"} bash "$REPO/parity/evolve.sh" "$e" >/dev/null 2>&1; then
     [ -z "$result_report" ] || exit 1
   fi

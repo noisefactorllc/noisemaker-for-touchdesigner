@@ -31,7 +31,7 @@
       "zero": 0
     },
     "radius": {
-      "type": "float",
+      "type": "int",
       "default": 32,
       "uniform": "radius",
       "min": 1,
@@ -98,5 +98,11 @@
       "height": "input",
       "format": "rgba16float"
     }
-  }
+  },
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "radius",
+    "renderScale": true
+  },
+  "loopLevel": "exact"
 }

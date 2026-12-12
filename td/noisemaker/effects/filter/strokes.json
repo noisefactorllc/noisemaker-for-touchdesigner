@@ -88,5 +88,8 @@
       "height": "input",
       "format": "rgba8unorm"
     }
-  }
+  },
+  "tiling": "overlap",
+  "samplingRadius": 24,
+  "loopLevel": "exact"
 }

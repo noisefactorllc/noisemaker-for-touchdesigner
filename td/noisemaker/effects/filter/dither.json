@@ -53,7 +53,19 @@
         "zxSpectrum": 7,
         "appleII": 8,
         "ega": 9
-      }
+      },
+      "displayOrder": [
+        "input",
+        "amberMonitor",
+        "appleII",
+        "cgaPalette1",
+        "commodore64",
+        "dotMatrixGreen",
+        "ega",
+        "monochrome",
+        "pico8",
+        "zxSpectrum"
+      ]
     },
     "levels": {
       "type": "int",
@@ -82,5 +94,10 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "matrixScale",
+    "renderScale": true
+  }
 }

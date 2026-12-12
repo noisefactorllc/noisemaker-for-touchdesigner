@@ -106,8 +106,8 @@ TOP_LEVEL_KEYS = {
     'state', 'uniforms', 'onInit', 'onUpdate', 'onDestroy', 'asyncInit',
     'cooperatingGroups', 'tiling', 'tilingReason', 'samplingRadius', 'loopLevel',
     'capabilities', 'includes',
-    # Port deviation: see module docstring (converter-stamped starter flag).
-    'starter',
+    # Local metadata from the definition converter.
+    'starter', 'drawKeys',
 }
 
 COOPERATING_ROLES = ('owner', 'writer', 'reader', 'reader-writer', 'host-filled')
@@ -1160,6 +1160,24 @@ def validate_effect_definition(defn):
         else:
             for prog, layout in uniform_layouts.items():
                 _validate_uniform_layout(layout, errors, f"uniformLayouts['{prog}']")
+
+    # Seeded draws retain the original names of migrated effects and inputs.
+    if 'drawKeys' in source:
+        keys = source['drawKeys']
+        if not _is_obj(keys) or set(keys) != {'op', 'params'}:
+            errors.append('drawKeys must contain op and params')
+        else:
+            parts = keys['op'].split('.') if isinstance(keys['op'], str) else []
+            if len(parts) != 2 or not all(IDENTIFIER_PATTERN.fullmatch(part) for part in parts):
+                errors.append('drawKeys.op must be a qualified effect name')
+            if not _is_obj(keys['params']):
+                errors.append('drawKeys.params must map globals to their original names')
+            else:
+                for key, original in keys['params'].items():
+                    if key not in context['globalKeys']:
+                        errors.append(f"drawKeys.params references unknown global '{key}'")
+                    if not isinstance(original, str) or not IDENTIFIER_PATTERN.fullmatch(original):
+                        errors.append(f"drawKeys.params['{key}'] must be an identifier")
 
     # --- param aliases ---
     if source.get('paramAliases') is not None:

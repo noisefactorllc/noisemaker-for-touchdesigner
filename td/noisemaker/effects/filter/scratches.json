@@ -32,26 +32,23 @@
   },
   "passes": [
     {
-      "name": "blend",
-      "program": "scratchesBlend",
+      "name": "main",
+      "program": "scratches",
       "inputs": {
-        "inputTex": "inputTex",
-        "overlayTex": "overlayTex"
+        "inputTex": "inputTex"
       },
       "uniforms": {
-        "alpha": "alpha"
+        "density": "density",
+        "alpha": "alpha",
+        "seed": "seed"
       },
       "outputs": {
         "fragColor": "outputTex"
       }
     }
   ],
-  "textures": {
-    "overlayTex": {
-      "width": "screen",
-      "height": "screen",
-      "format": "rgba8"
-    }
-  },
-  "defaultProgram": "search filter, synth\n\nsolid(color: #2b2b2b)\n.scratches()\n.write(o0)"
+  "textures": {},
+  "defaultProgram": "search filter, synth\n\nsolid(color: #2b2b2b)\n.scratches()\n.write(o0)",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

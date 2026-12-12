@@ -25,9 +25,10 @@
         "soft": 7
       }
     },
-    "tex": {
+    "spriteTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black"
     },
     "blendMode": {
       "type": "int",
@@ -106,75 +107,48 @@
         "perspective": 2
       }
     },
-    "rotateX": {
-      "type": "float",
-      "default": 0.3,
-      "uniform": "rotateX",
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        17.1887,
+        0,
+        0
+      ],
+      "uniform": "rotation",
       "min": 0,
-      "max": 6.283185
+      "max": 360
     },
-    "rotateY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateY",
-      "min": 0,
-      "max": 6.283185
+    "translation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "translation",
+      "min": -100,
+      "max": 100
     },
-    "rotateZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateZ",
-      "min": 0,
-      "max": 6.283185
-    },
-    "viewScale": {
+    "zoom": {
       "type": "float",
       "default": 0.8,
-      "uniform": "viewScale",
-      "min": 0.1,
-      "max": 10
-    },
-    "posX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posX",
-      "min": -50,
-      "max": 50
-    },
-    "posY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posY",
-      "min": -50,
-      "max": 50
-    },
-    "posZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posZ",
-      "min": -200,
-      "max": 200
-    },
-    "fieldOfView": {
-      "type": "float",
-      "default": 60,
-      "uniform": "fieldOfView",
-      "min": 10,
-      "max": 150
+      "uniform": "zoom",
+      "min": 0.01,
+      "max": 100
     },
     "sizeDistance": {
       "type": "float",
       "default": 0,
       "uniform": "sizeDistance",
       "min": 0,
-      "max": 500
+      "max": 12.5
     },
     "brightnessDistance": {
       "type": "float",
       "default": 0,
       "uniform": "brightnessDistance",
       "min": 0,
-      "max": 500
+      "max": 12.5
     },
     "aperture": {
       "type": "float",
@@ -185,10 +159,21 @@
     },
     "focalDistance": {
       "type": "float",
-      "default": 80,
+      "default": 2,
       "uniform": "focalDistance",
-      "min": 1,
-      "max": 500
+      "min": 0,
+      "max": 12.5
+    },
+    "stateSize": {
+      "type": "int",
+      "default": 256,
+      "uniform": "stateSize"
+    }
+  },
+  "drawKeys": {
+    "op": "render.pointsBillboardRender",
+    "params": {
+      "spriteTex": "tex"
     }
   },
   "passes": [
@@ -200,9 +185,8 @@
       },
       "uniforms": {
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "posZ": "posZ"
+        "rotation": "rotation",
+        "translation": "translation"
       },
       "outputs": {
         "fragColor": "depthOrderA"
@@ -238,9 +222,8 @@
       },
       "uniforms": {
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "posZ": "posZ"
+        "rotation": "rotation",
+        "translation": "translation"
       },
       "outputs": {
         "fragColor": "depthOrderA"
@@ -888,7 +871,7 @@
       "name": "spriteMeanTiles",
       "program": "spriteMeanTiles",
       "inputs": {
-        "spriteTex": "tex"
+        "spriteTex": "spriteTex"
       },
       "uniforms": {
         "shapeMode": "shapeMode",
@@ -982,7 +965,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -996,14 +979,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1050,7 +1028,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1064,14 +1042,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1145,7 +1118,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1159,14 +1132,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1203,7 +1171,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1217,14 +1185,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1261,7 +1224,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1275,14 +1238,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1319,7 +1277,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1333,14 +1291,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1380,7 +1333,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1394,14 +1347,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1441,7 +1389,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1455,14 +1403,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1554,5 +1497,20 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "spriteTex"
+  },
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader",
+      "resources": {
+        "global_xyz": "read",
+        "global_rgba": "read"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads shared particle state buffers and scatters billboard geometry across the full frame"
 }

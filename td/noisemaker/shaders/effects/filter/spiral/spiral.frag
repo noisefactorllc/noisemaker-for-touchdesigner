@@ -21,6 +21,12 @@ uniform bool antialias;
 out vec4 fragColor;
 
 #define PI 3.14159265359
+
+float nmPolarAngle(float y, float x) {
+    if (x == 0.0 || y == 0.0) return atan(y, x);
+    float angle = atan(y / x);
+    return x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle;
+}
 #define TAU 6.28318530718
 
 vec2 rotate2D(vec2 st, float rot, float aspectRatio) {
@@ -51,7 +57,7 @@ void nm_main() {
 
     // Convert to polar coordinates
     float r = length(uv);
-    float a = atan(uv.y, uv.x);
+    float a = nmPolarAngle(uv.y, uv.x);
 
     // Apply spiral distortion
     float spiralAmt = (strength * 0.05) * r;

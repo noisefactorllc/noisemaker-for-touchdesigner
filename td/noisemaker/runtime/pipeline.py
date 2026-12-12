@@ -84,6 +84,9 @@ class Pipeline:
         own uniforms (speed/dyeDecay/zoom/...). Instead we refresh the engine values WITHIN each
         TOP's full declared binding and re-bind the whole set (same slot count, stable order)."""
         self._time = float(t)
+        if self.backend.has_feedback and not self.backend._legacy_1x and self.output is not None:
+            self.backend.step_simulation(self._time, self._external_state, self.output)
+            return
         self.backend.refresh_uniforms(self._time, self._external_state)
 
     def set_midi_state(self, state):

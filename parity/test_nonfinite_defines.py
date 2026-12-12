@@ -40,9 +40,9 @@ class NonFiniteDefinesTests(unittest.TestCase):
 
         # Expander itself still formats synthetic non-finite define values safely without ValueError.
         for val, expected_program in (
-            (float('inf'), 'node_0_noise__LOOP_OFFSET_Infinity__NOISE_TYPE_10'),
-            (float('-inf'), 'node_0_noise__LOOP_OFFSET_-Infinity__NOISE_TYPE_10'),
-            (float('nan'), 'node_0_noise__LOOP_OFFSET_NaN__NOISE_TYPE_10'),
+            (float('inf'), 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_Infinity__NOISE_TYPE_10'),
+            (float('-inf'), 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_-Infinity__NOISE_TYPE_10'),
+            (float('nan'), 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_NaN__NOISE_TYPE_10'),
         ):
             with self.subTest(synthetic=val):
                 plan = {
@@ -53,7 +53,7 @@ class NonFiniteDefinesTests(unittest.TestCase):
                 expanded = expand(plan, self.registry)
                 effect_pass = expanded['passes'][0]
                 self.assertEqual(effect_pass['program'], expected_program)
-                self.assertEqual(effect_pass['defines'], {'LOOP_OFFSET': None, 'NOISE_TYPE': 10})
+                self.assertEqual(effect_pass['defines'], {'COLOR_MODE': 1, 'LOOP_OFFSET': None, 'NOISE_TYPE': 10})
                 json.dumps(expanded, allow_nan=False)
 
     def test_nonfinite_type_and_clamped_nan_defines_rejected_with_s016(self):
@@ -67,17 +67,17 @@ class NonFiniteDefinesTests(unittest.TestCase):
 
     def test_finite_and_boolean_define_controls_preserve_existing_behavior(self):
         finite = compile_dsl('search synth\nnoise(loopOffset: 42).write(o0)\nrender(o0)\n')
-        self.assertEqual(finite['passes'][0]['program'], 'node_0_noise__LOOP_OFFSET_42__NOISE_TYPE_10')
-        self.assertEqual(finite['passes'][0]['defines'], {'LOOP_OFFSET': 42, 'NOISE_TYPE': 10})
+        self.assertEqual(finite['passes'][0]['program'], 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_42__NOISE_TYPE_10')
+        self.assertEqual(finite['passes'][0]['defines'], {'COLOR_MODE': 1, 'LOOP_OFFSET': 42, 'NOISE_TYPE': 10})
 
         # 2.x discrete int coercion rounds 1.5 -> 2 before expansion.
         fractional = compile_dsl('search synth\nnoise(loopOffset: 1.5).write(o0)\nrender(o0)\n')
-        self.assertEqual(fractional['passes'][0]['program'], 'node_0_noise__LOOP_OFFSET_2__NOISE_TYPE_10')
-        self.assertEqual(fractional['passes'][0]['defines'], {'LOOP_OFFSET': 2, 'NOISE_TYPE': 10})
+        self.assertEqual(fractional['passes'][0]['program'], 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_2__NOISE_TYPE_10')
+        self.assertEqual(fractional['passes'][0]['defines'], {'COLOR_MODE': 1, 'LOOP_OFFSET': 2, 'NOISE_TYPE': 10})
 
         neg_zero = compile_dsl('search synth\nnoise(loopOffset: -0).write(o0)\nrender(o0)\n')
-        self.assertEqual(neg_zero['passes'][0]['program'], 'node_0_noise__LOOP_OFFSET_0__NOISE_TYPE_10')
-        self.assertEqual(neg_zero['passes'][0]['defines'], {'LOOP_OFFSET': 0, 'NOISE_TYPE': 10})
+        self.assertEqual(neg_zero['passes'][0]['program'], 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_0__NOISE_TYPE_10')
+        self.assertEqual(neg_zero['passes'][0]['defines'], {'COLOR_MODE': 1, 'LOOP_OFFSET': 0, 'NOISE_TYPE': 10})
 
         bool_true = compile_dsl('search synth\ncurl(ridges: true).write(o0)\nrender(o0)\n')
         self.assertEqual(bool_true['passes'][0]['program'], 'node_0_curl__OCTAVES_1__OUTPUT_MODE_3__RIDGES_true')
