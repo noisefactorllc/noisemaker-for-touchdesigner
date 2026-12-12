@@ -7,16 +7,12 @@ absent argument (use the declared default) from an explicit null argument
 (keep the null uniform; omit the null define from the program entry and its
 name suffix, while the normalized pass carries that define as 0). A let-bound
 argument arrives as a {_varRef, value} read; the reference contributes its
-clamped value. The validator's clone is structural, so a let-bound non-finite
-value keeps Infinity/NaN: a clamped parameter receives the range end and an
-unclamped define receives the raw value with its JS String() suffix, while a
-NaN survives as NaN (the dump's JSON.stringify maps it to null).
+value, null included, so both a null uniform and a finite value survive.
 
 The runtime binder then converts null numeric components at the upload
 boundary, mirroring the reference WebGL2 backend: packed arrays and matrices
 use zero, ordinary vectors follow the WebGL2 defaults (a null fourth
-component becomes one), and an explicit null scalar binds zero. Non-finite
-components pass through raw, as the reference uniform upload does.
+component becomes one), and an explicit null scalar binds zero.
 """
 
 import json

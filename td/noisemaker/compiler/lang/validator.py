@@ -5,9 +5,8 @@ Produces `{plans, diagnostics, render, searchNamespaces}` where each plan is
 `{chain:[step], write, write3d, final, states}` and each step is
 `{op, args, from, temp[, builtin]}`. Step args are NATIVE values (number / bool / [r,g,b] /
 {kind,name} surface / oscillator config) — the C# ArgValue/StepArgs/JsonValue ceremony collapses
-to Python dicts; Clone is `_clone`, the reference's structural `clone` (validator.js), which
-preserves non-finite numbers and undefined-valued members; `_json_roundtrip` applies the
-reference dump tool's outer `JSON.stringify` mapping, which maps a non-finite number to null.
+to Python dicts; Clone is a JSON round-trip, `_json_roundtrip` (the reference's
+`JSON.parse(JSON.stringify(node))` deep-clone, which maps a non-finite number to null).
 
 PARITY-CRITICAL behaviors replicated (reference/02):
   - GLOBAL monotonic tempIndex across all plans; the effect step's temp is allocated AFTER arg
@@ -45,14 +44,6 @@ def _literal_text(value):
 
 
 def _clone(value):
-    """The reference's deep clone: validator.js `clone(node)`.
-
-    A structural copy: dicts/lists clone recursively and every leaf passes
-    through unchanged, so a non-finite float keeps -0, NaN or Infinity and a
-    None member keeps its key — nothing is coerced to null and no member is
-    dropped. The values the reference dump maps to null are canonicalized
-    separately by `_json_roundtrip` on the returned plans.
-    """
     if isinstance(value, dict):
         return {k: _clone(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -61,14 +52,15 @@ def _clone(value):
 
 
 def _json_roundtrip(value):
-    """The reference dump tool's outer `JSON.stringify` on the compile result.
+    """The reference's deep clone: `JSON.parse(JSON.stringify(value))`.
 
     Diffs against the reference goldens are JSON comparisons, so the values
-    JSON.stringify maps to null must map to None here: a non-finite
+    the reference clone maps to null must map to None here: a non-finite
     float becomes None, a tuple (not a JSON type) becomes a list, and
     dicts/lists/str/int/bool/None clone recursively with their identity
-    replaced. The let/symbol clone that feeds substitution is `_clone`,
-    which preserves non-finite values instead.
+    replaced. Passing the plans through this helper again at the end of
+    validate() applies the same mapping the reference dump tool applies with
+    its outer JSON.stringify.
     """
     if isinstance(value, dict):
         return {k: _json_roundtrip(v) for k, v in value.items()}

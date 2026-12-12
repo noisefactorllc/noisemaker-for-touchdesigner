@@ -13,14 +13,13 @@ ZeroDivisionError and its plans and diagnostics must match the reference dump:
   noise(scaleX: 1 / 0)   scaleX=100     S002 "(got Infinity, clamped to 100)"    identifier "Infinity"
   noise(scaleX: -1 / 0)  scaleX=1       S002 "(got -Infinity, clamped to 1)"     identifier "-Infinity"
   noise(scaleX: 0 / 0)   scaleX=null    S002 "(got NaN, clamped to NaN)"         identifier "[Number]"
-  let x = 1 / 0 ...      scaleX=100
-                                        S002 "(got Infinity, clamped to 100)"    identifier "Infinity"
+  let x = 1 / 0 ...      scaleX={"_varRef":"x","value":1}
+                                        S002 "(got null, clamped to 1)"          identifier "[Number]"
 
-The let-bound case is two-stage: the reference clone (validator.js `clone`) is a structural
-copy, so the symbol's non-finite value keeps Infinity/NaN through substitution and clamp sees
-the value itself — Infinity clamps to the parameter maximum, NaN stays NaN. The raw plan value
-survives validate(); the dump's JSON.stringify still maps it to null, a mapping the gates
-apply at the comparison (parity/compiler/check_validate.py, _json_roundtrip).
+The let-bound case is two-stage: the reference clone is JSON.parse(JSON.stringify(x)),
+so the symbol's non-finite value is null before clamp; clamp(null) coerces null
+to 0 for the range comparison (0 < min), and the clamped value keeps the read's
+{_varRef, value} shape.
 """
 
 import math
@@ -130,8 +129,7 @@ class DirectNonFiniteClampTests(unittest.TestCase):
 
 
 class LetBoundNonFiniteSubstitutionTests(unittest.TestCase):
-    """A let-bound non-finite value keeps Infinity/NaN through the structural
-    clone, so clamp sees the value itself."""
+    """A let-bound non-finite value JSON-round-trips to null before clamp."""
 
     def _validate_let(self, value):
         return validate_source(
@@ -163,8 +161,8 @@ class LetBoundNonFiniteSubstitutionTests(unittest.TestCase):
         self.assertEqual("[Number]", diag["identifier"])
 
     def test_let_bound_plan_values_dump_like_the_reference_golden(self):
-        """validate() returns raw plans; the dump comparison applies the dump
-        tool's JSON.stringify mapping, which maps a non-finite plan value to null."""
+        """The validated plan must dump like the reference golden: a let-bound
+        non-finite value is null in the dump, never Infinity/NaN."""
         result = self._validate_let("0 / 0")
         self.assertTrue(math.isnan(noise_step(result)["args"]["scaleX"]["value"]))
         canonical = _json_roundtrip(noise_step(result)["args"])

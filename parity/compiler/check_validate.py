@@ -111,8 +111,6 @@ def compare(path, entry=None):
         return 'MYERR', traceback.format_exc().strip().splitlines()[-1]
     exp = {'plans': strip_raw(ref['plans']), 'render': ref.get('render'),
            'searchNamespaces': ref.get('searchNamespaces')}
-    # The reference side above is the dump tool's JSON text; apply the same outer
-    # JSON.stringify mapping (non-finite number -> null) to the port's raw plans.
     act = {'plans': _json_roundtrip(got['plans']), 'render': got.get('render'),
            'searchNamespaces': got.get('searchNamespaces')}
     d = diff(exp, act)
