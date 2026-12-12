@@ -28,7 +28,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'td'))
 
 from noisemaker.compiler.dsl_compiler import compile_graph, CompileError      # noqa: E402
-from noisemaker.compiler.lang.validator import UnsupportedDsl                 # noqa: E402
+from noisemaker.compiler.lang.validator import UnsupportedDsl, _json_roundtrip  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry           # noqa: E402
 
 EXPORT = os.path.join(REPO, 'tools', 'export-graph.mjs')
@@ -101,7 +101,9 @@ def compare(path):
     except Exception:
         return 'ERR', traceback.format_exc().strip().splitlines()[-1]
     exp = {k: v for k, v in ref.items() if k not in _IGNORE_TOP}
-    act = {k: v for k, v in got.items() if k not in _IGNORE_TOP}
+    # The oracle side above is the export tool's JSON text; apply the same outer
+    # JSON.stringify mapping (non-finite number -> null) to the port's raw graph.
+    act = {k: _json_roundtrip(v) for k, v in got.items() if k not in _IGNORE_TOP}
     d = diff(exp, act)
     if d is None:
         return 'PASS', ''

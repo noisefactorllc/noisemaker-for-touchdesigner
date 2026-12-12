@@ -13,16 +13,16 @@ ZeroDivisionError and its plans and diagnostics must match the reference dump:
   noise(scaleX: 1 / 0)   scaleX=100     S002 "(got Infinity, clamped to 100)"    identifier "Infinity"
   noise(scaleX: -1 / 0)  scaleX=1       S002 "(got -Infinity, clamped to 1)"     identifier "-Infinity"
   noise(scaleX: 0 / 0)   scaleX=null    S002 "(got NaN, clamped to NaN)"         identifier "[Number]"
-  let x = 1 / 0 ...      scaleX={"_varRef":"x","value":1}
-                                        S002 "(got null, clamped to 1)"          identifier "[Number]"
+  let x = 1 / 0 ...      scaleX=100
+                                        S002 "(got Infinity, clamped to 100)"    identifier "Infinity"
 
-The let-bound case is two-stage: the reference clone is JSON.parse(JSON.stringify(x)),
-so the symbol's non-finite value is null before clamp; clamp(null) coerces null
-to 0 for the range comparison (0 < min), and the clamped value keeps the read's
-{_varRef, value} shape.
+The let-bound case is two-stage: the reference clone (validator.js `clone`) is a structural
+copy, so the symbol's non-finite value keeps Infinity/NaN through substitution and clamp sees
+the value itself — Infinity clamps to the parameter maximum, NaN stays NaN. The raw plan value
+survives validate(); the dump's JSON.stringify still maps it to null, a mapping the gates
+apply at the comparison (parity/compiler/check_validate.py, _json_roundtrip).
 """
 
-import json
 import math
 import sys
 import unittest
@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "td"))
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
-from noisemaker.compiler.lang.validator import validate  # noqa: E402
+from noisemaker.compiler.lang.validator import validate, _json_roundtrip  # noqa: E402
 
 REGISTRY = EffectRegistry.load_from_directory()
 
@@ -121,7 +121,7 @@ class DirectNonFiniteClampTests(unittest.TestCase):
     def test_nan_clamps_to_nan(self):
         result = validate_source(
             "search synth\nnoise(scaleX: 0 / 0).write(o0)\nrender(o0)\n")
-        self.assertIsNone(noise_step(result)["args"]["scaleX"])
+        self.assertTrue(math.isnan(noise_step(result)["args"]["scaleX"]))
         [diag] = diagnostics(result, "S002")
         self.assertEqual(
             "Argument out of range for 'scaleX' in noise() (got NaN, clamped to NaN)",
@@ -129,31 +129,46 @@ class DirectNonFiniteClampTests(unittest.TestCase):
         self.assertEqual("[Number]", diag["identifier"])
 
 
-class LetBoundNonFiniteCloneTests(unittest.TestCase):
-    """A let-bound non-finite value JSON-round-trips to null before clamp."""
+class LetBoundNonFiniteSubstitutionTests(unittest.TestCase):
+    """A let-bound non-finite value keeps Infinity/NaN through the structural
+    clone, so clamp sees the value itself."""
 
     def _validate_let(self, value):
         return validate_source(
             "search synth\nlet x = %s\nnoise(scaleX: x).write(o0)\nrender(o0)\n" % value)
 
-    def test_let_bound_values_clone_to_null_and_clamp_to_min(self):
-        for value in ("1 / 0", "-1 / 0", "0 / 0"):
+    def test_let_bound_values_clamp_as_their_own_values(self):
+        cases = [
+            ("1 / 0", 100, "Infinity",
+             "Argument out of range for 'scaleX' in noise() (got Infinity, clamped to 100)"),
+            ("-1 / 0", 1, "-Infinity",
+             "Argument out of range for 'scaleX' in noise() (got -Infinity, clamped to 1)"),
+        ]
+        for value, clamped, identifier, message in cases:
             with self.subTest(value=value):
                 result = self._validate_let(value)
-                self.assertEqual({"_varRef": "x", "value": 1},
+                self.assertEqual({"_varRef": "x", "value": clamped},
                                  noise_step(result)["args"]["scaleX"])
                 [diag] = diagnostics(result, "S002")
-                self.assertEqual(
-                    "Argument out of range for 'scaleX' in noise() (got null, clamped to 1)",
-                    diag["message"])
-                self.assertEqual("[Number]", diag["identifier"])
+                self.assertEqual(message, diag["message"])
+                self.assertEqual(identifier, diag["identifier"])
 
-    def test_let_bound_plan_values_are_json_canonical(self):
-        """The validated plan must dump like the reference golden: a let-bound
-        non-finite value is null in the dump, never Infinity/NaN."""
-        result = self._validate_let("1 / 0")
-        self.assertEqual(result["plans"],
-                         json.loads(json.dumps(result["plans"], allow_nan=False)))
+    def test_let_bound_nan_clamps_to_nan(self):
+        result = self._validate_let("0 / 0")
+        self.assertTrue(math.isnan(noise_step(result)["args"]["scaleX"]["value"]))
+        [diag] = diagnostics(result, "S002")
+        self.assertEqual(
+            "Argument out of range for 'scaleX' in noise() (got NaN, clamped to NaN)",
+            diag["message"])
+        self.assertEqual("[Number]", diag["identifier"])
+
+    def test_let_bound_plan_values_dump_like_the_reference_golden(self):
+        """validate() returns raw plans; the dump comparison applies the dump
+        tool's JSON.stringify mapping, which maps a non-finite plan value to null."""
+        result = self._validate_let("0 / 0")
+        self.assertTrue(math.isnan(noise_step(result)["args"]["scaleX"]["value"]))
+        canonical = _json_roundtrip(noise_step(result)["args"])
+        self.assertIsNone(canonical["scaleX"]["value"])
 
 
 if __name__ == "__main__":

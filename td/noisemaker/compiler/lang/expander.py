@@ -73,9 +73,15 @@ def _num_default(def_):
 
 
 def _js_number_string(v):
-    """JS String(number): integer-valued doubles print without '.0'."""
-    if isinstance(v, float) and v.is_integer() and not math.isinf(v):
-        return str(int(v))
+    """JS String(number): integer-valued doubles print without '.0'; non-finite
+    values print as Infinity / -Infinity / NaN."""
+    if isinstance(v, float):
+        if math.isnan(v):
+            return 'NaN'
+        if math.isinf(v):
+            return 'Infinity' if v > 0 else '-Infinity'
+        if v.is_integer():
+            return str(int(v))
     if isinstance(v, int):
         return str(v)
     return repr(v)
@@ -574,7 +580,10 @@ class _Expander:
         # global. (hlsl re-sorts by define name — a latent bug invisible to its 12-program corpus.)
         suffix = []
         for k, v in pairs:
-            defines[k] = int(v)
+            # A non-finite define value keeps its float: GLSL defines carry
+            # Infinity/NaN raw (reference expander.js bakes the number, and the
+            # suffix formats it with JS String(number)).
+            defines[k] = int(v) if math.isfinite(v) else float(v)
             sv = ("true" if v != 0.0 else "false") if k in bool_defines else _js_number_string(float(v))
             suffix.append("__" + k + "_" + sv)
         return defines, raw_values, "".join(suffix)

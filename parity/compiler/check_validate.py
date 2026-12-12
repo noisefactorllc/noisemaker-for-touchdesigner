@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(REPO, 'td'))
 
 from noisemaker.compiler.lang.lexer import lex                       # noqa: E402
 from noisemaker.compiler.lang.parser import parse                    # noqa: E402
-from noisemaker.compiler.lang.validator import validate              # noqa: E402
+from noisemaker.compiler.lang.validator import validate, _json_roundtrip  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 
 DUMP = os.path.join(REPO, 'tools', 'dump-validated.mjs')
@@ -111,7 +111,9 @@ def compare(path, entry=None):
         return 'MYERR', traceback.format_exc().strip().splitlines()[-1]
     exp = {'plans': strip_raw(ref['plans']), 'render': ref.get('render'),
            'searchNamespaces': ref.get('searchNamespaces')}
-    act = {'plans': got['plans'], 'render': got.get('render'),
+    # The reference side above is the dump tool's JSON text; apply the same outer
+    # JSON.stringify mapping (non-finite number -> null) to the port's raw plans.
+    act = {'plans': _json_roundtrip(got['plans']), 'render': got.get('render'),
            'searchNamespaces': got.get('searchNamespaces')}
     d = diff(exp, act)
     if d is None:
