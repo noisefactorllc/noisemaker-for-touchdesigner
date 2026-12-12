@@ -285,6 +285,26 @@ class InterruptedLauncherTests(unittest.TestCase):
         self.run_and_interrupt(signal.SIGINT, signal.SIGINT, ignore_term=True)
 
 
+class KitProgramTests(unittest.TestCase):
+    def test_probe_program_compiles_before_and_after_the_parameter_edit(self):
+        sys.path.insert(0, str(td_probes.REPO / 'td'))
+        try:
+            from noisemaker.compiler.dsl_compiler import compile_graph
+            from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        finally:
+            sys.path.pop(0)
+        registry = EffectRegistry.load_from_directory()
+        source = (td_probes.REPO / td_probes.KIT_PROGRAM).read_text(encoding='utf-8')
+        self.assertEqual(source.count(td_probes.PARAM_DSL_FROM), 1)
+        for literal in (td_probes.PARAM_DSL_FROM, td_probes.PARAM_DSL_TO):
+            with self.subTest(literal=literal):
+                graph = compile_graph(source.replace(td_probes.PARAM_DSL_FROM, literal), registry)
+                passes = graph['passes']
+                self.assertIn('render.pointsBillboardRender', {p.get('effectKey') for p in passes})
+                heights = {p['uniforms']['heightScale'] for p in passes if p.get('effectKey') == 'points.heightGrid'}
+                self.assertEqual(heights, {float(literal.split(':')[1])})
+
+
 class ReportCheckTests(unittest.TestCase):
     FOLDER = '/kit-moved'
 

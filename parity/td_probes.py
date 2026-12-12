@@ -45,7 +45,9 @@ DEFAULT_TD_BIN = '/Applications/TouchDesigner.app/Contents/MacOS/TouchDesigner'
 RUN_TIMEOUT = 600
 STOP_GRACE = 10
 LOG_TAIL = 40
-KIT_PROGRAM = Path('parity') / 'programs' / 'heightGrid_billboard.dsl'
+# The kit exercises the stable default view. The original billboard corpus
+# case migrates to an authored camera and stays in the parity ledger.
+KIT_PROGRAM = Path('parity') / 'kit_probe.dsl'
 # The parameters phase changes this literal in program.dsl through rebuild()
 # and expects a different render, then the baseline again once it is restored.
 PARAM_DSL_FROM = 'heightScale: 25'
