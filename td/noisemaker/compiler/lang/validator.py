@@ -146,6 +146,8 @@ class _Validator:
         self._authored_ids = set()
         self._claimed_ids = set()
         self._given_names = set()
+        self._let_names = {}
+        self._reported_let_names = set()
         self._let_declarations = {}
         self._value_scope = None
         self._draws = False
@@ -229,17 +231,146 @@ class _Validator:
             self._push_diag('S014', original, f"'{occurrence}' is another element's _id:, so this element draws as '{key}'")
         return key
 
-    def _mark_let_ids(self, node, let_key):
+    def _let_key_name(self, call, id_node, at):
+        own = call.get('_letName') or call.get('_letOccurrence')
+        if (not isinstance(id_node, dict)
+                or id_node.get('type') != K.String
+                or '_varRef' in id_node
+                or not _ELEMENT_ID_RE.fullmatch(id_node.get('value') or '')
+                or id_node.get('_letIdOrigin') is not None):
+            return own
+        id_val = id_node['value']
+        if id_val in self._claimed_ids:
+            return own
+        self._claimed_ids.add(id_val)
+        names = self._let_names.get(call.get('_letKey')) or set()
+        name = id_val
+        while name in names:
+            name += "'"
+        if name != id_val:
+            self._report_let_name(
+                at,
+                name,
+                f"'{id_val}' is the let's own name for an element, so this element draws as '{name}'",
+            )
+        return name
+
+    def _op_name_of(self, call):
+        ns = call.get('namespace')
+        search_order = ns['searchOrder'] if (ns is not None and ns.get('searchOrder')) else self._search_order
+        candidates = []
+        if ns is not None and ns.get('resolved') is not None:
+            candidates.append(ns['resolved'] + '.' + call['name'])
+        for nsx in (search_order or []):
+            candidates.append(nsx + '.' + call['name'])
+        for cand in candidates:
+            if self._reg.get_op(cand) is not None:
+                return cand
+        return None
+
+    def _is_effect_value(self, value):
+        if not isinstance(value, dict) or value.get('type') not in (K.Chain, K.Call):
+            return False
+        if self._call_to_surface(value) is not None:
+            return False
+        head = (value.get('chain') or [None])[0] if value.get('type') == K.Chain else value
+        return bool(isinstance(head, dict) and head.get('type') == K.Call and head.get('name'))
+
+    def _effect_values_of(self, call):
+        op_name = self._op_name_of(call)
+        spec = self._reg.get_op(op_name) if op_name else None
+        if spec is None:
+            return []
+        kw = dict(call['kwargs']) if isinstance(call.get('kwargs'), dict) else None
+        if kw:
+            self._reg.resolve_param_aliases(op_name, kw)
+        values = []
+        pos_args = call.get('args') or []
+        for idx, d in enumerate(spec.args):
+            if d.type != 'surface':
+                continue
+            if kw is not None and d.name in kw:
+                node = kw[d.name]
+            elif idx < len(pos_args):
+                node = pos_args[idx]
+            else:
+                node = None
+            if self._is_effect_value(node):
+                values.append(node)
+        return values
+
+    @staticmethod
+    def _chain_calls(node):
+        items = (node.get('chain') or []) if node.get('type') == K.Chain else [node]
+        return [c for c in items if isinstance(c, dict) and c.get('type') == K.Call and c.get('name')]
+
+    def _mark_let_elements(self, node, let_key):
+        own = []
+        for c in self._chain_calls(node):
+            if '_letKey' not in c:
+                c['_letKey'] = let_key
+                c['_letOccurrence'] = self._occurrence(c['name'])
+                own.append(c)
+            elif c.get('_letCallName'):
+                c['_letKey'] = let_key
+                c.pop('_letName', None)
+                own.append(c)
+            for value in self._effect_values_of(c):
+                self._mark_let_value(value)
+        self._name_let_elements(own, let_key)
+
+    def _name_let_elements(self, own, let_key):
+        names = set()
+        for c in own:
+            id_node = (c.get('kwargs') or {}).get('_id')
+            if (isinstance(id_node, dict) and id_node.get('type') == K.String
+                    and '_varRef' not in id_node
+                    and _ELEMENT_ID_RE.fullmatch(id_node.get('value') or '')
+                    and id_node['value'] not in names):
+                c['_letName'] = id_node['value']
+                names.add(id_node['value'])
+        for c in own:
+            if '_letName' in c:
+                continue
+            occ = c['_letOccurrence']
+            name = occ
+            while name in names:
+                name += "'"
+            if name != occ:
+                self._report_let_name(
+                    c,
+                    name,
+                    f"'{occ}' is another element's _id: in this let, so this element draws as '{name}'",
+                )
+            c['_letName'] = name
+            names.add(name)
+        self._let_names[let_key] = names
+
+    def _report_let_name(self, at, name, message):
+        loc = at.get('loc') if isinstance(at, dict) else None
+        if isinstance(loc, dict):
+            col = loc.get('column') if loc.get('column') is not None else loc.get('col')
+            report = (loc.get('line'), col, name)
+            if report in self._reported_let_names:
+                return
+            self._reported_let_names.add(report)
+        self._push_diag('S014', at, message)
+
+    def _mark_let_value(self, node):
+        for c in self._chain_calls(node):
+            if not c.get('_letCounted') and '_letKey' not in c:
+                c['_letCounted'] = True
+                self._occurrence(c['name'])
+            for value in self._effect_values_of(c):
+                self._mark_let_value(value)
+
+    def _mark_let_ids(self, node):
         if isinstance(node, list):
             for item in node:
-                self._mark_let_ids(item, let_key)
+                self._mark_let_ids(item)
             return
         if not isinstance(node, dict):
             return
-        if let_key is not None and node.get('type') == K.Call:
-            if '_letOccurrence' not in node:
-                node['_letOccurrence'] = self._occurrence(node['name'])
-            node['_letKey'] = let_key
         for holder in (node, node.get('kwargs')):
             if isinstance(holder, dict):
                 id_node = holder.get('_id')
@@ -247,7 +378,7 @@ class _Validator:
                     self._let_id_origins += 1
                     id_node['_letIdOrigin'] = self._let_id_origins
         for value in node.values():
-            self._mark_let_ids(value, let_key)
+            self._mark_let_ids(value)
 
     def _let_key_of(self, name, kind):
         key = (name, kind)
@@ -418,16 +549,14 @@ class _Validator:
         if is_effect_let:
             if _calls_have_random(expr):
                 self._push_diag('S013', v, f"Random calls in an effect held by a let are not supported yet: '{name}'")
-            self._mark_let_ids(expr, self._let_key_of(name, 'effect'))
+            self._mark_let_elements(expr, self._let_key_of(name, 'effect'))
         elif randomize.contains_random(expr):
             seed = self._program_seed if self._program_seed is not None else 0
             resolved = self._resolve_random_at(expr, self._let_key_of(name, 'value'), seed)
             if resolved is None:
                 return
             expr = resolved
-            self._mark_let_ids(expr, None)
-        else:
-            self._mark_let_ids(expr, None)
+        self._mark_let_ids(expr)
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
             if head is not None:
@@ -583,6 +712,8 @@ class _Validator:
                 mapped['kwargs'] = {
                     k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
                 }
+            if resolving:
+                mapped['_heldByLet'] = True
             return self._resolve_call(mapped)
         return node
 
@@ -602,6 +733,10 @@ class _Validator:
                     out['kwargs'] = call['kwargs']
                 if call.get('namespace') is not None:
                     out['namespace'] = call['namespace']
+                if call.get('_heldByLet'):
+                    out['_heldByLet'] = True
+                if call.get('loc') is not None:
+                    out['loc'] = call['loc']
                 return out
             if vt == K.Call:
                 merged_args = list(val.get('args') or [])
@@ -615,9 +750,14 @@ class _Validator:
                         merged_kw = {}
                     merged_kw.update(call['kwargs'])  # call-site wins
                 merged = {'type': K.Call, 'name': val['name'], 'args': merged_args}
-                if '_letOccurrence' in val:
-                    merged['_letOccurrence'] = val['_letOccurrence']
-                    merged['_letKey'] = val['_letKey']
+                for mark in ('_letOccurrence', '_letKey', '_letName', '_letCounted'):
+                    if mark in val:
+                        merged[mark] = val[mark]
+                merged['_heldByLet'] = True
+                merged['_letCallName'] = call['name']
+                loc = call.get('loc') if call.get('loc') is not None else val.get('loc')
+                if loc is not None:
+                    merged['loc'] = loc
                 if merged_kw is not None:
                     merged['kwargs'] = merged_kw
                 nsv = call.get('namespace') or val.get('namespace')
@@ -902,7 +1042,7 @@ class _Validator:
             authored_inputs = [] if (starter_has_input and not self._is_legacy_1x) else None
 
             args = {}
-            held_by_let = '_letOccurrence' in call
+            held_by_let = bool(original.get('_heldByLet') or call.get('_heldByLet') or '_letOccurrence' in call)
             if not held_by_let:
                 occurrence = self._occurrence(call['name'])
                 key_name = self._element_key(occurrence, call, original)
@@ -913,8 +1053,11 @@ class _Validator:
                 for alias_warning in self._reg.resolve_param_aliases(op_name, kw):
                     self._push_diag("S007", call, alias_warning)
             if held_by_let:
-                id_node = (kw or {}).get('_id') or {}
-                key_name = id_node.get('value') or call['_letOccurrence']
+                id_node = (kw or {}).get('_id')
+                if '_letKey' in call:
+                    key_name = self._let_key_name(call, id_node, original)
+                else:
+                    key_name = call.get('_letOccurrence') or call['name']
             scope = self._draw_scope(call, spec, op_name, key_name, original)
             arg_sources, random_sources = self._resolve_args(
                 chain, spec, call, op_name, original, args, write_name,

@@ -1287,6 +1287,44 @@ class Contracts2xTests(unittest.TestCase):
             ],
         )
 
+    def test_let_element_id_clash_appends_prime_and_warns_s014(self):
+        clash_src = (
+            'search synth, mixer\n'
+            'seed 7\n'
+            'let x = noise()\n'
+            'noise().blendMode(blendTex: x(_id: "noise_1")).write(o0)\n'
+            'render(o0)\n'
+        )
+        plain_src = (
+            'search synth, mixer\n'
+            'seed 7\n'
+            'let x = noise()\n'
+            'noise().blendMode(blendTex: x).write(o0)\n'
+            'render(o0)\n'
+        )
+        clash_val = validate(parse(lex(clash_src), self.registry), self.registry)
+        self.assertEqual(
+            [(d['code'], d['severity'], d['message']) for d in clash_val['diagnostics']],
+            [(
+                'S014',
+                'warning',
+                "'noise_1' is the let's own name for an element, so this element draws as 'noise_1''",
+            )],
+        )
+        clash_graph = compile_graph(clash_src, self.registry)
+        self.assertEqual(
+            [p['uniforms']['seed'] for p in clash_graph['passes'] if 'seed' in p.get('uniforms', {})],
+            [22, 68, 68],
+        )
+
+        plain_val = validate(parse(lex(plain_src), self.registry), self.registry)
+        self.assertEqual(plain_val['diagnostics'], [])
+        plain_graph = compile_graph(plain_src, self.registry)
+        self.assertEqual(
+            [p['uniforms']['seed'] for p in plain_graph['passes'] if 'seed' in p.get('uniforms', {})],
+            [22, 84, 84],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
