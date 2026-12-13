@@ -248,6 +248,24 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(r_max_exact['plans'][0]['chain'][0]['args']['loopOffset'], 16777215)
         self.assertEqual([], r_max_exact['diagnostics'])
 
+        # A bound at |value| >= 2^24 clamps the value out of the exact f32
+        # integer range, so the coercion refuses after clamping.
+        for min_val, max_val, value in ((discrete_int.EXACT_INT_LIMIT, None, 0),
+                                        (None, -discrete_int.EXACT_INT_LIMIT, 0),
+                                        (discrete_int.EXACT_INT_LIMIT, None, -5)):
+            with self.subTest(min_val=min_val, max_val=max_val, value=value):
+                ok, coerced, rounded, clamped, reason = discrete_int.coerce_discrete_int(
+                    value, min_val, max_val)
+                self.assertFalse(ok)
+                self.assertIsNone(coerced)
+                self.assertFalse(clamped)
+                self.assertEqual(reason, 'out_of_exact_range')
+
+        ok_in, coerced_in, _, _, _ = discrete_int.coerce_discrete_int(
+            0, discrete_int.EXACT_INT_LIMIT - 1, None)
+        self.assertTrue(ok_in)
+        self.assertEqual(coerced_in, discrete_int.EXACT_INT_LIMIT - 1)
+
     def test_named_steps_reserve_authored_ids_and_count_let_calls_at_declaration(self):
         src = ('search synth\nmigration 9\nlet a = noise()\n'
                'a().write(o0)\nnoise().write(o1)\nnoise(_id: "noise_2").write(o2)')

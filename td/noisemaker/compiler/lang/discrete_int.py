@@ -42,6 +42,8 @@ def coerce_discrete_int(value, min_val=None, max_val=None):
         clamped_val = int(min_val) if float(min_val).is_integer() else min_val
     if max_val is not None and clamped_val > max_val:
         clamped_val = int(max_val) if float(max_val).is_integer() else max_val
+    if clamped_val <= -EXACT_INT_LIMIT or clamped_val >= EXACT_INT_LIMIT:
+        return (False, None, rounded, False, 'out_of_exact_range')
     if clamped_val == 0:
         clamped_val = 0
     return (True, clamped_val, rounded, clamped_val != rounded, None)
