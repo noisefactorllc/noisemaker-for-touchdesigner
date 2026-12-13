@@ -48,6 +48,9 @@ class NodeKind:
     Oscillator = 'Oscillator'
     Midi = 'Midi'
     Audio = 'Audio'
+    Random = 'Random'
+    Binary = 'Binary'
+    Unary = 'Unary'
 
 
 def number(value, loc=None):

@@ -1140,6 +1140,122 @@ class Contracts2xTests(unittest.TestCase):
         g2 = compile_dsl('search synth\nnoise(seed: 1).write(o0)\nrender(o0)\n')
         self.assertEqual(g2['passes'][0]['uniformSpecs'].get('type'), {'type': 'int'})
 
+    def test_seeded_random_numeric_and_value_arguments(self):
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.compiler.lang import draws
+
+        # GAP-036 reproduction: seeded rand() evaluates deterministically per seed,
+        # repeats identically for the same seed, and leaves explicit numeric args unchanged.
+        expected_scales = [
+            (7, 3.083866596221924),
+            (8, 4.496565103530884),
+            (7, 3.083866596221924),
+        ]
+        for seed, expected in expected_scales:
+            src = f'search synth\nseed {seed}\nnoise(scaleX: rand(1, 5)).write(o0)\nrender(o0)\n'
+            graph = compile_dsl(src)
+            self.assertEqual(graph['passes'][0]['uniforms']['scaleX'], expected)
+            self.assertEqual(
+                expected,
+                draws.rand_from(draws.draw_u32(seed, 'synth.noise@noise_1/scaleX'), 1, 5),
+            )
+
+        control = compile_dsl('search synth\nseed 7\nnoise(scaleX: 42).write(o0)\nrender(o0)\n')
+        self.assertEqual(control['passes'][0]['uniforms']['scaleX'], 42)
+
+        unseeded = compile_dsl('search synth\nnoise(scaleX: rand(1, 5)).write(o0)\nrender(o0)\n')
+        self.assertEqual(
+            unseeded['passes'][0]['uniforms']['scaleX'],
+            draws.rand_from(draws.draw_u32(0, 'synth.noise@noise_1/scaleX'), 1, 5),
+        )
+
+        # All random constructs: rand, randInt, chance, pick, randColor, choices (excluding ':'),
+        # deferred arithmetic, call-level seed:, _seed: / _id: scopes, and let bindings.
+        multi = compile_graph(
+            'search synth, filter\nseed 7\n'
+            'noise(scaleY: rand(1, 10), octaves: randInt(1, 4), ridges: chance(0.5), '
+            'colorMode: pick(mono, rgb))\n'
+            '  .tint(color: randColor(s: 1, v: 1))\n'
+            '  .write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        nu = multi['passes'][0]['uniforms']
+        self.assertEqual(nu['scaleY'], draws.rand_from(draws.draw_u32(7, 'synth.noise@noise_1/scaleY'), 1, 10))
+        self.assertEqual(nu['octaves'], draws.rand_int_from(draws.draw_u32(7, 'synth.noise@noise_1/octaves'), 1, 4))
+        self.assertEqual(nu['ridges'], draws.chance_from(draws.draw_u32(7, 'synth.noise@noise_1/ridges'), 0.5))
+        self.assertEqual(
+            multi['passes'][0]['defines']['COLOR_MODE'],
+            [0, 1][draws.pick_index(draws.draw_u32(7, 'synth.noise@noise_1/colorMode'), 2)],
+        )
+        hex_color = draws.rand_color_from(draws.draw_u32(7, 'filter.tint@tint_1/color'), {'s': 1, 'v': 1})
+        expected_rgb = [int(hex_color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        self.assertEqual(multi['passes'][1]['uniforms']['color'][:3], expected_rgb)
+
+        arith = compile_graph(
+            'search synth\nseed 9\n'
+            'noise(scaleX: rand(1, 2) + rand(1, 2), scaleY: 20 + -rand(1, 2)).write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        au = arith['passes'][0]['uniforms']
+        self.assertEqual(
+            au['scaleX'],
+            draws.rand_from(draws.draw_u32(9, 'synth.noise@noise_1/scaleX/o0'), 1, 2)
+            + draws.rand_from(draws.draw_u32(9, 'synth.noise@noise_1/scaleX/o1'), 1, 2),
+        )
+        self.assertEqual(
+            au['scaleY'],
+            20 + -draws.rand_from(draws.draw_u32(9, 'synth.noise@noise_1/scaleY/o1/o0'), 1, 2),
+        )
+
+        pinned = compile_graph(
+            'search synth\nseed 1\nnoise(scaleY: rand(1, 10, seed: 3150442103)).write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        self.assertEqual(
+            pinned['passes'][0]['uniforms']['scaleY'],
+            draws.rand_from(draws.draw_u32(3150442103, draws.PIN_KEY), 1, 10),
+        )
+        self.assertEqual(draws.pin_seed(draws.draw_u32(3150442103, draws.PIN_KEY)), 3150442103)
+
+        shared_let = compile_graph(
+            'search synth\nseed 11\nlet size = randInt(2, 6) * 10\n'
+            'noise(scaleX: size, scaleY: size).write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        expected_let = draws.rand_int_from(draws.draw_u32(11, 'let:size/o0'), 2, 6) * 10
+        self.assertEqual(shared_let['passes'][0]['uniforms']['scaleX'], expected_let)
+        self.assertEqual(shared_let['passes'][0]['uniforms']['scaleY'], expected_let)
+
+        choices_graph = compile_graph(
+            'search synth\nseed 6\nnoise(loopOffset: pick(choices(noise, loopOffset))).write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        noise_spec = self.registry.get_op('synth.noise')
+        loop_def = next(d for d in noise_spec.args if d.name == 'loopOffset')
+        loop_items = list(loop_def.choices.values())
+        self.assertEqual(
+            choices_graph['passes'][0]['defines']['LOOP_OFFSET'],
+            loop_items[draws.pick_index(draws.draw_u32(6, 'synth.noise@noise_1/loopOffset'), len(loop_items))],
+        )
+
+        # Error diagnostics: S012 invalid random call, S013 disallowed random position, S016 non-finite int.
+        for src, expected_code in (
+            ('search synth\nnoise(octaves: randInt(1.5, 3)).write(o0)\nrender(o0)\n', 'S012'),
+            ('search synth\nnoise(ridges: chance(2)).write(o0)\nrender(o0)\n', 'S012'),
+            ('search synth\nnoise(scaleY: rand(1)).write(o0)\nrender(o0)\n', 'S012'),
+            ('search synth\nlet rand = 1\nnoise(scaleY: rand(1, 2)).write(o0)\nrender(o0)\n', 'S012'),
+            ('search synth\nsacredGeometry(geometry: choices(sacredGeometry, geometry)).write(o0)\nrender(o0)\n', 'S012'),
+            ('search synth\nread(pick(o0, o1)).write(o2)\nrender(o2)\n', 'S013'),
+            ('search synth\nnoise(_skip: chance(0.5)).write(o0)\nrender(o0)\n', 'S013'),
+            ('search synth\nlet n = noise(scaleY: rand(1, 2))\nn().write(o0)\nrender(o0)\n', 'S013'),
+            ('search synth\nnoise(scaleY: rand(1, 10, seed: randInt(1, 2))).write(o0)\nrender(o0)\n', 'S013'),
+            ('search synth\nseed 1\nnoise(octaves: rand(1, 2) / 0).write(o0)\nrender(o0)\n', 'S016'),
+        ):
+            with self.subTest(src=src), self.assertRaises(CompileError) as caught:
+                compile_graph(src, self.registry)
+            codes = [d['code'] for d in caught.exception.diagnostics]
+            self.assertIn(expected_code, codes)
+
 
 if __name__ == '__main__':
     unittest.main()

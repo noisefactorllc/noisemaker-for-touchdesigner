@@ -23,6 +23,7 @@ import re
 
 from . import ast
 from .ast import NodeKind as K
+from .randomize import RANDOM_FUNCTIONS
 from .token import TokenType as T, Token
 from .dsl_syntax_error import DslSyntaxError, coord_str
 from . import diagnostics as _diag
@@ -770,7 +771,8 @@ class _Parser:
         kwargs = {}
         keyword = False
         positional = False
-        allow_mixed = name_token.lexeme in ("midi", "audio", "read", "read3d")
+        allow_mixed = (name_token.lexeme in ("midi", "audio", "read", "read3d")
+                       or name_token.lexeme in RANDOM_FUNCTIONS)
         if self._peek().type != T.RPAREN:
             while True:
                 if self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
@@ -1071,11 +1073,21 @@ class _Parser:
 
     # --- expressions (reference/01 §4.4/§4.5) ---------------------------
 
+    @staticmethod
+    def _is_deferred(node):
+        return isinstance(node, dict) and node.get('type') in (K.Random, K.Binary, K.Unary)
+
     def _parse_additive(self):
         node = self._parse_multiplicative()
         while self._peek().type == T.PLUS or self._peek().type == T.MINUS:
             op = self._advance().type
             right = self._parse_multiplicative()
+            if self._is_deferred(node) or self._is_deferred(right):
+                deferred = {'type': K.Binary, 'op': '+' if op == T.PLUS else '-', 'left': node, 'right': right}
+                if isinstance(node, dict) and node.get('loc') is not None:
+                    deferred['loc'] = node['loc']
+                node = deferred
+                continue
             l = self._to_number(node)
             r = self._to_number(right)
             node = ast.number(l + r if op == T.PLUS else l - r, node.get('loc'))
@@ -1086,6 +1098,12 @@ class _Parser:
         while self._peek().type == T.STAR or self._peek().type == T.SLASH:
             op = self._advance().type
             right = self._parse_unary()
+            if self._is_deferred(node) or self._is_deferred(right):
+                deferred = {'type': K.Binary, 'op': '*' if op == T.STAR else '/', 'left': node, 'right': right}
+                if isinstance(node, dict) and node.get('loc') is not None:
+                    deferred['loc'] = node['loc']
+                node = deferred
+                continue
             l = self._to_number(node)
             r = self._to_number(right)
             if op == T.STAR:
@@ -1105,6 +1123,11 @@ class _Parser:
         if self._peek().type == T.MINUS:
             self._advance()
             val = self._parse_unary()
+            if self._is_deferred(val):
+                deferred = {'type': K.Unary, 'op': '-', 'arg': val}
+                if isinstance(val, dict) and val.get('loc') is not None:
+                    deferred['loc'] = val['loc']
+                return deferred
             return ast.number(-self._to_number(val), val.get('loc') if isinstance(val, dict) else None)
         return self._parse_primary()
 
@@ -1175,6 +1198,12 @@ class _Parser:
                 self._advance()
                 self._advance()
                 return ast.number(3.141592653589793, ast.loc(token.line, token.col))
+            if token.lexeme in RANDOM_FUNCTIONS and nxt is not None and nxt.type == T.LPAREN:
+                call = self._parse_call()
+                node = {'type': K.Random, 'fn': call['name'], 'args': call['args'], 'loc': call['loc']}
+                if 'kwargs' in call:
+                    node['kwargs'] = call['kwargs']
+                return node
             # member-then-call OR direct call -> parse as chain (expression context)
             if (nxt is not None and nxt.type == T.LPAREN) or self._has_call_after_dot(self._current):
                 chain = self._parse_chain("expression")

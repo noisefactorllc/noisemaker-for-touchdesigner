@@ -24,8 +24,10 @@ import math
 import re
 
 from . import discrete_int
+from . import draws
 from . import enum_paths
 from . import enums
+from . import randomize
 from .ast import NodeKind as K
 
 _ELEMENT_ID_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*$')
@@ -99,18 +101,20 @@ def _decode_json_string_literal_content(raw):
         return ''.join(decoded)
 
 
-def _draw_u32(seed, key):
-    """Unsigned seed mix and UTF-8 FNV-1a from the reference draws.js."""
-    def mix(x):
-        z = (x + 0x9E3779B9) & 0xffffffff
-        z = ((z ^ (z >> 16)) * 0x21F0AAAD) & 0xffffffff
-        z = ((z ^ (z >> 15)) * 0x735A2D97) & 0xffffffff
-        return z ^ (z >> 15)
-
-    h = 0x811C9DC5
-    for byte in key.encode('utf-8'):
-        h = ((h ^ byte) * 0x01000193) & 0xffffffff
-    return mix(mix(seed) ^ h)
+def _calls_have_random(node):
+    """Whether an effect call or chain contains a random call in its arguments."""
+    if not isinstance(node, dict):
+        return False
+    t = node.get('type')
+    if t == K.Chain:
+        return any(_calls_have_random(entry) for entry in (node.get('chain') or []))
+    if t == K.Call:
+        items = list(node.get('args') or [])
+        kw = node.get('kwargs')
+        if isinstance(kw, dict):
+            items.extend(kw.values())
+        return any(randomize.contains_random(arg) or _calls_have_random(arg) for arg in items)
+    return False
 
 
 def validate(ast, registry):
@@ -144,10 +148,12 @@ class _Validator:
         self._given_names = set()
         self._let_declarations = {}
         self._value_scope = None
+        self._draws = False
 
     def _run(self, ast):
         render = ast['render']['name'] if ast.get('render') else None
         self._program_seed = ast['seed']['value'] if 'seed' in ast else None
+        self._draws = 'seed' in ast
         shaders_meta = ast.get('shaders')
         shaders_value = (shaders_meta.get('value') if isinstance(shaders_meta, dict)
                          else (shaders_meta if isinstance(shaders_meta, str) else None))
@@ -187,6 +193,8 @@ class _Validator:
                 result[name] = ast[name]['value']
         if shaders_value is not None:
             result['shaders'] = shaders_value
+        if self._draws:
+            result['draws'] = True
         return result
 
     def _collect_ids(self, node):
@@ -228,8 +236,9 @@ class _Validator:
             return
         if not isinstance(node, dict):
             return
-        if node.get('type') == K.Call:
-            node['_letOccurrence'] = self._occurrence(node['name'])
+        if let_key is not None and node.get('type') == K.Call:
+            if '_letOccurrence' not in node:
+                node['_letOccurrence'] = self._occurrence(node['name'])
             node['_letKey'] = let_key
         for holder in (node, node.get('kwargs')):
             if isinstance(holder, dict):
@@ -239,6 +248,66 @@ class _Validator:
                     id_node['_letIdOrigin'] = self._let_id_origins
         for value in node.values():
             self._mark_let_ids(value, let_key)
+
+    def _let_key_of(self, name, kind):
+        key = (name, kind)
+        count = self._let_declarations.get(key, 0) + 1
+        self._let_declarations[key] = count
+        return f'let:{name}' + (f'#{count}' if count > 1 else '')
+
+    def _choices_for(self, effect, param):
+        candidates = []
+        if isinstance(effect, dict) and effect.get('type') == K.Member and len(effect.get('path') or []) == 2:
+            candidates = [f"{effect['path'][0]}.{effect['path'][1]}"]
+            effect_name = '.'.join(effect['path'])
+        elif isinstance(effect, dict) and effect.get('type') == K.Ident:
+            effect_name = effect['name']
+            candidates = [
+                f'{ns}.{effect_name}'
+                for ns in (self._search_order or [])
+                if self._reg.get_op(f'{ns}.{effect_name}') is not None
+            ]
+            if len(candidates) > 1:
+                raise randomize.RandomCallError(
+                    effect,
+                    f"choices(): effect name '{effect_name}' is ambiguous: {', '.join(candidates)}",
+                )
+        else:
+            raise randomize.RandomCallError(effect, 'choices() requires an effect name')
+        spec = self._reg.get_op(candidates[0]) if candidates else None
+        if spec is None:
+            raise randomize.RandomCallError(effect, f"choices(): unknown effect '{effect_name}'")
+        if not isinstance(param, dict) or param.get('type') != K.Ident:
+            raise randomize.RandomCallError(param, 'choices() requires a parameter name')
+        param_name = param['name']
+        param_def = next((d for d in spec.args if d.name == param_name), None)
+        if param_def is None:
+            raise randomize.RandomCallError(
+                param,
+                f"choices(): effect '{effect_name}' has no parameter named '{param_name}'",
+            )
+        names = [k for k in (param_def.choices or {}) if not k.endswith(':')]
+        if not names:
+            raise randomize.RandomCallError(
+                param,
+                f"choices(): parameter '{param_name}' of '{effect_name}' has no choices",
+            )
+        return names
+
+    def _resolve_random_at(self, node, key, seed, non_finite_code=None):
+        self._draws = True
+        ctx = {
+            'seed': seed,
+            'key': key,
+            'is_shadowed': lambda name: name in self._symbols,
+            'choices_for': self._choices_for,
+        }
+        try:
+            return randomize.resolve_random(node, ctx)
+        except randomize.RandomCallError as err:
+            code = non_finite_code if (non_finite_code and err.non_finite) else err.code
+            self._push_diag(code, err.node if err.node is not None else node, str(err))
+            return None
 
     def _record_element_id(self, id_node, element, args):
         if id_node is None:
@@ -338,10 +407,27 @@ class _Validator:
     def _declare_var(self, v):
         cloned_expr = _json_clone(v['expr'])
         name = v['name']
-        count = self._let_declarations.get(name, 0) + 1
-        self._let_declarations[name] = count
-        self._mark_let_ids(cloned_expr, f'let:{name}' + (f'#{count}' if count > 1 else ''))
-        expr = self._substitute(cloned_expr, [v['name']])
+        expr = self._substitute(cloned_expr, [name])
+        is_effect_let = (
+            expr is not None
+            and (expr.get('type') == K.Chain
+                 or (expr.get('type') == K.Call
+                     and not (isinstance(expr.get('name'), str)
+                              and expr['name'] in ('vec2', 'vec3', 'vec4'))))
+        )
+        if is_effect_let:
+            if _calls_have_random(expr):
+                self._push_diag('S013', v, f"Random calls in an effect held by a let are not supported yet: '{name}'")
+            self._mark_let_ids(expr, self._let_key_of(name, 'effect'))
+        elif randomize.contains_random(expr):
+            seed = self._program_seed if self._program_seed is not None else 0
+            resolved = self._resolve_random_at(expr, self._let_key_of(name, 'value'), seed)
+            if resolved is None:
+                return
+            expr = resolved
+            self._mark_let_ids(expr, None)
+        else:
+            self._mark_let_ids(expr, None)
         if expr is not None and self._is_starter_chain(expr):
             head = self._first_chain_call(expr)
             if head is not None:
@@ -459,6 +545,23 @@ class _Validator:
             if result is not None:
                 self._set_var_ref(result, node['name'])
             return result
+        if t == K.Random:
+            mapped = dict(node)
+            mapped['args'] = [self._substitute(a, resolving) for a in (node.get('args') or [])]
+            if node.get('kwargs') is not None:
+                mapped['kwargs'] = {
+                    k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
+                }
+            return mapped
+        if t == K.Binary:
+            mapped = dict(node)
+            mapped['left'] = self._substitute(node.get('left'), resolving)
+            mapped['right'] = self._substitute(node.get('right'), resolving)
+            return mapped
+        if t == K.Unary:
+            mapped = dict(node)
+            mapped['arg'] = self._substitute(node.get('arg'), resolving)
+            return mapped
         if t in _AUTOMATION_FIELDS:
             mapped = dict(node)
             for field_name in _AUTOMATION_FIELDS[t]:
@@ -618,6 +721,9 @@ class _Validator:
                 if current is not None:
                     self._push_diag("S001", original, "read() is a starter node and cannot be chained "
                                     "inline. Use standalone read() to start a new chain.")
+                    continue
+                if randomize.contains_random(original.get('surface')):
+                    self._push_diag("S013", original, "A random call cannot choose a read() surface")
                     continue
                 surface = self._to_surface(original.get('surface'))
                 if surface is None:
@@ -809,9 +915,11 @@ class _Validator:
             if held_by_let:
                 id_node = (kw or {}).get('_id') or {}
                 key_name = id_node.get('value') or call['_letOccurrence']
-            scope = self._draw_scope(call, spec, op_name, key_name)
-            arg_sources = self._resolve_args(chain, spec, call, op_name, original, args, write_name,
-                                             scope=scope, authored_inputs=authored_inputs)
+            scope = self._draw_scope(call, spec, op_name, key_name, original)
+            arg_sources, random_sources = self._resolve_args(
+                chain, spec, call, op_name, original, args, write_name,
+                scope=scope, authored_inputs=authored_inputs,
+            )
 
             idx = self._temp_index
             self._temp_index += 1
@@ -833,6 +941,8 @@ class _Validator:
                 self._inherit_seeds(step, spec, call, scope)
             if arg_sources is not None:
                 step['argSources'] = arg_sources
+            if random_sources is not None:
+                step['randomSources'] = random_sources
             if starter_has_input and not self._is_legacy_1x:
                 step['inlineStarter'] = True
                 if authored_inputs:
@@ -859,7 +969,7 @@ class _Validator:
 
     # --- argument resolution (reference/02 §6) --------------------------
 
-    def _draw_scope(self, call, spec, op_name, key):
+    def _draw_scope(self, call, spec, op_name, key, original=None):
         """Seed and stable key of this element and its argument chains."""
         kw = call.get('kwargs') or {}
         seed, parent = self._value_scope or (self._program_seed, None)
@@ -868,12 +978,21 @@ class _Validator:
         element = f'{op}@{key}'
         if '_seed' in kw:
             node = kw['_seed']
-            value = node.get('value')
-            if node.get('type') != K.Number or not 0 <= value <= 0xffffffff or int(value) != value:
-                self._push_diag('S012', node, '_seed must be a whole number from 0 to 4294967295')
+            if randomize.contains_random(node):
+                self._push_diag('S013', original if original is not None else node,
+                                'A random call cannot set _seed: it must be a literal')
             else:
-                seed = int(value)
-                element = op
+                value = node.get('value')
+                if (node.get('type') != K.Number
+                        or isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or not 0 <= value <= 0xffffffff
+                        or int(value) != value):
+                    self._push_diag('S012', node, '_seed must be a whole number from 0 to 4294967295')
+                else:
+                    seed = int(value)
+                    element = op
         elif '_letKey' in call:
             element = call['_letKey'] + '/' + element
         elif parent:
@@ -893,7 +1012,7 @@ class _Validator:
                 step.setdefault('authoredSeeds', []).append(d.name)
             elif d.has_min and d.has_max:
                 low, high = sorted((math.ceil(d.min), math.floor(d.max)))
-                draw = _draw_u32(seed, f'{element}/{params.get(d.name, d.name)}/inherit')
+                draw = draws.draw_u32(seed, f'{element}/{params.get(d.name, d.name)}/inherit')
                 step['args'][d.name] = low + draw % (high - low + 1)
                 step.setdefault('inheritedSeeds', {})[d.name] = True
 
@@ -906,6 +1025,7 @@ class _Validator:
         # step keys (reference/02 §6; validator.js argSources). The reference unparser uses it to
         # round-trip `[…]` literals.
         arg_sources = None
+        random_sources = None
 
         i = 0
         while i < len(spec_args):
@@ -921,6 +1041,29 @@ class _Validator:
                 authored_inputs.append(d.name)
             node = self._substitute(raw_node)
             arg_key = d.name
+
+            if node is not None and node.get('type') == K.Func and randomize.source_calls_random(node.get('src')):
+                self._push_diag(
+                    'S013',
+                    original,
+                    f"A random call cannot be evaluated at run time, in '{d.name}' of {call['name']}()",
+                )
+                node = None
+            if node is not None and randomize.contains_random(node):
+                source = node
+                seed, element, params = scope
+                call_seed = seed if seed is not None else 0
+                draw_key = draws.join_key(element, params.get(d.name, d.name))
+                node = self._resolve_random_at(
+                    node,
+                    draw_key,
+                    call_seed,
+                    non_finite_code='S016' if d.type == 'int' else None,
+                )
+                if node is not None:
+                    if random_sources is None:
+                        random_sources = {}
+                    random_sources[arg_key] = source
 
             # color-splat special case (reference/02 §6)
             if (kw is None and node is not None and node.get('type') == K.Color and d.type != "color"
@@ -1000,6 +1143,8 @@ class _Validator:
         # _skip meta-arg (reference/02 §6.14)
         if kw is not None and "_skip" in kw:
             skip_node = kw["_skip"]
+            if randomize.contains_random(skip_node):
+                self._push_diag("S013", original, "A random call cannot set _skip")
             args["_skip"] = (skip_node.get('type') == K.Boolean and skip_node.get('value') is True)
             seen.add("_skip")
         if len(call['args']) > len(spec_args):
@@ -1010,7 +1155,7 @@ class _Validator:
             for key in kw:
                 if key not in seen:
                     self._push_diag("S001", kw[key], "Unknown argument '" + key + "' for " + call['name'] + "()")
-        return arg_sources
+        return arg_sources, random_sources
 
     # 6.1 surface
     def _resolve_surface_arg(self, chain, d, node, call, args, arg_key, write_name):
@@ -1284,6 +1429,23 @@ class _Validator:
         if t == K.Func:
             raise UnsupportedDsl("Func numeric params ((state)=>...) are not implemented in the first-cut "
                                  "DSL frontend (reference/02 §6.10).")
+        if t == K.Random:
+            mapped = dict(node)
+            mapped['args'] = [self._substitute(a, resolving) for a in (node.get('args') or [])]
+            if node.get('kwargs') is not None:
+                mapped['kwargs'] = {
+                    k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
+                }
+            return mapped
+        if t == K.Binary:
+            mapped = dict(node)
+            mapped['left'] = self._substitute(node.get('left'), resolving)
+            mapped['right'] = self._substitute(node.get('right'), resolving)
+            return mapped
+        if t == K.Unary:
+            mapped = dict(node)
+            mapped['arg'] = self._substitute(node.get('arg'), resolving)
+            return mapped
         if t in _AUTOMATION_FIELDS:
             args[arg_key] = self._compile_automation_descriptor(node)
             return
