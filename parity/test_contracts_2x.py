@@ -1059,12 +1059,26 @@ class Contracts2xTests(unittest.TestCase):
             'func': 'customTint',
             'globals': {
                 'mode': {'type': 'int', 'default': 0, 'choices': {'warm': 0, 'cool': 1}, 'uniform': 'mode'},
+                'gate': {'type': 'int', 'default': 1, 'choices': {'off': 0, 'on': 1}, 'uniform': 'gate'},
             },
             'passes': [
-                {'name': 'tint', 'program': 'tint', 'inputs': {'inputTex': 'inputTex'}, 'outputs': {'fragColor': 'outputTex'}},
+                {
+                    'name': 'tint',
+                    'program': 'tint',
+                    'conditions': {'runIf': [{'uniform': 'gate', 'equals': 1}]},
+                    'inputs': {'inputTex': 'inputTex'},
+                    'outputs': {'fragColor': 'outputTex'},
+                },
             ],
         }
         caller_reg.register(user_def)
+
+        # On 2.x, both non-conditional and conditional choice-int selectors emit uniformSpecs.
+        graph_2x = compile_graph('search synth, user\nnoise().customTint(mode: cool).write(o0)\nrender(o0)\n', caller_reg)
+        user_2x = [p for p in graph_2x['passes'] if p.get('namespace') == 'user' and p.get('func') == 'customTint']
+        self.assertEqual(len(user_2x), 1)
+        self.assertEqual(user_2x[0]['uniformSpecs'].get('mode'), {'type': 'int'})
+        self.assertEqual(user_2x[0]['uniformSpecs'].get('gate'), {'type': 'int', 'legacyRound': True})
 
         for pragma in ('1', '1.0', '1.0.353'):
             dsl = f'search synth, user\nshaders {pragma}\nnoise().customTint(mode: cool).write(o0)\nrender(o0)\n'
@@ -1072,8 +1086,9 @@ class Contracts2xTests(unittest.TestCase):
             self.assertEqual(graph.get('shaders'), pragma)
             user_passes = [p for p in graph['passes'] if p.get('namespace') == 'user' and p.get('func') == 'customTint']
             self.assertEqual(len(user_passes), 1)
-            # Choice-int uniformSpecs emitted in both 2.x and legacy 1.x
-            self.assertEqual(user_passes[0]['uniformSpecs'].get('mode', {}).get('type'), 'int')
+            # Under legacy 1.x editions, only conditional choice-int selectors carry a uniformSpec.
+            self.assertNotIn('mode', user_passes[0]['uniformSpecs'])
+            self.assertEqual(user_passes[0]['uniformSpecs'].get('gate'), {'type': 'int', 'legacyRound': True})
             self.assertIsNone(legacy_1x.get_legacy_registry(pragma).get_effect('user.customTint'))
 
         # TDBackend._load_effect_frag routes user.* passes outside legacy_1x
@@ -1094,6 +1109,36 @@ class Contracts2xTests(unittest.TestCase):
 
             loaded = be._load_effect_frag(_FakePass(), _FakeGraph())
             self.assertIn('fragColor = vec4(1.0)', loaded)
+
+    def test_legacy_1x_program_and_selector_metadata(self):
+        from noisemaker.compiler import compile_dsl
+
+        expected_programs = {
+            'cnd_caustic': ('node_0_caustic__NOISE_TYPE_10', {'NOISE_TYPE': 10}, True, 'interp'),
+            'cnd_moodscape': ('node_0_moodscape__COLOR_MODE_2__NOISE_TYPE_10', {'COLOR_MODE': 2, 'NOISE_TYPE': 10}, True, 'interp'),
+            'cnd_noise3d': ('node_0_noise3d__NOISE_TYPE_12', {'NOISE_TYPE': 12}, False, 'type'),
+            'noise3d': ('node_0_noise3d__NOISE_TYPE_12', {'NOISE_TYPE': 12}, False, 'type'),
+            'splat': ('node_1_splat', {}, False, 'loopOffset'),
+        }
+        programs_dir = Path(__file__).resolve().parent / 'programs'
+        for name, (prog_key, defines, has_layout, omitted_selector) in expected_programs.items():
+            raw = (programs_dir / f'{name}.dsl').read_text(encoding='utf-8').splitlines()
+            dsl = raw[0] + '\nshaders 1\n' + '\n'.join(raw[1:]) + '\n'
+            graph = compile_dsl(dsl)
+            self.assertEqual(graph.get('shaders'), '1', name)
+            self.assertIn('blit', graph['programs'], name)
+            self.assertIn(prog_key, graph['programs'], name)
+            entry = graph['programs'][prog_key]
+            self.assertEqual(entry['defines'], defines, name)
+            if has_layout:
+                self.assertIn('resolution', entry['uniformLayout'], name)
+            else:
+                self.assertEqual(entry['uniformLayout'], {}, name)
+            self.assertNotIn(omitted_selector, graph['passes'][0]['uniformSpecs'], name)
+
+        # Current 2.x edition keeps choice-int uniformSpecs on non-conditional selectors.
+        g2 = compile_dsl('search synth\nnoise(seed: 1).write(o0)\nrender(o0)\n')
+        self.assertEqual(g2['passes'][0]['uniformSpecs'].get('type'), {'type': 'int'})
 
 
 if __name__ == '__main__':

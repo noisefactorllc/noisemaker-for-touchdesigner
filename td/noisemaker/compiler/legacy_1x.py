@@ -97,9 +97,17 @@ def get_legacy_registry(pragma_version, root=None):
     store = _load_store(root)
     ed = store['editions'][version]
     catalog = store['catalog']
+    shaders_by_effect = {}
+    for shader_key in sorted(ed['shaders'].keys()):
+        eff_key, sep, prog_name = shader_key.rpartition('/')
+        if sep and prog_name:
+            shaders_by_effect.setdefault(eff_key, {})[prog_name] = {}
     reg = EffectRegistry()
     for eff_key in sorted(ed['effects'].keys()):
         defn = catalog[ed['effects'][eff_key]]
+        if 'shaders' not in defn and eff_key in shaders_by_effect:
+            defn = dict(defn)
+            defn['shaders'] = shaders_by_effect[eff_key]
         reg.register(defn)
     if root is None:
         _REGISTRY_CACHE[version] = reg

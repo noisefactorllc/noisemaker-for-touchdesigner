@@ -1183,16 +1183,19 @@ class _Expander:
                             'max': _num_or(def_, 'max', 100),
                         }
                     elif type_ == "int" and has_choices:
-                        # Integer selectors resolve to whole numbers in every shader pass
-                        # and carry legacyRound on conditional selectors in both editions.
-                        spec = {'type': 'int'}
-                        if uniform in conditional_uniforms:
-                            spec['legacyRound'] = True
-                        min_v, max_v = def_.get('min'), def_.get('max')
-                        if _is_number(min_v) and _is_number(max_v):
-                            spec['min'] = min_v
-                            spec['max'] = max_v
-                        p['uniformSpecs'][uniform] = spec
+                        is_conditional = uniform in conditional_uniforms
+                        if not self._legacy_1x or is_conditional:
+                            # Integer selectors resolve to whole numbers in every shader pass
+                            # and in CPU-side pass selection. Under 1.x editions, only selectors
+                            # read by pass conditions carry a uniformSpec, matching expander.js.
+                            spec = {'type': 'int'}
+                            if is_conditional:
+                                spec['legacyRound'] = True
+                            min_v, max_v = def_.get('min'), def_.get('max')
+                            if _is_number(min_v) and _is_number(max_v):
+                                spec['min'] = min_v
+                                spec['max'] = max_v
+                            p['uniformSpecs'][uniform] = spec
                     elif type_ == 'vec3':
                         bounds = {}
                         for bound in ('min', 'max'):
