@@ -16,6 +16,7 @@ from noisemaker.runtime.frame_export import FrameExportQueue  # noqa: E402
 from noisemaker.runtime.sink import SinkManager  # noqa: E402
 from noisemaker.runtime import td_frame_export  # noqa: E402
 from noisemaker.runtime.pipeline import Pipeline  # noqa: E402
+from noisemaker.runtime import nm_renderer  # noqa: E402
 from noisemaker.runtime.nm_renderer import NMRenderer  # noqa: E402
 
 
@@ -613,6 +614,159 @@ class PipelineAndRendererTests(unittest.TestCase):
         pipeline.add_sink.assert_called_once_with(sink)
         pipeline.create_frame_export_queue.assert_called_once_with(slots=2, on_error=None)
         pipeline.should_defer_render.assert_called()
+
+    def test_renderer_build_failure_tears_down_candidate_and_rebuilds_previous_graph(self):
+        good_graph = object()
+        bad_graph = object()
+        original = RuntimeError("missing shader")
+        created = []
+        events = []
+
+        class FakePipeline:
+            def __init__(self, owner, shaders_root, *, width, height, time, midi_state, audio_state):
+                self.width = width
+                self.height = height
+                self.output = None
+                self.built_graphs = []
+                self.teardown_calls = 0
+                created.append(self)
+
+            def build(self, graph):
+                events.append(("build", self, graph))
+                self.built_graphs.append(graph)
+                if graph is bad_graph:
+                    self.output = "partial"
+                    raise original
+                self.output = ("output", graph, self.width, self.height)
+                return self.output
+
+            def teardown(self):
+                events.append(("teardown", self))
+                self.teardown_calls += 1
+                self.output = None
+
+        with mock.patch.object(nm_renderer, "Pipeline", FakePipeline):
+            renderer = NMRenderer(owner_comp="owner", shaders_root="/shaders", width=256, height=256)
+            self.assertEqual(renderer._build(good_graph), ("output", good_graph, 256, 256))
+            first_pipeline = renderer.pipeline
+
+            with self.assertRaises(RuntimeError) as cm:
+                renderer._build(bad_graph)
+
+            self.assertIs(cm.exception, original)
+            self.assertEqual(len(created), 3)
+            candidate = created[1]
+            restored = created[2]
+            self.assertEqual(first_pipeline.teardown_calls, 1)
+            self.assertEqual(candidate.teardown_calls, 1)
+            self.assertEqual(restored.teardown_calls, 0)
+            self.assertLess(
+                events.index(("teardown", first_pipeline)),
+                events.index(("build", candidate, bad_graph)),
+            )
+            self.assertLess(
+                events.index(("teardown", candidate)),
+                events.index(("build", restored, good_graph)),
+            )
+            self.assertIs(renderer.pipeline, restored)
+            self.assertIsNot(renderer.pipeline, first_pipeline)
+            self.assertEqual(restored.built_graphs, [good_graph])
+            self.assertIs(renderer._graph, good_graph)
+            self.assertEqual(renderer.Output, ("output", good_graph, 256, 256))
+
+            renderer.resize(512, 384)
+            self.assertEqual(len(created), 4)
+            resized = created[3]
+            self.assertEqual(restored.teardown_calls, 1)
+            self.assertIs(renderer.pipeline, resized)
+            self.assertEqual(resized.built_graphs, [good_graph])
+            self.assertIs(renderer._graph, good_graph)
+            self.assertEqual(renderer.Output, ("output", good_graph, 512, 384))
+
+    def test_renderer_first_build_failure_tears_down_candidate_and_clears_state(self):
+        bad_graph = object()
+        original = RuntimeError("missing shader")
+        created = []
+
+        class FakePipeline:
+            def __init__(self, owner, shaders_root, *, width, height, time, midi_state, audio_state):
+                self.output = None
+                self.teardown_calls = 0
+                created.append(self)
+
+            def build(self, graph):
+                self.output = "partial"
+                raise original
+
+            def teardown(self):
+                self.teardown_calls += 1
+                self.output = None
+
+        with mock.patch.object(nm_renderer, "Pipeline", FakePipeline):
+            renderer = NMRenderer(owner_comp="owner", shaders_root="/shaders", width=256, height=256)
+            with self.assertRaises(RuntimeError) as cm:
+                renderer._build(bad_graph)
+
+            self.assertIs(cm.exception, original)
+            self.assertEqual(len(created), 1)
+            self.assertEqual(created[0].teardown_calls, 1)
+            self.assertIsNone(renderer.pipeline)
+            self.assertIsNone(renderer._graph)
+            self.assertIsNone(renderer.Output)
+
+            renderer.resize(512, 384)
+            self.assertEqual(len(created), 1)
+            self.assertIsNone(renderer.pipeline)
+            self.assertIsNone(renderer._graph)
+
+    def test_renderer_build_and_restore_failure_reraises_original_and_clears_state(self):
+        good_graph = object()
+        bad_graph = object()
+        original = RuntimeError("bad candidate")
+        restore_error = RuntimeError("restore failed")
+        created = []
+
+        class FakePipeline:
+            def __init__(self, owner, shaders_root, *, width, height, time, midi_state, audio_state):
+                self.output = None
+                self.teardown_calls = 0
+                created.append(self)
+
+            def build(self, graph):
+                if graph is bad_graph:
+                    self.output = "partial-bad"
+                    raise original
+                if len(created) > 1:
+                    self.output = "partial-restore"
+                    raise restore_error
+                self.output = ("output", graph)
+                return self.output
+
+            def teardown(self):
+                self.teardown_calls += 1
+                self.output = None
+
+        with mock.patch.object(nm_renderer, "Pipeline", FakePipeline):
+            renderer = NMRenderer(owner_comp="owner", shaders_root="/shaders", width=256, height=256)
+            renderer._build(good_graph)
+            first_pipeline = renderer.pipeline
+
+            with self.assertRaises(RuntimeError) as cm:
+                renderer._build(bad_graph)
+
+            self.assertIs(cm.exception, original)
+            self.assertEqual(len(created), 3)
+            self.assertEqual(first_pipeline.teardown_calls, 1)
+            self.assertEqual(created[1].teardown_calls, 1)
+            self.assertEqual(created[2].teardown_calls, 1)
+            self.assertIsNone(renderer.pipeline)
+            self.assertIsNone(renderer._graph)
+            self.assertIsNone(renderer.Output)
+
+            renderer.resize(512, 384)
+            self.assertEqual(len(created), 3)
+            self.assertIsNone(renderer.pipeline)
+            self.assertIsNone(renderer._graph)
 
     def test_renderer_persists_and_delegates_external_input_and_time_controls(self):
         renderer = NMRenderer.__new__(NMRenderer)

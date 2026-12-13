@@ -145,11 +145,40 @@ class NMRenderer:
         return self.pipeline.output if self.pipeline else None
 
     # -- internal ----------------------------------------------------------
+    def _new_pipeline(self):
+        return Pipeline(self.owner, self.shaders_root, width=self.width, height=self.height,
+                        time=self.time, midi_state=self._midi_state,
+                        audio_state=self._audio_state)
+
     def _build(self, graph):
+        prev_graph = self._graph
         if self.pipeline is not None:
             self.pipeline.teardown()
+        self.pipeline = None
+        self._graph = None
+
+        candidate = self._new_pipeline()
+        try:
+            output = candidate.build(graph)
+        except Exception:
+            try:
+                candidate.teardown()
+            except Exception:
+                pass
+            if prev_graph is not None:
+                restored = self._new_pipeline()
+                try:
+                    restored.build(prev_graph)
+                except Exception:
+                    try:
+                        restored.teardown()
+                    except Exception:
+                        pass
+                else:
+                    self.pipeline = restored
+                    self._graph = prev_graph
+            raise
+
+        self.pipeline = candidate
         self._graph = graph
-        self.pipeline = Pipeline(self.owner, self.shaders_root, width=self.width, height=self.height,
-                                 time=self.time, midi_state=self._midi_state,
-                                 audio_state=self._audio_state)
-        return self.pipeline.build(graph)
+        return output
