@@ -72,7 +72,7 @@ transparent black TOP, and the build records a warning.
 | `program.dsl` | Your program's source, exactly as Noisedeck had it. |
 | `noisedeck-export.json` | What was exported, when, against which engine build. |
 | `engine/noisemaker/` | The TouchDesigner port — compiler, runtime, effect definitions. Present if you kept **include engine code** checked. |
-| `shaders/` | The translated per-effect GLSL (`.frag`). Present if you kept **include shader code** checked. The engine reads its own copy from `engine/`; this tree is for reading and editing. |
+| `shaders/` | The translated per-effect GLSL (single-stage `.frag` files and paired `.vert.glsl` and `.frag.glsl` files). Present if you kept **include shader code** checked. The engine reads its own copy from `engine/`; this tree is for reading and editing. |
 | `LICENSES/` | Licenses for everything shipped here. |
 
 ## Resolution and the free-tier cap
