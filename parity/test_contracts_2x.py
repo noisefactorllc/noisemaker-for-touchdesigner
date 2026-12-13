@@ -1256,6 +1256,19 @@ class Contracts2xTests(unittest.TestCase):
             codes = [d['code'] for d in caught.exception.diagnostics]
             self.assertIn(expected_code, codes)
 
+        with self.assertRaises(CompileError) as read_caught:
+            compile_graph(
+                'search synth\nread(pick(o0, o1)).write(o2)\nrender(o2)\n',
+                self.registry,
+            )
+        self.assertEqual(
+            [(d['code'], d['message']) for d in read_caught.exception.diagnostics],
+            [
+                ('S013', "A random call cannot choose a surface: '[Read]'"),
+                ('S005', "write() requires an input - cannot be first in chain: '[Write]'"),
+            ],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

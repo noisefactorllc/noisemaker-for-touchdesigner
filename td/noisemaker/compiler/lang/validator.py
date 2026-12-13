@@ -723,7 +723,7 @@ class _Validator:
                                     "inline. Use standalone read() to start a new chain.")
                     continue
                 if randomize.contains_random(original.get('surface')):
-                    self._push_diag("S013", original, "A random call cannot choose a read() surface")
+                    self._push_diag("S013", original, "A random call cannot choose a surface")
                     continue
                 surface = self._to_surface(original.get('surface'))
                 if surface is None:
