@@ -1325,6 +1325,72 @@ class Contracts2xTests(unittest.TestCase):
             [22, 84, 84],
         )
 
+    def test_let_multi_element_starter_chain_compiles_without_s006(self):
+        cases = (
+            (
+                'let2',
+                'search synth, filter, mixer\nseed 7\nlet a = noise().cell()\n'
+                'noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n',
+                [22, 96, 44, 44],
+                [],
+            ),
+            (
+                'let2-noseed',
+                'search synth, filter, mixer\nlet a = noise().cell()\n'
+                'noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n',
+                [1, 1, 1, 1],
+                [],
+            ),
+            (
+                'let2-id',
+                'search synth, filter, mixer\nseed 7\nlet a = noise(_id: "q").cell()\n'
+                'noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n',
+                [22, 22, 44, 44],
+                [],
+            ),
+            (
+                'let2-clash',
+                'search synth, filter, mixer\nseed 7\nlet a = noise(_id: "cell_1").cell()\n'
+                'noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n',
+                [22, 7, 20, 20],
+                [(
+                    'S014',
+                    'warning',
+                    "'cell_1' is another element's _id: in this let, so this element draws as 'cell_1''",
+                )],
+            ),
+        )
+        for name, src, expected_seeds, expected_diags in cases:
+            with self.subTest(case=name):
+                val = validate(parse(lex(src), self.registry), self.registry)
+                self.assertEqual(
+                    [(d['code'], d['severity'], d['message']) for d in val['diagnostics']],
+                    expected_diags,
+                )
+                graph = compile_graph(src, self.registry)
+                self.assertEqual(
+                    [p['uniforms']['seed'] for p in graph['passes'] if 'seed' in p.get('uniforms', {})],
+                    expected_seeds,
+                )
+
+        # Starter chain statement without write() still reports S006.
+        missing_write = validate(
+            parse(lex('search synth, filter\nnoise().cell()\nrender(o0)\n'), self.registry),
+            self.registry,
+        )
+        self.assertIn('S006', [d['code'] for d in missing_write['diagnostics']])
+
+        # Single-element let keeps its existing output.
+        single = compile_graph(
+            'search synth, mixer\nseed 7\nlet a = noise()\n'
+            'noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n',
+            self.registry,
+        )
+        self.assertEqual(
+            [p['uniforms']['seed'] for p in single['passes'] if 'seed' in p.get('uniforms', {})],
+            [22, 96, 96],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

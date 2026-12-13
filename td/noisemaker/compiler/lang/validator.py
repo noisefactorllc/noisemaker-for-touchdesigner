@@ -557,10 +557,6 @@ class _Validator:
                 return
             expr = resolved
         self._mark_let_ids(expr)
-        if expr is not None and self._is_starter_chain(expr):
-            head = self._first_chain_call(expr)
-            if head is not None:
-                self._push_diag("S006", head)
         if expr is None or (expr.get('type') == K.Ident and expr['name'] in ('null', 'undefined')):
             self._push_diag("S004", v)
             return
