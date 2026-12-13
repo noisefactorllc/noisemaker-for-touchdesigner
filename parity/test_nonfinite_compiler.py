@@ -75,6 +75,18 @@ class NonFiniteCompilerTests(unittest.TestCase):
                 result = self.compile(call, declarations)
                 self.assertEqual(expected, self.value(result, parameter))
                 self.assertEqual([], result['diagnostics'])
+        # 2.0.0-pre.23 contract: -0 keeps its sign through vector and array clones too.
+        for call, declarations, parameter in (
+            ('media(imageSize: x)', 'let x = vec2(1 / 0, -0)\n', 'imageSize'),
+            ('fractal(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset'),
+            ('media(imageSize: x)', 'let x = [1 / 0, -0]\n', 'imageSize'),
+            ('solid(color: x)', 'let x = [1 / 0, -0, 3, 1]\n', 'color'),
+        ):
+            with self.subTest(call=call, parameter=parameter):
+                result = self.compile(call, declarations)
+                for element in self.value(result, parameter):
+                    if element == 0:
+                        self.assertEqual(-1, math.copysign(1, element))
         color = self.compile('solid(color: x)', 'let x = 1 / 0\n')
         self.assertEqual([('S002', '[Number]')], [(d['code'], d['identifier']) for d in color['diagnostics']])
 
@@ -94,8 +106,9 @@ class NonFiniteCompilerTests(unittest.TestCase):
                 actual = self.value(result, 'speed')
                 self.assertEqual(expected, actual)
                 self.assertEqual([], result['diagnostics'])
+        # 2.0.0-pre.23 contract: chained let clones preserve negative zero's sign.
         cloned = self.compile('noise().adjust(rotation: x)', 'let z = -0\nlet x = z\n')
-        self.assertEqual(1, math.copysign(1, self.value(cloned, 'rotation')))
+        self.assertEqual(-1, math.copysign(1, self.value(cloned, 'rotation')))
         self.assertEqual([], cloned['diagnostics'])
         chained = self.compile('noise(scaleX: x)', 'let z = 1 / 0\nlet x = z\n')
         self.assertEqual(1, self.value(chained, 'scaleX'))
