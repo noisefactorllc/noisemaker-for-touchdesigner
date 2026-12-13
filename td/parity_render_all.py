@@ -163,6 +163,8 @@ def render_all():
                 backend, 'has_feedback', False) else 1
             fbs = [o for o in backend.ops if o.type == 'feedback'] if frames > 1 else []
             base_frame = root.time.frame
+            if frames == 1:
+                out.cook(force=True)
             if os.environ.get('NM_DIAG'):
                 log('  has_feedback=%s op-types=%s frames=%d base_frame=%s' % (
                     getattr(backend, 'has_feedback', '?'),
