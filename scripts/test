@@ -22,7 +22,7 @@ set -euo pipefail
 
 NM_REFERENCE_REPO="https://github.com/noisefactorllc/noisemaker.git"
 REPO_URL="https://github.com/noisefactorllc/noisemaker-for-touchdesigner.git"
-NM_REFERENCE_SHA_PINNED="74aae7c5dd3a641a74131651a82104897d57e2dc"
+NM_REFERENCE_SHA_PINNED="50d8877f11a9870994274e0213eebb9b06729733"
 NUMPY_VERSION="2.4.6"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

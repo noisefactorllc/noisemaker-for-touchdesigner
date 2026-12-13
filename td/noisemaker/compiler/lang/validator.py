@@ -45,8 +45,6 @@ def _json_clone(value):
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value == 0:
-            return 0.0
     if isinstance(value, dict):
         return {key: _json_clone(item) for key, item in value.items()}
     if isinstance(value, list):

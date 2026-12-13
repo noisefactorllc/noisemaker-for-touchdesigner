@@ -260,6 +260,24 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(names, [(None, None), ('noise_2', "noise_2'"), ('noise_3', 'noise_2')])
         self.assertEqual([d['code'] for d in validated['diagnostics']], ['S014'])
 
+    def test_let_bound_negative_zero_keeps_its_sign(self):
+        scalar = ('search synth\nlet z = -0\ncurl(intensity: z).write(o0)\nrender(o0)')
+        validated = validate(parse(lex(scalar), self.registry), self.registry)
+        values = [s['args']['intensity'] for p in validated['plans']
+                  for s in p['chain'] if s.get('op') == 'synth.curl']
+        self.assertEqual(values, [-0.0])
+        self.assertEqual(math.copysign(1.0, values[0]), -1.0)
+
+        vector = ('search synth, mixer, classicNoisedeck\nlet v = [-0, -0.5, -0]\n'
+                  'remap(bgColor: v).write(o0)\nrender(o0)')
+        validated = validate(parse(lex(vector), self.registry), self.registry)
+        colors = [s['args']['bgColor'] for p in validated['plans']
+                  for s in p['chain'] if s.get('op') == 'synth.remap']
+        self.assertEqual(colors, [[-0.0, -0.5, -0.0]])
+        for value in colors[0]:
+            if value == 0:
+                self.assertEqual(math.copysign(1.0, value), -1.0)
+
     def test_migration_bounds_and_surplus_arguments(self):
         for value in ('0', '4294967296', '1.5', '2\nmigration 3'):
             with self.subTest(value=value), self.assertRaises(DslSyntaxError) as caught:
