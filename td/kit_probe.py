@@ -8,10 +8,10 @@ machine-readable report and PNG artifacts under parity/out/kit-qual/, and quits
 (project.quit(force=True) from the exec DAT's finally block).
 
 Phases (NM_KIT_PHASE, passed through the GPU host env):
-  build     -- wait for the kit's onStart build, add the documented `out` Null
-               TOP beside the Base COMP, call the documented rebuild()
-               (which wires the output), cook, verify meaningful TOP output,
-               record source paths, notices, and PNG; quit.
+  build     -- wait for the kit's onStart build, call the documented rebuild()
+               (which wires the rendered TOP into the `out` Null TOP inside the
+               host Base COMP), verify that `out` is connected, cook, verify
+               meaningful TOP output, record source paths and PNG; quit.
   relocate  -- same verification after the export directory (with the saved
                kit.toe) was MOVED to a different path; the render PNG must be
                byte-identical to the build phase (all paths relative to
@@ -190,38 +190,25 @@ def do_build_like_phase(extra=None):
         # onStart build ran during project load, not just when invoked directly
         pre = root.op('project1').op(HOST_COMP)
         steps.append({'step': 'probe-started', 'host_present_at_probe_start': pre is not None})
-        # documented user step: add a Null TOP named `out` beside the Base COMP
+        # The kit's documented wiring keeps the display TOP inside the host COMP:
+        # integrate.connect_output creates `out` there and connects the rendered TOP.
+        # The leg only observes that sink; it creates no sink of its own, so `wired`
+        # is true only when the kit itself made the connection.
         container = root.op('project1')
-        out = container.op(OUT_TOP)
-        if out is None:
-            out = container.create(nullTOP, OUT_TOP)  # noqa: F821
-        # documented rebuild entry point: rebuild() re-reads program.dsl and wires `out`
         integ = container.op('integrate1')
         rebuilt = integ.module.rebuild() if integ else None
         host2 = container.op(HOST_COMP)
         nm2 = host2.fetch('nm', None, search=False) if host2 else None
-        out.cook(force=True)
-        inputs = [o.path for o in (out.inputs or [])]
-        wired = bool(inputs)
-        # The kit's connect_output wires a sibling `out` to the COMP-internal nm.Output
-        # (cross-network connect). GAP-002 measured 2025.32820 silently refusing that
-        # form; confirm it here for the shipped kit and record it, then verify the first
-        # useful result from the kit's own output TOP (nm.Output), which is what the
-        # export delivers as an ordinary TOP.
-        refusal = {}
-        if not wired and nm2 is not None and nm2.Output is not None:
-            try:
-                out.inputConnectors[0].connect(nm2.Output)
-                out.cook(force=True)
-                wired = bool([o.path for o in (out.inputs or [])])
-            except Exception as e:  # noqa: BLE001
-                refusal['exception'] = str(e)[:200]
-            refusal.update({'documented_form': 'out.inputConnectors[0].connect(nm.Output)',
-                            'sink': out.path, 'source': nm2.Output.path,
-                            'silently_refused': not wired,
-                            'consistent_with_gap_002_finding': True})
+        out = host2.op(OUT_TOP) if host2 is not None else None
+        out_inputs = []
+        wired = False
+        if out is not None:
+            out.cook(force=True)
+            out_inputs = [o.path for o in (out.inputs or [])]
+            wired = bool(out_inputs)
         steps.append({'step': 'rebuild-and-connect', 'rebuild_returned': rebuilt is not None,
-                      'out_inputs': inputs, 'wired': wired, 'connect_attempt': refusal})
+                      'out_path': out.path if out is not None else None,
+                      'out_inputs': out_inputs, 'wired': wired})
         # first useful result: the kit's own output TOP
         target = out if wired else (nm2.Output if nm2 is not None else None)
         if target is None:
@@ -232,8 +219,8 @@ def do_build_like_phase(extra=None):
         os.makedirs(OUT, exist_ok=True)
         target.save(p)
         errs = (target.errors() or '') if hasattr(target, 'errors') else ''
-        if not wired:
-            errs_out = (out.errors() or '') if hasattr(out, 'errors') else ''
+        if not wired and out is not None and hasattr(out, 'errors'):
+            errs_out = out.errors() or ''
         else:
             errs_out = ''
         steps.append({'step': 'render', 'png': os.path.basename(p), 'sha256': _sha256(p),
