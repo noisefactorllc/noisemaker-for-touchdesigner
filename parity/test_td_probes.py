@@ -61,9 +61,15 @@ def installed_kit_steps(phase, folder):
             'engine/noisemaker/runtime/nm_renderer.py': {'present': True},
             'engine/noisemaker/shaders': {'present': True, 'frag_count': 3}}},
         {'step': 'probe-started', 'host_present_at_probe_start': True},
-        # TouchDesigner 2025.32820 silently refuses the documented connect.
-        {'step': 'rebuild-and-connect', 'rebuild_returned': True, 'out_inputs': [], 'wired': False,
-         'connect_attempt': {'silently_refused': True, 'consistent_with_gap_002_finding': True}},
+        {'step': 'rebuild-and-connect', 'rebuild_returned': True,
+         'out_path': '/project1/noisemaker/out',
+         'out_inputs': ['/project1/noisemaker/node_8_write_blit_17'],
+         'expected_source': '/project1/noisemaker/node_8_write_blit_17', 'wired': True,
+         'connect_attempt': {'api': 'integrate1.module.rebuild', 'returned': True,
+                              'expected_source': '/project1/noisemaker/node_8_write_blit_17',
+                              'out_path': '/project1/noisemaker/out',
+                              'out_inputs': ['/project1/noisemaker/node_8_write_blit_17'],
+                              'wired': True}},
         dict(render(), step='render'),
     ]
 
@@ -350,10 +356,16 @@ class ReportCheckTests(unittest.TestCase):
         step(report, 'custom-parameters-driven').update(driven=[dict(driven, par='Other')])
         self.assert_fails(td_probes.check_kit('parameters', report, self.FOLDER), 'not the enumerated ones')
 
-    def test_a_wired_out_passes_as_well_as_a_recorded_refusal(self):
+    def test_the_out_must_carry_this_rebuilds_renderer(self):
         report = kit_report('build', self.FOLDER)
-        step(report, 'rebuild-and-connect').update(wired=True, connect_attempt={})
-        self.assertEqual(td_probes.check_kit('build', report, self.FOLDER), [])
+        step(report, 'rebuild-and-connect').update(
+            out_inputs=['/project1/noisemaker/node_1_write_blit_2'], wired=False,
+            connect_attempt={'api': 'integrate1.module.rebuild', 'returned': True,
+                             'expected_source': '/project1/noisemaker/node_8_write_blit_17',
+                             'out_inputs': ['/project1/noisemaker/node_1_write_blit_2'],
+                             'wired': False})
+        self.assert_fails(td_probes.check_kit('build', report, self.FOLDER),
+                          'not wired to this rebuild')
 
     def test_every_kit_check_fails_on_the_field_it_guards(self):
         cases = [
@@ -362,8 +374,12 @@ class ReportCheckTests(unittest.TestCase):
             ('build', 'kit-onstart-build-present', {'output_top': None}, 'output_top'),
             ('build', 'probe-started', {'host_present_at_probe_start': False}, 'host_present_at_probe_start'),
             ('build', 'rebuild-and-connect', {'rebuild_returned': False}, 'rebuild_returned'),
-            ('build', 'rebuild-and-connect', {'connect_attempt': {'silently_refused': True, 'exception': 'x'}},
-             'no silent refusal'),
+            ('build', 'rebuild-and-connect', {'wired': False}, 'not wired to this rebuild'),
+            ('build', 'rebuild-and-connect', {'expected_source': None}, 'recorded no output TOP'),
+            ('build', 'rebuild-and-connect', {'out_inputs': ['/project1/noisemaker/node_1_write_blit_2']},
+             'do not start with the rebuilt output'),
+            ('build', 'rebuild-and-connect', {'connect_attempt': {'expected_source': 'x', 'wired': True}},
+             'recorded connect attempt does not match'),
             ('build', 'kit-tree', {'checks': {'program.dsl': {'present': False}}}, 'kit-tree: missing'),
             ('build', 'project-opened', {'project.folder': '/kit'}, 'project.folder'),
             ('build', 'kit-tree', {'checks': {'engine/noisemaker/shaders': {'present': True, 'frag_count': 0}}}, 'no shaders'),

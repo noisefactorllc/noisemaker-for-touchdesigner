@@ -200,15 +200,29 @@ def do_build_like_phase(extra=None):
         host2 = container.op(HOST_COMP)
         nm2 = host2.fetch('nm', None, search=False) if host2 else None
         out = host2.op(OUT_TOP) if host2 is not None else None
+        renderer = rebuilt if rebuilt is not None else nm2
+        expected_source = None
+        if renderer is not None and getattr(renderer, 'Output', None) is not None:
+            expected_source = renderer.Output.path
         out_inputs = []
-        wired = False
         if out is not None:
             out.cook(force=True)
             out_inputs = [o.path for o in (out.inputs or [])]
-            wired = bool(out_inputs)
+        # rebuild() calls connect_output, so the sink must carry this rebuild's
+        # renderer. Compare the input identity: a TOP left from an earlier build
+        # still fills the connector but does not prove the documented wiring.
+        wired = bool(out_inputs) and expected_source is not None and out_inputs[0] == expected_source
+        connect_attempt = {'api': 'integrate1.module.rebuild',
+                            'returned': rebuilt is not None,
+                            'expected_source': expected_source,
+                            'out_path': out.path if out is not None else None,
+                            'out_inputs': out_inputs,
+                            'wired': wired}
         steps.append({'step': 'rebuild-and-connect', 'rebuild_returned': rebuilt is not None,
+                      'connect_attempt': connect_attempt,
                       'out_path': out.path if out is not None else None,
-                      'out_inputs': out_inputs, 'wired': wired})
+                      'out_inputs': out_inputs, 'expected_source': expected_source,
+                      'wired': wired})
         # first useful result: the kit's own output TOP
         target = out if wired else (nm2.Output if nm2 is not None else None)
         if target is None:

@@ -368,10 +368,18 @@ def _check_installed_kit(c, folder):
     c.equals('probe-started', 'host_present_at_probe_start', True)
     row = c.equals('rebuild-and-connect', 'rebuild_returned', True)
     if row is not None:
+        source = row.get('expected_source')
+        inputs = row.get('out_inputs') or []
         attempt = row.get('connect_attempt') or {}
-        refused = attempt.get('silently_refused') is True and 'exception' not in attempt
-        if row.get('wired') is not True and not refused:
-            c.fail('rebuild-and-connect: out is not wired and no silent refusal was recorded')
+        if row.get('wired') is not True:
+            c.fail('rebuild-and-connect: the out TOP is not wired to this rebuild\'s rendered TOP')
+        if not source:
+            c.fail('rebuild-and-connect: the rebuilt renderer recorded no output TOP')
+        elif inputs[:1] != [source]:
+            c.fail('rebuild-and-connect: out inputs %s do not start with the rebuilt output %s'
+                   % (_short(inputs), _short(source)))
+        if attempt.get('expected_source') != source or attempt.get('wired') is not True:
+            c.fail('rebuild-and-connect: the recorded connect attempt does not match the sink')
     c.render('render')
 
 
@@ -479,6 +487,7 @@ class Probes:
                                 (env.get('RUNNER_TEMP'), '<runner-temp>'), (env.get('HOME'), '<home>')])
         self.workflow_out = self.repo / 'parity' / 'out' / 'workflow'
         self.kit_out = self.work / 'kit-qual'
+        self.exit_codes = {}
 
     # Commands, kept separate so the tests can stand in for TouchDesigner's tools.
     def workflow_bootstrap(self):
@@ -528,6 +537,8 @@ class Probes:
                 Path(stale).unlink(missing_ok=True)
         td_log = self.work / ('%s.log' % label.replace(' ', '-'))
         run = run_touchdesigner(self.td_bin, toe, env, td_log, self.timeout, self.grace)
+        self.exit_codes[label] = run.returncode
+        print('== %s: TouchDesigner exit %s' % (label, run.returncode), flush=True)
         failures = []
         if run.timed_out:
             failures.append('TouchDesigner did not quit within %d s and was stopped (an unactivated '
@@ -619,6 +630,8 @@ class Probes:
         self.run_workflow()
         self.run_kit()
         failed = [label for label in self.expected() if self.results.get(label) != []]
+        print('EXIT-CODES %s' % json.dumps(
+            {label: self.exit_codes.get(label) for label in self.expected()}, sort_keys=True), flush=True)
         if failed:
             print('== td-probes: FAILED: %s' % ', '.join(failed), flush=True)
             return 1
