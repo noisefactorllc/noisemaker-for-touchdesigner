@@ -145,10 +145,7 @@ class NMRenderer:
             from .td_backend import _td
             top = self.owner.create(_td('nullTOP'), self.PRESENT_TOP_NAME)
             self._present_top = top
-        try:
-            top.inputConnectors[0].connect(output)
-        except Exception:
-            pass
+        top.inputConnectors[0].connect(output)
         pipeline.output = top
         return top
 
@@ -164,6 +161,14 @@ class NMRenderer:
             except Exception:
                 pass
             raise
+        try:
+            top = self._present(candidate)
+        except BaseException:
+            try:
+                candidate.teardown()
+            except Exception:
+                pass
+            raise
         if self.pipeline is not None:
             try:
                 self.pipeline.teardown()
@@ -171,4 +176,4 @@ class NMRenderer:
                 pass
         self._graph = graph
         self.pipeline = candidate
-        return self._present(candidate)
+        return top

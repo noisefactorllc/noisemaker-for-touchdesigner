@@ -671,6 +671,36 @@ class PipelineAndRendererTests(unittest.TestCase):
         self.assertIs(renderer.pipeline, candidate2)
         self.assertEqual(1, accepted.teardown.call_count)
 
+    def test_renderer_build_keeps_the_accepted_pipeline_when_the_rewire_fails(self):
+        accepted = mock.Mock()
+        candidate = mock.Mock()
+        renderer = self._swap_renderer(accepted, "accepted-graph")
+
+        class FailingConnector(PresentConnector):
+            def connect(self, source):
+                raise RuntimeError("rewire failed")
+
+        class FailingTop(PresentTop):
+            def __init__(self, name):
+                super().__init__(name)
+                self._connector = FailingConnector(self)
+
+        stuck = FailingTop("nm_present")
+        renderer._present_top = stuck
+
+        with mock.patch("noisemaker.runtime.td_backend._td", return_value="nullTOP"), \
+                mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                           mock.Mock(return_value=candidate)):
+            with self.assertRaises(RuntimeError):
+                renderer._build("candidate-graph")
+
+        candidate.teardown.assert_called_once()
+        accepted.teardown.assert_not_called()
+        self.assertIs(renderer.pipeline, accepted)
+        self.assertEqual("accepted-graph", renderer._graph)
+        self.assertIsNone(stuck._connector.source)
+        self.assertIs(renderer._present_top, stuck)
+
     def test_renderer_refused_build_leaves_the_accepted_pipeline_unpresented(self):
         accepted = mock.Mock()
         candidate = mock.Mock()
