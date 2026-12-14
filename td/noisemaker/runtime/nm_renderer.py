@@ -39,6 +39,7 @@ class NMRenderer:
         self.time = time
         self.pipeline = None
         self._graph = None
+        self._present_top = None
         self._midi_state = None
         self._audio_state = None
 
@@ -123,7 +124,49 @@ class NMRenderer:
         return self.pipeline.output if self.pipeline else None
 
     # -- internal ----------------------------------------------------------
+    # A rebuild destroys and recreates every pipeline operator (names included), so any
+    # TOP wired to a rebuilt operator by name is left without a source — it cooks black
+    # at its default 128x128 resolution. TouchDesigner only re-links such a broken wire
+    # when a NEW operator is later created with the remembered name, so surviving a swap
+    # needs a presentation operator the renderer never destroys: one Null TOP, created
+    # once and rewired to the built pipeline's output after every successful build.
+    PRESENT_TOP_NAME = 'nm_present'
+
+    def _present(self, pipeline):
+        """Route `pipeline.output` through the renderer-owned presentation Null and
+        return it. The Null is created once per renderer and survives every swap, so
+        wiring taken to nm.Output (the documented `out` Null pattern) keeps rendering
+        across set_graph/set_dsl/resize rebuilds."""
+        output = pipeline.output
+        if output is None:
+            return None
+        top = self._present_top
+        if top is not None:
+            try:
+                inputs = list(top.inputs or [])
+            except Exception:
+                inputs = None
+            if inputs is None:
+                top = None            # the operator was destroyed externally
+            elif len(inputs) == 1 and inputs[0] is output:
+                pipeline.output = top
+                return top
+        if top is None:
+            from .td_backend import _td
+            top = self.owner.create(_td('nullTOP'), self.PRESENT_TOP_NAME)
+            self._present_top = top
+        try:
+            top.inputConnectors[0].connect(output)   # replaces any existing connection
+        except Exception:
+            pass
+        pipeline.output = top
+        return top
+
     def _build(self, graph):
+        # Candidate-first swap (the reference's swapGraph contract): the replacement
+        # builds BEFORE the accepted pipeline is touched. A failed build refuses the
+        # swap — the accepted graph stays installed and current, and only the
+        # candidate's own partial operators are reclaimed.
         candidate = Pipeline(self.owner, self.shaders_root, width=self.width, height=self.height,
                              time=self.time, midi_state=self._midi_state,
                              audio_state=self._audio_state)
@@ -142,4 +185,4 @@ class NMRenderer:
                 pass
         self._graph = graph
         self.pipeline = candidate
-        return candidate.output
+        return self._present(candidate)

@@ -263,6 +263,41 @@ class FakeSource:
         return None
 
 
+class PresentConnector:
+    def __init__(self, owner):
+        self.owner = owner
+        self.source = None
+
+    def connect(self, source):
+        self.source = source
+
+
+class PresentTop:
+    """The renderer-owned presentation Null: one input connector, rewired per build."""
+
+    def __init__(self, name):
+        self.name = name
+        self._connector = PresentConnector(self)
+
+    @property
+    def inputs(self):
+        return [self._connector.source] if self._connector.source is not None else []
+
+    @property
+    def inputConnectors(self):
+        return [self._connector]
+
+
+class PresentOwner:
+    def __init__(self):
+        self.created = []
+
+    def create(self, top_type, name):
+        top = PresentTop(name)
+        self.created.append(top)
+        return top
+
+
 class TouchDesignerFrameExportTests(unittest.TestCase):
     def test_delayed_readback_is_top_down_rgba8_with_requested_alpha_mode(self):
         parent = FakeParent()
@@ -565,11 +600,12 @@ class PipelineAndRendererTests(unittest.TestCase):
         renderer = NMRenderer.__new__(NMRenderer)
         renderer.pipeline = accepted_pipeline
         renderer._graph = accepted_graph
-        renderer.owner = "owner"
+        renderer.owner = PresentOwner()
         renderer.shaders_root = "shaders"
         renderer.width = 256
         renderer.height = 256
         renderer.time = 0.25
+        renderer._present_top = None
         renderer._midi_state = None
         renderer._audio_state = None
         return renderer
@@ -577,21 +613,25 @@ class PipelineAndRendererTests(unittest.TestCase):
     def test_renderer_build_swaps_only_after_the_candidate_builds(self):
         accepted = mock.Mock()
         candidate = mock.Mock()
-        candidate.output = object()
+        built_output = object()
+        candidate.output = built_output
         renderer = self._swap_renderer(accepted, "accepted-graph")
         order = []
         accepted.teardown.side_effect = lambda: order.append("accepted-teardown")
         candidate.build.side_effect = lambda graph: order.append("candidate-build")
 
-        with mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
-                        mock.Mock(return_value=candidate)) as pipeline_cls:
+        with mock.patch("noisemaker.runtime.td_backend._td", return_value="nullTOP"), \
+                mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                           mock.Mock(return_value=candidate)) as pipeline_cls:
             output = renderer._build("candidate-graph")
 
         pipeline_cls.assert_called_once()
         self.assertEqual(order, ["candidate-build", "accepted-teardown"])
         self.assertIs(renderer.pipeline, candidate)
         self.assertEqual("candidate-graph", renderer._graph)
-        self.assertIs(output, candidate.output)
+        self.assertIs(renderer._present_top, output)
+        self.assertIs(output._connector.source, built_output)
+        self.assertIs(candidate.output, output)
 
     def test_renderer_build_refusal_keeps_the_accepted_pipeline_and_reclaims_the_candidate(self):
         accepted = mock.Mock()
@@ -608,6 +648,45 @@ class PipelineAndRendererTests(unittest.TestCase):
         accepted.teardown.assert_not_called()
         self.assertIs(renderer.pipeline, accepted)
         self.assertEqual("accepted-graph", renderer._graph)
+
+    def test_renderer_presents_through_one_stable_null_across_rebuilds(self):
+        accepted = mock.Mock()
+        candidate1 = mock.Mock()
+        candidate2 = mock.Mock()
+        built1, built2 = object(), object()
+        candidate1.output = built1
+        candidate2.output = built2
+        renderer = self._swap_renderer(accepted, "accepted-graph")
+
+        with mock.patch("noisemaker.runtime.td_backend._td", return_value="nullTOP"), \
+                mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                           mock.Mock(side_effect=[candidate1, candidate2])):
+            first = renderer._build("graph-1")
+            second = renderer._build("graph-2")
+
+        self.assertEqual(1, len(renderer.owner.created))
+        self.assertIs(first, second)
+        self.assertIs(renderer._present_top, first)
+        self.assertEqual("nm_present", first.name)
+        self.assertIs(first._connector.source, built2)
+        self.assertIs(candidate2.output, first)
+        self.assertIs(renderer.pipeline, candidate2)
+        self.assertEqual(1, accepted.teardown.call_count)
+
+    def test_renderer_refused_build_leaves_the_accepted_pipeline_unpresented(self):
+        accepted = mock.Mock()
+        candidate = mock.Mock()
+        candidate.build.side_effect = RuntimeError("candidate build failed")
+        renderer = self._swap_renderer(accepted, "accepted-graph")
+
+        with mock.patch("noisemaker.runtime.nm_renderer.Pipeline",
+                        mock.Mock(return_value=candidate)):
+            with self.assertRaises(RuntimeError):
+                renderer._build("candidate-graph")
+
+        self.assertEqual([], renderer.owner.created)
+        self.assertIsNone(renderer._present_top)
+        self.assertIs(renderer.pipeline, accepted)
 
     def test_sink_manager_add_closes_sink_when_configure_reentrantly_closes_manager(self):
         manager = SinkManager()
