@@ -273,8 +273,6 @@ class PresentConnector:
 
 
 class PresentTop:
-    """The renderer-owned presentation Null: one input connector, rewired per build."""
-
     def __init__(self, name):
         self.name = name
         self._connector = PresentConnector(self)
