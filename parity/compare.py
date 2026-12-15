@@ -38,6 +38,27 @@ def load_rgba(path: Path) -> np.ndarray:
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+def _luma_grid(path: Path) -> str:
+    """Compact 4x4 mean-luma grid (0-255 ints) of an RGBA PNG, row-major."""
+    a = load_rgba(path)
+    h, w = a.shape[:2]
+    ys = [slice(i * h // 4, (i + 1) * h // 4) for i in range(4)]
+    xs = [slice(j * w // 4, (j + 1) * w // 4) for j in range(4)]
+    vals = []
+    for sy in ys:
+        for sx in xs:
+            block = a[sy, sx]
+            luma = 0.299 * block[..., 0] + 0.587 * block[..., 1] + 0.114 * block[..., 2]
+            vals.append(int(round(float(luma.mean()) * 255)))
+    return ".".join(str(v) for v in vals)
+
+
+def _channel_diffs(a: np.ndarray, b: np.ndarray) -> str:
+    d = np.abs(a - b) * 255.0
+    means = d.reshape(-1, a.shape[2]).mean(axis=0)
+    return "/".join(f"{m:.1f}" for m in means)
+
+
 def max_abs_diff(a: np.ndarray, b: np.ndarray) -> float:
     """Max absolute per-channel difference in 8-bit units (0..255)."""
     return float(np.max(np.abs(a - b)) * 255.0)
@@ -121,6 +142,9 @@ def main() -> int:
         "candidate": str(args.candidate),
         "golden_sha256": _short_sha(args.golden),
         "candidate_sha256": _short_sha(args.candidate),
+        "golden_luma_grid": _luma_grid(args.golden),
+        "candidate_luma_grid": _luma_grid(args.candidate),
+        "channel_mean_abs_diff": _channel_diffs(a, b),
         "shape": list(a.shape),
         "max_abs_diff": max_diff,
         "mean_abs_diff": mean_diff,
@@ -146,7 +170,10 @@ def main() -> int:
     print(f"[{status}] {report['name']}: max-abs-diff={max_diff:.3f} "
           f"mean-abs-diff={mean_diff:.4f} ssim={ssim:.5f} "
           f"(tol={args.tolerance}, ssim_min={args.ssim_min}) "
-          f"golden={report['golden_sha256']} candidate={report['candidate_sha256']}",
+          f"golden={report['golden_sha256']} candidate={report['candidate_sha256']} "
+          f"ch={report['channel_mean_abs_diff']} "
+          f"golden_grid={report['golden_luma_grid']} "
+          f"candidate_grid={report['candidate_luma_grid']}",
           file=sys.stderr)
 
     return 0 if passed else 1
