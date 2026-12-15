@@ -35,6 +35,7 @@ import { dirname, resolve, basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { referenceRoot } from '../tools/reference-root.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -244,9 +245,33 @@ function browserProvenance () {
   return { executable: lines[0] || null, version: lines[1] || null }
 }
 
+// The git sha alone cannot identify an extracted reference tree (no .git).
+// The digest covers the render-relevant surface: engine code, demo assets the
+// harness serves, and the harness itself. Two staging environments that agree
+// on this digest render the same golden; disagreement localizes the divergence.
+function treeDigest (dirs) {
+  const entries = []
+  const walk = (dir, base) => {
+    if (!existsSync(dir)) return
+    for (const name of readdirSync(dir).sort()) {
+      const full = join(dir, name)
+      const rel = base ? base + '/' + name : name
+      let st
+      try { st = statSync(full) } catch { continue }
+      if (st.isDirectory()) { walk(full, rel); continue }
+      const h = createHash('sha256'); h.update(readFileSync(full))
+      entries.push(rel + ' ' + h.digest('hex'))
+    }
+  }
+  for (const d of dirs) walk(join(REFERENCE_ROOT, d), d)
+  const h = createHash('sha256'); h.update(entries.join('\n'))
+  return { digest: h.digest('hex'), files: entries.length }
+}
+
 function goldenProvenance (opts) {
   return {
     reference_sha: referenceSha(),
+    reference_content: treeDigest(['shaders', 'demo', 'vendor/shade-mcp/harness']),
     browser: browserProvenance(),
     size: opts.width, time: opts.time, backend: opts.backend,
   }
@@ -639,7 +664,8 @@ async function main () {
 
   const pngPath = join(opts.outDir, `${programName}.golden.png`)
   writeFileSync(pngPath, pngBuffer)
-  writeFileSync(join(opts.outDir, `${programName}.golden.json`), JSON.stringify(goldenProvenance(opts), null, 2) + '\n')
+  const dslSha = createHash('sha256').update(dsl).digest('hex')
+  writeFileSync(join(opts.outDir, `${programName}.golden.json`), JSON.stringify({ ...goldenProvenance(opts), dsl_sha256: dslSha }, null, 2) + '\n')
   process.stderr.write(`[parity] wrote ${pngPath} (${opts.width}x${opts.height}, time=${opts.time}, backend=${opts.backend})\n`)
 }
 

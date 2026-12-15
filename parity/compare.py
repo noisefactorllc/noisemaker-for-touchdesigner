@@ -45,8 +45,13 @@ def _golden_provenance(golden: Path) -> dict:
     browser = data.get("browser")
     version = browser.get("version") if isinstance(browser, dict) else browser
     sha = data.get("reference_sha")
+    content = data.get("reference_content")
+    digest = content.get("digest") if isinstance(content, dict) else content
+    dsl = data.get("dsl_sha256")
     return {"reference_sha": sha if isinstance(sha, str) and sha else None,
-            "browser": version if isinstance(version, str) and version else None}
+            "browser": version if isinstance(version, str) and version else None,
+            "content": digest if isinstance(digest, str) and digest else None,
+            "dsl": dsl if isinstance(dsl, str) and dsl else None}
 
 
 def _short_sha(path: Path) -> str:
@@ -161,6 +166,10 @@ def main() -> int:
     ref_extra = ""
     if provenance.get("reference_sha"):
         ref_extra += f" ref={provenance['reference_sha'][:16]}"
+    if provenance.get("content"):
+        ref_extra += f" refc={provenance['content'][:16]}"
+    if provenance.get("dsl"):
+        ref_extra += f" dsl={provenance['dsl'][:16]}"
     if provenance.get("browser"):
         ref_extra += f" browser={provenance['browser']}"
 
@@ -169,6 +178,8 @@ def main() -> int:
         "golden": str(args.golden),
         "candidate": str(args.candidate),
         "reference_sha": provenance.get("reference_sha"),
+        "reference_content": provenance.get("content"),
+        "reference_dsl_sha256": provenance.get("dsl"),
         "reference_browser": provenance.get("browser"),
         "golden_sha256": _short_sha(args.golden),
         "candidate_sha256": _short_sha(args.candidate),

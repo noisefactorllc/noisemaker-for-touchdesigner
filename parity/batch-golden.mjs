@@ -12,8 +12,9 @@
 //
 // See parity/export-and-render.mjs for the per-program driving rationale.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { referenceRoot } from '../tools/reference-root.mjs'
@@ -60,9 +61,33 @@ function browserProvenance () {
   return { executable: lines[0] || null, version: lines[1] || null }
 }
 
+// The git sha alone cannot identify an extracted reference tree (no .git).
+// The digest covers the render-relevant surface: engine code, demo assets the
+// harness serves, and the harness itself. Two staging environments that agree
+// on this digest render the same golden; disagreement localizes the divergence.
+function treeDigest (dirs) {
+  const entries = []
+  const walk = (dir, base) => {
+    if (!existsSync(dir)) return
+    for (const name of readdirSync(dir).sort()) {
+      const full = join(dir, name)
+      const rel = base ? base + '/' + name : name
+      let st
+      try { st = statSync(full) } catch { continue }
+      if (st.isDirectory()) { walk(full, rel); continue }
+      const h = createHash('sha256'); h.update(readFileSync(full))
+      entries.push(rel + ' ' + h.digest('hex'))
+    }
+  }
+  for (const d of dirs) walk(join(REFERENCE_ROOT, d), d)
+  const h = createHash('sha256'); h.update(entries.join('\n'))
+  return { digest: h.digest('hex'), files: entries.length }
+}
+
 function goldenProvenance (o) {
   return {
     reference_sha: referenceSha(),
+    reference_content: treeDigest(['shaders', 'demo', 'vendor/shade-mcp/harness']),
     browser: browserProvenance(),
     size: o.size, time: o.time, frames: o.frames, timestep: o.timestep,
   }
@@ -340,7 +365,8 @@ async function main () {
         const { png, graphId, vel } = await renderOne(page, dsl, o.size, o.time, lastId, o.frames, o.timestep, o.veltex, graph, coverage[it.name]?.bindings ?? {}, bundle)
         lastId = graphId
         writeFileSync(join(o.outDir, `${it.name}.golden.png`), png)
-        writeFileSync(join(o.outDir, `${it.name}.golden.json`), JSON.stringify(provenance, null, 2) + '\n')
+        const dslSha = createHash('sha256').update(dsl).digest('hex')
+        writeFileSync(join(o.outDir, `${it.name}.golden.json`), JSON.stringify({ ...provenance, dsl_sha256: dslSha }, null, 2) + '\n')
         if (vel) {
           if (vel.error) process.stderr.write(`[batch] ${it.name} VEL-FAIL ${vel.error}\n`)
           else {
