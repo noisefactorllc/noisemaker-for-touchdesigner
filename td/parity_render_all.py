@@ -195,6 +195,26 @@ def render_all():
                         log('  frame %d mean? %s' % (step, e))
             errs = out.errors() if hasattr(out, 'errors') else ''
             shader_errs = _shader_errors(nm.pipeline.backend.ops)   # GLSL compile errors (red/blue placeholder)
+            if frames == 1:
+                # Capture settled pixels only. The first post-build cook can read
+                # input textures that are not yet uploaded (the discarded cook
+                # above mitigates that), and a later cook can still observe an
+                # upload mid-settle, which the comparison reports as a full
+                # divergence. Cook until two consecutive readbacks agree (bounded);
+                # frame-invariant output is unchanged by extra cooks.
+                try:
+                    import numpy as np
+                    prev = out.numpyArray()
+                    for _ in range(3):
+                        out.cook(force=True)
+                        cur = out.numpyArray()
+                        if np.array_equal(cur, prev):
+                            break
+                        prev = cur
+                    else:
+                        log('%-10s WARN: output did not stabilise in 3 extra cooks' % prog)
+                except Exception as exc:
+                    log('%-10s WARN: stability check skipped: %s' % (prog, exc))
             if inputs and (errs or shader_errs):
                 log('%-10s FAIL: %s %s' % (prog, errs, shader_errs))
                 continue

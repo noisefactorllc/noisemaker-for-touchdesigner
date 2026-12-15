@@ -131,6 +131,12 @@ def main() -> int:
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
         print(f"wrote report {args.report}", file=sys.stderr)
+    # The status line is the last thing printed, on stderr: a harness that
+    # captures only the failing command's output tail then still carries the
+    # measured numbers, not just the report-write receipt.
+    print(f"[{status}] {report['name']}: max-abs-diff={max_diff:.3f} "
+          f"mean-abs-diff={mean_diff:.4f} ssim={ssim:.5f} "
+          f"(tol={args.tolerance}, ssim_min={args.ssim_min})", file=sys.stderr)
 
     return 0 if passed else 1
 
