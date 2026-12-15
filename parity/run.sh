@@ -119,6 +119,13 @@ fi
 # 4. compare candidate vs golden
 rc=0
 for p in $PROGS; do
+  bad=$(sed -n "s/^$p  \\{1,\\}\\(.*\\)$/\\1/p" "$OUT/_render_log.txt" 2>/dev/null \
+    | grep -E "^ERR |^EXC:|^WARN:" | head -3)
+  if [ -n "$bad" ]; then
+    echo "$p: FAIL (render log reports an error or an unstable capture)"
+    printf '  %s\n' "$bad"
+    rc=1; continue
+  fi
   if [ ! -f "$OUT/$p.candidate.png" ]; then echo "$p: FAIL (no candidate — see render log)"; rc=1; continue; fi
   if [ ! -f "$OUT/$p.golden.png" ]; then echo "$p: candidate OK, no golden PNG to compare"; continue; fi
   "$PY" "$REPO/parity/compare.py" "$OUT/$p.golden.png" "$OUT/$p.candidate.png" \

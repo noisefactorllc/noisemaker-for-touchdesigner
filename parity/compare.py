@@ -19,12 +19,17 @@ Exit code 0 = within tolerance, 1 = divergence, 2 = bad input.
 """
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+
+def _short_sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
 def load_rgba(path: Path) -> np.ndarray:
@@ -114,6 +119,8 @@ def main() -> int:
         "name": args.name or args.golden.stem,
         "golden": str(args.golden),
         "candidate": str(args.candidate),
+        "golden_sha256": _short_sha(args.golden),
+        "candidate_sha256": _short_sha(args.candidate),
         "shape": list(a.shape),
         "max_abs_diff": max_diff,
         "mean_abs_diff": mean_diff,
@@ -133,10 +140,14 @@ def main() -> int:
         print(f"wrote report {args.report}", file=sys.stderr)
     # The status line is the last thing printed, on stderr: a harness that
     # captures only the failing command's output tail then still carries the
-    # measured numbers, not just the report-write receipt.
+    # measured numbers and both input fingerprints, not just the report-write
+    # receipt. The fingerprints bind the verdict to the exact PNGs so a later
+    # attempt can tell a changed golden from a changed candidate.
     print(f"[{status}] {report['name']}: max-abs-diff={max_diff:.3f} "
           f"mean-abs-diff={mean_diff:.4f} ssim={ssim:.5f} "
-          f"(tol={args.tolerance}, ssim_min={args.ssim_min})", file=sys.stderr)
+          f"(tol={args.tolerance}, ssim_min={args.ssim_min}) "
+          f"golden={report['golden_sha256']} candidate={report['candidate_sha256']}",
+          file=sys.stderr)
 
     return 0 if passed else 1
 
