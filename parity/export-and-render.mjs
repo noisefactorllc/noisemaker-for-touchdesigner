@@ -214,6 +214,44 @@ export function ensureReferenceBrowser (cache = BROWSER_CACHE) {
 // Encodes a top-down RGBA8 buffer (row 0 = top) as a non-interlaced PNG.
 import { deflateSync } from 'node:zlib'
 
+// Golden provenance: a compare that fails should name the staging environment
+// that rendered the golden it compared against. The reference commit and the
+// exact browser build explain a deterministic golden divergence between two
+// hosts faster than any metric table.
+function referenceSha () {
+  // A plain extracted reference tree has no .git of its own; rev-parse then
+  // walks up and reports the PORT's commit, which is not provenance. Prefer
+  // the explicit pin, and only trust rev-parse inside a reference that owns
+  // its own repository.
+  const pinned = process.env.NM_REFERENCE_SHA
+  if (pinned && /^[0-9a-f]{40}$/.test(pinned)) return pinned
+  if (existsSync(join(REFERENCE_ROOT, '.git'))) {
+    const probe = spawnSync('git', ['-C', REFERENCE_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+    if (probe.status === 0 && /^[0-9a-f]{40}$/.test(probe.stdout.trim())) return probe.stdout.trim()
+  }
+  return null
+}
+
+function browserProvenance () {
+  const harness = dirname(join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js'))
+  const script =
+    "const p=require(require.resolve('playwright',{paths:[process.argv[1]]}));" +
+    "try{console.log(p.chromium.executablePath())}catch(e){console.log('')}" +
+    "(async()=>{try{const b=await p.chromium.launch({headless:true,args:['--disable-gpu-sandbox']});" +
+    "console.log(await b.version());await b.close()}catch(e){console.log('unavailable')}})()"
+  const probe = spawnSync(process.execPath, ['-e', script, harness], { encoding: 'utf8', timeout: 120000 })
+  const lines = String(probe.stdout || '').trim().split('\n')
+  return { executable: lines[0] || null, version: lines[1] || null }
+}
+
+function goldenProvenance (opts) {
+  return {
+    reference_sha: referenceSha(),
+    browser: browserProvenance(),
+    size: opts.width, time: opts.time, backend: opts.backend,
+  }
+}
+
 function crc32 (buf) {
   let c = 0xffffffff
   for (let i = 0; i < buf.length; i++) {
@@ -601,6 +639,7 @@ async function main () {
 
   const pngPath = join(opts.outDir, `${programName}.golden.png`)
   writeFileSync(pngPath, pngBuffer)
+  writeFileSync(join(opts.outDir, `${programName}.golden.json`), JSON.stringify(goldenProvenance(opts), null, 2) + '\n')
   process.stderr.write(`[parity] wrote ${pngPath} (${opts.width}x${opts.height}, time=${opts.time}, backend=${opts.backend})\n`)
 }
 

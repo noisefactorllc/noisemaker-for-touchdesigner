@@ -12,7 +12,8 @@
 //
 // See parity/export-and-render.mjs for the per-program driving rationale.
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { referenceRoot } from '../tools/reference-root.mjs'
@@ -28,6 +29,44 @@ const STATUS_TIMEOUT = 300000
 function crc32 (buf) { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) { c ^= buf[i]; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1) } return (c ^ 0xffffffff) >>> 0 }
 function pngChunk (type, data) { const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0); const body = Buffer.concat([Buffer.from(type, 'ascii'), data]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0); return Buffer.concat([len, body, crc]) }
 function encodePng (w, h, rgba) { const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w,0); ihdr.writeUInt32BE(h,4); ihdr[8]=8; ihdr[9]=6; const raw = Buffer.alloc(h*(1+w*4)); for (let y=0;y<h;y++){ const di=y*(1+w*4); raw[di]=0; rgba.copy(raw, di+1, y*w*4, (y+1)*w*4) } return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]) }
+
+// Golden provenance: a compare that fails should name the staging environment
+// that rendered the golden it compared against. The reference commit and the
+// exact browser build explain a deterministic golden divergence between two
+// hosts faster than any metric table.
+function referenceSha () {
+  // A plain extracted reference tree has no .git of its own; rev-parse then
+  // walks up and reports the PORT's commit, which is not provenance. Prefer
+  // the explicit pin, and only trust rev-parse inside a reference that owns
+  // its own repository.
+  const pinned = process.env.NM_REFERENCE_SHA
+  if (pinned && /^[0-9a-f]{40}$/.test(pinned)) return pinned
+  if (existsSync(join(REFERENCE_ROOT, '.git'))) {
+    const probe = spawnSync('git', ['-C', REFERENCE_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+    if (probe.status === 0 && /^[0-9a-f]{40}$/.test(probe.stdout.trim())) return probe.stdout.trim()
+  }
+  return null
+}
+
+function browserProvenance () {
+  const harness = dirname(HARNESS)
+  const script =
+    "const p=require(require.resolve('playwright',{paths:[process.argv[1]]}));" +
+    "try{console.log(p.chromium.executablePath())}catch(e){console.log('')}" +
+    "(async()=>{try{const b=await p.chromium.launch({headless:true,args:['--disable-gpu-sandbox']});" +
+    "console.log(await b.version());await b.close()}catch(e){console.log('unavailable')}})()"
+  const probe = spawnSync(process.execPath, ['-e', script, harness], { encoding: 'utf8', timeout: 120000 })
+  const lines = String(probe.stdout || '').trim().split('\n')
+  return { executable: lines[0] || null, version: lines[1] || null }
+}
+
+function goldenProvenance (o) {
+  return {
+    reference_sha: referenceSha(),
+    browser: browserProvenance(),
+    size: o.size, time: o.time, frames: o.frames, timestep: o.timestep,
+  }
+}
 
 function parseArgs (argv) {
   const o = { size: 256, time: 0.25, backend: 'webgl2', frames: 8, timestep: 0 }; const pos = []
@@ -263,6 +302,7 @@ async function main () {
   const { ensureFreeHarnessPort } = await import(new URL('./harness-port.mjs', import.meta.url).href)
   await ensureFreeHarnessPort()
   const { BrowserSession } = await import(pathToFileURL(HARNESS).href)
+  const provenance = goldenProvenance(o)
   const session = new BrowserSession({ backend: o.backend })
   let ok = 0, fail = 0
   try {
@@ -300,6 +340,7 @@ async function main () {
         const { png, graphId, vel } = await renderOne(page, dsl, o.size, o.time, lastId, o.frames, o.timestep, o.veltex, graph, coverage[it.name]?.bindings ?? {}, bundle)
         lastId = graphId
         writeFileSync(join(o.outDir, `${it.name}.golden.png`), png)
+        writeFileSync(join(o.outDir, `${it.name}.golden.json`), JSON.stringify(provenance, null, 2) + '\n')
         if (vel) {
           if (vel.error) process.stderr.write(`[batch] ${it.name} VEL-FAIL ${vel.error}\n`)
           else {

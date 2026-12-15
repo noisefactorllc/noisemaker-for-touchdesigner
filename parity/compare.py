@@ -28,6 +28,27 @@ import numpy as np
 from PIL import Image
 
 
+def _golden_provenance(golden: Path) -> dict:
+    """Read the staged golden's provenance sidecar (<stem>.json), when present.
+
+    batch-golden.mjs and export-and-render.mjs write one next to every golden:
+    the reference commit and the exact browser build that rendered it. A failed
+    compare then names the staging environment that produced its golden in the
+    status line, so a deterministic divergence between two hosts can be tied to
+    its source without re-rendering anything."""
+    try:
+        data = json.loads(golden.with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    browser = data.get("browser")
+    version = browser.get("version") if isinstance(browser, dict) else browser
+    sha = data.get("reference_sha")
+    return {"reference_sha": sha if isinstance(sha, str) and sha else None,
+            "browser": version if isinstance(version, str) and version else None}
+
+
 def _short_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
@@ -136,10 +157,19 @@ def main() -> int:
 
     passed = (max_diff <= args.tolerance) and (ssim >= args.ssim_min)
 
+    provenance = _golden_provenance(args.golden)
+    ref_extra = ""
+    if provenance.get("reference_sha"):
+        ref_extra += f" ref={provenance['reference_sha'][:16]}"
+    if provenance.get("browser"):
+        ref_extra += f" browser={provenance['browser']}"
+
     report = {
         "name": args.name or args.golden.stem,
         "golden": str(args.golden),
         "candidate": str(args.candidate),
+        "reference_sha": provenance.get("reference_sha"),
+        "reference_browser": provenance.get("browser"),
         "golden_sha256": _short_sha(args.golden),
         "candidate_sha256": _short_sha(args.candidate),
         "golden_luma_grid": _luma_grid(args.golden),
@@ -173,7 +203,8 @@ def main() -> int:
           f"golden={report['golden_sha256']} candidate={report['candidate_sha256']} "
           f"ch={report['channel_mean_abs_diff']} "
           f"golden_grid={report['golden_luma_grid']} "
-          f"candidate_grid={report['candidate_luma_grid']}",
+          f"candidate_grid={report['candidate_luma_grid']}"
+          f"{ref_extra}",
           file=sys.stderr)
 
     return 0 if passed else 1
