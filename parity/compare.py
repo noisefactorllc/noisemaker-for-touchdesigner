@@ -48,10 +48,21 @@ def _golden_provenance(golden: Path) -> dict:
     content = data.get("reference_content")
     digest = content.get("digest") if isinstance(content, dict) else content
     dsl = data.get("dsl_sha256")
+    dirs = data.get("reference_dirs")
+    dir_parts = []
+    if isinstance(dirs, dict):
+        labels = {"shaders/src/runtime": "runtime", "shaders/src": "src",
+                  "shaders/effects": "effects", "demo": "demo",
+                  "vendor/shade-mcp/harness": "harness"}
+        for key, label in labels.items():
+            value = dirs.get(key)
+            if isinstance(value, dict) and isinstance(value.get("digest"), str):
+                dir_parts.append(f"{label}:{value['digest'][:16]}")
     return {"reference_sha": sha if isinstance(sha, str) and sha else None,
             "browser": version if isinstance(version, str) and version else None,
             "content": digest if isinstance(digest, str) and digest else None,
-            "dsl": dsl if isinstance(dsl, str) and dsl else None}
+            "dsl": dsl if isinstance(dsl, str) and dsl else None,
+            "dirs": " ".join(dir_parts) or None}
 
 
 def _short_sha(path: Path) -> str:
@@ -170,6 +181,8 @@ def main() -> int:
         ref_extra += f" refc={provenance['content'][:16]}"
     if provenance.get("dsl"):
         ref_extra += f" dsl={provenance['dsl'][:16]}"
+    if provenance.get("dirs"):
+        ref_extra += f" refd={provenance['dirs']}"
     if provenance.get("browser"):
         ref_extra += f" browser={provenance['browser']}"
 
@@ -179,6 +192,7 @@ def main() -> int:
         "candidate": str(args.candidate),
         "reference_sha": provenance.get("reference_sha"),
         "reference_content": provenance.get("content"),
+        "reference_dirs": provenance.get("dirs"),
         "reference_dsl_sha256": provenance.get("dsl"),
         "reference_browser": provenance.get("browser"),
         "golden_sha256": _short_sha(args.golden),

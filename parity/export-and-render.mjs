@@ -272,9 +272,35 @@ function goldenProvenance (opts) {
   return {
     reference_sha: referenceSha(),
     reference_content: treeDigest(['shaders', 'demo', 'vendor/shade-mcp/harness']),
+    reference_dirs: treeDigests(['shaders/src/runtime', 'shaders/src', 'shaders/effects', 'demo', 'vendor/shade-mcp/harness']),
     browser: browserProvenance(),
     size: opts.width, time: opts.time, backend: opts.backend,
   }
+}
+
+// Per-directory digests: one native attempt then names WHICH subtree of the
+// reference tree differs, instead of only proving that some file does.
+function treeDigests (dirs) {
+  const out = {}
+  for (const d of dirs) {
+    const entries = []
+    const walk = (dir, base) => {
+      if (!existsSync(dir)) return
+      for (const name of readdirSync(dir).sort()) {
+        const full = join(dir, name)
+        const rel = base ? base + '/' + name : name
+        let st
+        try { st = statSync(full) } catch { continue }
+        if (st.isDirectory()) { walk(full, rel); continue }
+        const h = createHash('sha256'); h.update(readFileSync(full))
+        entries.push(rel + ' ' + h.digest('hex'))
+      }
+    }
+    walk(join(REFERENCE_ROOT, d), d)
+    const h = createHash('sha256'); h.update(entries.join('\n'))
+    out[d] = { digest: h.digest('hex'), files: entries.length }
+  }
+  return out
 }
 
 function crc32 (buf) {
