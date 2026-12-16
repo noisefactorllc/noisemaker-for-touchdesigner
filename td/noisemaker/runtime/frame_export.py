@@ -143,6 +143,12 @@ class FrameExportQueue:
             "context": None,
         })
 
+    def _drop(self, record):
+        """Release a slot record and count the frame it still holds as dropped."""
+        if record["pending"]:
+            self.stats["dropped"] += 1
+        self._release(record)
+
     def _destroy_slots(self):
         first_error = None
         for record in self._slots:
@@ -151,7 +157,7 @@ class FrameExportQueue:
             adapter_slot = record["adapter_slot"]
             record["created"] = False
             record["adapter_slot"] = None
-            self._release(record)
+            self._drop(record)
             try:
                 self.adapter.destroy_slot(adapter_slot)
             except Exception as error:
@@ -163,7 +169,7 @@ class FrameExportQueue:
         for record in self._slots:
             record["created"] = False
             record["adapter_slot"] = None
-            self._release(record)
+            self._drop(record)
 
     def _report(self, error):
         if not callable(self._on_error):

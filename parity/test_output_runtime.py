@@ -203,6 +203,37 @@ class FrameExportQueueTests(unittest.TestCase):
             with self.subTest(slots=slots), self.assertRaises(ValueError):
                 FrameExportQueue(FakeAdapter(), slots=slots)
 
+    def test_teardown_counts_frames_still_in_flight_as_dropped(self):
+        # Discarding a pending download is a drop in the shared queue contract: the
+        # counters report the frames the caller lost, not only the ones it refused.
+        adapter = FakeAdapter()
+        queue = FrameExportQueue(adapter, slots=2)
+        descriptor = {"width": 4, "height": 2}
+        queue.configure(descriptor)
+        completed = []
+
+        self.assertTrue(queue.enqueue("a", 1.0, lambda *args: completed.append(args)))
+        self.assertTrue(queue.enqueue("b", 2.0, lambda *args: completed.append(args)))
+        adapter.slots[0]["ready"] = True
+        queue.poll()
+        self.assertEqual(len(completed), 1)
+
+        # Reconfiguring destroys both slots: the delivered frame is completed, the
+        # one still pending is dropped.
+        queue.configure(descriptor)
+        self.assertEqual(queue.stats, {
+            "accepted": 2, "dropped": 1, "completed": 1, "failed": 0,
+        })
+        self.assertEqual(adapter.destroyed, adapter.slots[:2])
+        self.assertEqual(len(adapter.slots), 4)
+
+        # A backend loss abandons the slots instead of destroying them, and still
+        # reports the in-flight frame it discarded.
+        self.assertTrue(queue.enqueue("c", 3.0, lambda *args: completed.append(args)))
+        queue.close({"backend_lost": True})
+        self.assertEqual(queue.stats["dropped"], 2)
+        self.assertEqual(len(adapter.destroyed), 2)
+
 
 class FakeConnector:
     def __init__(self, owner):
