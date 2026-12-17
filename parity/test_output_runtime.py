@@ -1099,8 +1099,8 @@ class ReentrancyGuardTests(unittest.TestCase):
             ("new2", "frame_s1_w32"),
         ])
 
-    def test_sink_manager_snapshots_registrations_across_submit_configure_and_defer(self):
-        # 1. add() during submit() must not deliver the already in-flight frame to the new sink.
+    def test_sink_manager_reentrancy_across_submit_configure_and_defer(self):
+        # 1. submit() iterates live like authority sink.js, so a sink added mid-submit receives the frame.
         m_sub = SinkManager()
         s3 = RecordingSink()
 
@@ -1116,9 +1116,9 @@ class ReentrancyGuardTests(unittest.TestCase):
         m_sub.submit("f1", 1.0)
         self.assertEqual(len(s1.submissions), 1)
         self.assertEqual(len(s2.submissions), 1)
-        self.assertEqual(len(s3.submissions), 0)
-        m_sub.submit("f2", 2.0)
         self.assertEqual(len(s3.submissions), 1)
+        m_sub.submit("f2", 2.0)
+        self.assertEqual(len(s3.submissions), 2)
 
         # 2. add() during configure() must configure the added sink once (not twice).
         m_cfg = SinkManager()
@@ -1138,7 +1138,7 @@ class ReentrancyGuardTests(unittest.TestCase):
         self.assertEqual(len(c2.configurations), 1)
         self.assertEqual(len(c3.configurations), 1)
 
-        # 3. add() during should_defer_render() must not probe the newly added sink in the same call.
+        # 3. should_defer_render() iterates live like authority sink.js, so a deferring sink added mid-probe defers.
         m_def = SinkManager()
         d_new = DeferringSink(defer=True)
 
@@ -1157,7 +1157,6 @@ class ReentrancyGuardTests(unittest.TestCase):
                 return False
 
         m_def.add(AddOnDeferSink())
-        self.assertFalse(m_def.should_defer_render())
         self.assertTrue(m_def.should_defer_render())
 
         # 4. close() during submit() and should_defer_render() halts iteration cleanly.

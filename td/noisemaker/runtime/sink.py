@@ -177,7 +177,7 @@ class SinkManager:
             return
         self._iteration_depth += 1
         try:
-            for registration in list(self._registrations):
+            for registration in self._registrations:
                 if self._closed:
                     break
                 if not registration["active"]:
@@ -204,7 +204,7 @@ class SinkManager:
             return False
         self._iteration_depth += 1
         try:
-            for registration in list(self._registrations):
+            for registration in self._registrations:
                 if self._closed:
                     return False
                 if not registration["active"]:
