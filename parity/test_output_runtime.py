@@ -204,6 +204,32 @@ class FrameExportQueueTests(unittest.TestCase):
             with self.subTest(slots=slots), self.assertRaises(ValueError):
                 FrameExportQueue(FakeAdapter(), slots=slots)
 
+    def test_destroy_and_abandon_slots_increment_dropped_for_pending_frames(self):
+        # 1. configure() destroys 2 pending slots -> dropped += 2 (and 0 when idle)
+        q_reconfig = FrameExportQueue(FakeAdapter(), slots=3)
+        q_reconfig.configure({"width": 4})
+        q_reconfig.configure({"width": 6})
+        self.assertEqual(q_reconfig.stats["dropped"], 0)
+        self.assertTrue(q_reconfig.enqueue("a", 1.0, lambda *a: None))
+        self.assertTrue(q_reconfig.enqueue("b", 2.0, lambda *a: None))
+        q_reconfig.configure({"width": 8})
+        self.assertEqual(q_reconfig.stats, {"accepted": 2, "dropped": 2, "completed": 0, "failed": 0})
+
+        # 2. close() destroys 1 pending slot -> dropped += 1
+        q_close = FrameExportQueue(FakeAdapter(), slots=2)
+        q_close.configure({"width": 4})
+        self.assertTrue(q_close.enqueue("a", 1.0, lambda *a: None))
+        q_close.close()
+        self.assertEqual(q_close.stats, {"accepted": 1, "dropped": 1, "completed": 0, "failed": 0})
+
+        # 3. close(backend_lost=True) abandons 2 pending slots -> dropped += 2
+        q_lost = FrameExportQueue(FakeAdapter(), slots=2)
+        q_lost.configure({"width": 4})
+        self.assertTrue(q_lost.enqueue("a", 1.0, lambda *a: None))
+        self.assertTrue(q_lost.enqueue("b", 2.0, lambda *a: None))
+        q_lost.close({"backend_lost": True})
+        self.assertEqual(q_lost.stats, {"accepted": 2, "dropped": 2, "completed": 0, "failed": 0})
+
 
 class FakeConnector:
     def __init__(self, owner):
@@ -1050,7 +1076,7 @@ class ReentrancyGuardTests(unittest.TestCase):
         self.assertFalse(enq)
         self.assertTrue(queue_re._slots[0]["pending"])
         self.assertEqual(queue_re._slots[0]["texture"], "new_tex")
-        self.assertEqual(queue_re.stats, {"accepted": 1, "dropped": 0, "completed": 0, "failed": 0})
+        self.assertEqual(queue_re.stats, {"accepted": 1, "dropped": 1, "completed": 0, "failed": 0})
 
     def test_frame_export_poll_stops_immediately_on_reentrant_configure_or_close(self):
         polled = []
