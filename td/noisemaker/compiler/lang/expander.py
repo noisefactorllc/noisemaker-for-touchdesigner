@@ -302,6 +302,13 @@ def _parse_texture_spec(s):
         spec['width'] = 'screen'
     if spec['height'] is None:
         spec['height'] = 'screen'
+    filter_val = _str_of(s, 'filter')
+    if filter_val:
+        spec['filter'] = filter_val
+    if isinstance(s.get('mipmaps'), bool):
+        spec['mipmaps'] = s['mipmaps']
+    if isinstance(s.get('persistent'), bool):
+        spec['persistent'] = s['persistent']
     return spec
 
 
@@ -1112,6 +1119,7 @@ class _Expander:
                 'countMode': None,
                 'blend': None,
                 'repeat': None,
+                'clear': None,
                 'defines': {**defines, **null_defines},
                 'conditions': pass_def.get('conditions'),
                 'uniforms': {},
@@ -1139,6 +1147,8 @@ class _Expander:
             # (pointsBillboardRender deposit_alpha), or None when the pass declares no blend field.
             # Coercing the array to a bool here dropped it from the graph and broke graph parity.
             p['blend'] = pass_def.get('blend')
+            if 'clear' in pass_def and pass_def['clear'] is not None:
+                p['clear'] = pass_def['clear']
             repeat = pass_def.get('repeat')
             if _is_number(repeat):
                 p['repeat'] = int(repeat)

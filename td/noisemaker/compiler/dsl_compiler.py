@@ -165,6 +165,8 @@ def _normalize_pass(p):
         out['blend'] = p['blend']
     if p['repeat'] is not None:
         out['repeat'] = p['repeat']
+    if p.get('clear') is not None:
+        out['clear'] = p['clear']
     if p.get('conditions') is not None:
         out['conditions'] = p['conditions']
     out['effectKey'] = p['effectKey']          # always (null when absent)
@@ -216,6 +218,13 @@ def _normalize_texture(src):
         out['depth'] = src['depth']
     if is3d:
         out['is3D'] = True
+        if src.get('filter'):
+            out['filter'] = src['filter']
+    else:
+        if src.get('mipmaps') is not None:
+            out['mipmaps'] = src['mipmaps']
+        if src.get('persistent') is not None:
+            out['persistent'] = src['persistent']
     return out
 
 
