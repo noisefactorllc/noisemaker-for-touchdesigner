@@ -316,12 +316,13 @@ class TDBackend:
         Reads where an EARLIER pass already wrote the texId (j < i) are WITHIN-frame and resolve
         through the last-writer `tex_top` chain instead (the natural ping-pong of a multi-pass
         solver). The Feedback target is the texId's LAST writer (its persisted end-of-frame state)."""
+        active_passes = [p for p in graph.passes if not self._should_skip_pass(p)]
         first_write = {}
-        for i, p in enumerate(graph.passes):
+        for i, p in enumerate(active_passes):
             for tid in p.outputs.values():
                 first_write.setdefault(tid, i)
         self._feedback = {}                    # texId -> Feedback TOP (created lazily on first read)
-        for i, p in enumerate(graph.passes):
+        for i, p in enumerate(active_passes):
             for tid in p.inputs.values():
                 if not tid or tid == 'none':
                     continue
@@ -499,30 +500,49 @@ class TDBackend:
                     self._layout_cache[key] = None
         return self._layout_cache[key]
 
-    def _should_skip_pass(self, p):
-        """Reference 0ed489ec: expander.js now attaches `conditions: passDef.conditions` to every
-        graph pass, and Pipeline.shouldSkipPass gates on it (pass.uniforms checked before the
-        pipeline-wide default). pointsRender/pointsBillboardRender's per-viewMode `deposit` clones
-        and pointsBillboardRender's blendMode-gated `deposit`/`deposit_alpha`/defocus-precompute
-        passes rely on this to build only the ONE variant matching the DSL program's actual
-        viewMode/blendMode/aperture choice — without it, e.g. all three viewMode clones would try
-        to scatter into the same trail (double/triple deposit).
+    @staticmethod
+    def _strict_equals(a, b):
+        """Mirror JavaScript strict equality (===) so booleans never match numbers."""
+        if isinstance(a, bool) or isinstance(b, bool):
+            return type(a) is type(b) and a == b
+        return a == b
 
-        TD builds its network ONCE (no per-frame re-cook of the pass list), so this gate runs at
-        BUILD time against each pass's own resolved (literal, non-automated) uniform value — the
-        static choice the DSL program made, not a per-frame decision like the reference's Pipeline.
+    def _should_skip_pass(self, p):
+        """Evaluate pass `conditions` (`skipIf`/`runIf`) against resolved pass uniforms.
+
+        Resolves automation descriptors (osc/midi/audio) at build time using `self.time`,
+        `p.uniform_specs`, `self.external_state`, and `self._legacy_1x`, then compares with
+        strict type-aware equality matching JavaScript `===` / `!==`.
         """
         conditions = p.conditions
         if not conditions:
             return False
+        uniforms = p.uniforms or {}
+        uniform_specs = getattr(p, 'uniform_specs', None) or {}
+        legacy_1x = bool(getattr(self, '_legacy_1x', False))
+
+        def _read(name):
+            if name not in uniforms:
+                return None
+            raw = uniforms[name]
+            if raw is None:
+                return None
+            return automation.resolve_uniform_value(
+                raw, self.time, uniform_specs.get(name), self.external_state,
+                legacy_1x=legacy_1x)
+
         skip_if = conditions.get('skipIf') or []
         for cond in skip_if:
-            if p.uniforms.get(cond.get('uniform')) == cond.get('equals'):
+            if not isinstance(cond, dict):
+                continue
+            if self._strict_equals(_read(cond.get('uniform')), cond.get('equals')):
                 return True
         run_if = conditions.get('runIf') or []
         if run_if:
             for cond in run_if:
-                if p.uniforms.get(cond.get('uniform')) != cond.get('equals'):
+                if not isinstance(cond, dict):
+                    continue
+                if not self._strict_equals(_read(cond.get('uniform')), cond.get('equals')):
                     return True
         return False
 

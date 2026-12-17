@@ -619,5 +619,140 @@ class TexturePolicyFieldsTests(unittest.TestCase):
         self.assertIsNone(spec.filter)
 
 
+class ConditionalSkipAndFeedbackTests(unittest.TestCase):
+    """Conditional pass skipping resolves automation, uses strict equality, and filters feedback."""
+
+    def test_detect_feedback_ignores_skipped_self_loop_and_skipped_early_writer(self):
+        from noisemaker.runtime.render_graph import Pass, RenderGraph
+
+        backend = td_backend.TDBackend(None, "/unused")
+
+        # Skipped self-loop pass must not populate _feedback or set has_feedback.
+        skipped_self_loop = RenderGraph(
+            id="g1", source="", render_surface="o0",
+            passes=[
+                Pass(
+                    id="p_skipped", pass_type="effect", namespace="synth", func="f",
+                    prog_name="f", program="f",
+                    inputs={"selfTex": "ghostTex"},
+                    outputs={"fragColor": "ghostTex"},
+                    uniforms={"enabled": 0},
+                    conditions={"runIf": [{"uniform": "enabled", "equals": 1}]},
+                ),
+                Pass(
+                    id="p_active", pass_type="effect", namespace="synth", func="g",
+                    prog_name="g", program="g",
+                    inputs={},
+                    outputs={"fragColor": "global_o0"},
+                ),
+            ],
+            allocations={}, textures={}, programs={},
+        )
+        backend._detect_feedback(skipped_self_loop)
+        self.assertEqual({}, backend._feedback)
+        self.assertFalse(backend.has_feedback)
+
+        # Skipped early writer must not hide cross-frame feedback read on a later active pass.
+        masked_feedback = RenderGraph(
+            id="g2", source="", render_surface="o0",
+            passes=[
+                Pass(
+                    id="p_skipped_writer", pass_type="effect", namespace="synth", func="init",
+                    prog_name="init", program="init",
+                    inputs={},
+                    outputs={"fragColor": "stateTex"},
+                    uniforms={"mode": 0},
+                    conditions={"runIf": [{"uniform": "mode", "equals": 1}]},
+                ),
+                Pass(
+                    id="p_reader", pass_type="effect", namespace="synth", func="read",
+                    prog_name="read", program="read",
+                    inputs={"prev": "stateTex"},
+                    outputs={"fragColor": "global_o0"},
+                ),
+                Pass(
+                    id="p_writer", pass_type="effect", namespace="synth", func="write",
+                    prog_name="write", program="write",
+                    inputs={"src": "global_o0"},
+                    outputs={"fragColor": "stateTex"},
+                ),
+            ],
+            allocations={}, textures={}, programs={},
+        )
+        backend._detect_feedback(masked_feedback)
+        self.assertIn("stateTex", backend._feedback)
+        self.assertTrue(backend.has_feedback)
+
+    def test_should_skip_pass_evaluates_automated_conditions_and_strict_bool_equality(self):
+        from noisemaker.compiler.dsl_compiler import compile_graph
+        from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        from noisemaker.runtime.render_graph import Pass, RenderGraph
+
+        backend = td_backend.TDBackend(None, "/unused", time=0.25)
+
+        # Strict equality: False != 0 and True != 1, while bool == bool and float == int match.
+        skip_zero = Pass(
+            id="p0", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": False},
+            conditions={"skipIf": [{"uniform": "flag", "equals": 0}]},
+        )
+        self.assertFalse(backend._should_skip_pass(skip_zero))
+
+        run_one = Pass(
+            id="p1", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": True},
+            conditions={"runIf": [{"uniform": "flag", "equals": 1}]},
+        )
+        self.assertTrue(backend._should_skip_pass(run_one))
+
+        skip_false = Pass(
+            id="p2", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": False},
+            conditions={"skipIf": [{"uniform": "flag", "equals": False}]},
+        )
+        self.assertTrue(backend._should_skip_pass(skip_false))
+
+        # Automated aperture: osc(min: 0, max: 0) skips all aperture-gated passes identically to literal 0.
+        reg = EffectRegistry.load_from_directory()
+        lit_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: 0).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        osc_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: osc(min: 0, max: 0)).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        lit_ap = [p for p in lit_graph.passes if p.conditions and any(
+            c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+        )]
+        osc_ap = [p for p in osc_graph.passes if p.conditions and any(
+            c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+        )]
+        self.assertGreaterEqual(len(osc_ap), 5)
+        self.assertEqual([p.id for p in lit_ap if not backend._should_skip_pass(p)], [])
+        self.assertEqual([p.id for p in osc_ap if not backend._should_skip_pass(p)], [])
+
+        # Automated discrete viewMode: osc(min: 0, max: 0) selects only deposit__VIEW_MODE_0.
+        vm_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsRender(viewMode: osc(min: 0, max: 0)).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        active_deposits = [
+            p.program for p in vm_graph.passes
+            if p.program and "deposit" in p.program and not backend._should_skip_pass(p)
+        ]
+        self.assertEqual(len(active_deposits), 1)
+        self.assertTrue(active_deposits[0].endswith("deposit__VIEW_MODE_0"))
+
+
 if __name__ == "__main__":
     unittest.main()
