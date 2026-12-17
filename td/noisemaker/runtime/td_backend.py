@@ -507,12 +507,79 @@ class TDBackend:
             return type(a) is type(b) and a == b
         return a == b
 
+    def _is_constant_automation(self, value, depth=0, seen=None):
+        """Return True iff `value` resolves to a constant value across all frames/inputs."""
+        if not automation.automation_type(value):
+            return True
+        if depth > automation._MAX_AUTOMATION_DEPTH:
+            return True
+        if seen is None:
+            seen = set()
+        ident = id(value)
+        if ident in seen:
+            return True
+        if value.get('_invalid'):
+            return True
+        seen.add(ident)
+        try:
+            low = value.get('min')
+            high = value.get('max')
+            low_const = self._is_constant_automation(low, depth + 1, seen)
+            high_const = self._is_constant_automation(high, depth + 1, seen)
+            legacy_1x = bool(getattr(self, '_legacy_1x', False))
+            if low_const and high_const:
+                low_val = (
+                    automation.resolve_uniform_value(
+                        low, self.time, automation._AUTOMATION_FIELD_RANGES['unit'],
+                        self.external_state, legacy_1x=legacy_1x
+                    )
+                    if automation.automation_type(low)
+                    else (low if automation._finite_number(low) else 0)
+                )
+                high_val = (
+                    automation.resolve_uniform_value(
+                        high, self.time, automation._AUTOMATION_FIELD_RANGES['unit'],
+                        self.external_state, legacy_1x=legacy_1x
+                    )
+                    if automation.automation_type(high)
+                    else (high if automation._finite_number(high) else 1)
+                )
+                if automation._finite_number(low_val) and automation._finite_number(high_val) and low_val == high_val:
+                    return True
+            if value.get('type') == 'Oscillator' and value.get('oscType') in (0, 1, 2, 3, 4, 5):
+                speed = value.get('speed')
+                if (
+                    low_const
+                    and high_const
+                    and self._is_constant_automation(speed, depth + 1, seen)
+                    and self._is_constant_automation(value.get('offset'), depth + 1, seen)
+                    and self._is_constant_automation(value.get('seed'), depth + 1, seen)
+                ):
+                    speed_val = (
+                        automation.resolve_uniform_value(
+                            speed, self.time, automation._AUTOMATION_FIELD_RANGES['oscillatorSpeed'],
+                            self.external_state, legacy_1x=legacy_1x
+                        )
+                        if automation.automation_type(speed)
+                        else (speed if automation._finite_number(speed) else 1)
+                    )
+                    if automation._finite_number(speed_val) and speed_val == 0:
+                        return True
+            return False
+        finally:
+            seen.remove(ident)
+
     def _should_skip_pass(self, p):
         """Evaluate pass `conditions` (`skipIf`/`runIf`) against resolved pass uniforms.
 
         Resolves automation descriptors (osc/midi/audio) at build time using `self.time`,
         `p.uniform_specs`, `self.external_state`, and `self._legacy_1x`, then compares with
         strict type-aware equality matching JavaScript `===` / `!==`.
+
+        Because TouchDesigner builds its TOP network once for the full run, `skipIf` only
+        skips an automated uniform when the automation is provably constant across time
+        and inputs; time-varying `skipIf` automations keep the pass built so it executes
+        on frames where the condition does not match.
         """
         conditions = p.conditions
         if not conditions:
@@ -535,7 +602,10 @@ class TDBackend:
         for cond in skip_if:
             if not isinstance(cond, dict):
                 continue
-            if self._strict_equals(_read(cond.get('uniform')), cond.get('equals')):
+            name = cond.get('uniform')
+            if name in uniforms and not self._is_constant_automation(uniforms[name]):
+                continue
+            if self._strict_equals(_read(name), cond.get('equals')):
                 return True
         run_if = conditions.get('runIf') or []
         if run_if:

@@ -753,6 +753,34 @@ class ConditionalSkipAndFeedbackTests(unittest.TestCase):
         self.assertEqual(len(active_deposits), 1)
         self.assertTrue(active_deposits[0].endswith("deposit__VIEW_MODE_0"))
 
+    def test_time_varying_skip_if_automation_keeps_pass_built_even_when_zero_at_build_time(self):
+        from noisemaker.compiler.dsl_compiler import compile_graph
+        from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        reg = EffectRegistry.load_from_directory()
+        backend = td_backend.TDBackend(None, "/unused", time=0.25)
+
+        for expr in (
+            "osc(type: oscKind.square, min: 0, max: 5)",
+            "osc(type: oscKind.sine, min: 0, max: 5, offset: 0.75)",
+            "midi(channel: 1, min: 0, max: 5)",
+        ):
+            with self.subTest(aperture=expr):
+                graph = RenderGraph.from_dict(compile_graph(
+                    "search synth, render\n"
+                    f"solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: {expr}).write(o0)\n"
+                    "render(o0)\n",
+                    reg,
+                ))
+                ap_passes = [p for p in graph.passes if p.conditions and any(
+                    c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+                )]
+                kept = [p.id for p in ap_passes if not backend._should_skip_pass(p)]
+                # All 3 perspective-mode aperture-gated passes remain built even though the
+                # oscillator evaluates to 0 at t=0.25.
+                self.assertEqual(len(kept), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
