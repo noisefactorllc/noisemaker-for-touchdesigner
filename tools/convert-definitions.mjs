@@ -36,7 +36,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // Namespaces, mirrored from shaders/scripts/generate-shader-manifest.mjs.
 const NAMESPACES = [
   'classicNoisedeck', 'filter', 'filter3d',
-  'mixer', 'points', 'render', 'synth', 'synth3d'
+  'mixer', 'points', 'render', 'synth', 'synth3d',
+  'tiles'
 ]
 
 function parseCliArgs (argv) {

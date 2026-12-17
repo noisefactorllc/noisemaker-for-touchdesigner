@@ -22,7 +22,7 @@ set -euo pipefail
 
 NM_REFERENCE_REPO="https://github.com/noisefactorllc/noisemaker.git"
 REPO_URL="https://github.com/noisefactorllc/noisemaker-for-touchdesigner.git"
-NM_REFERENCE_SHA_PINNED="50d8877f11a9870994274e0213eebb9b06729733"
+NM_REFERENCE_SHA_PINNED="0bd35aa1adf866a17d22f4cbff1a3d0597625f7c"
 NUMPY_VERSION="2.4.6"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -221,7 +221,19 @@ if shard_index is not None or shard_count is not None:
             else:
                 flat.append(t)
     flatten(suite)
-    selected = [t for i, t in enumerate(flat) if i % count == index]
+    groups = {}
+    for t in flat:
+        groups.setdefault(type(t).__module__, []).append(t)
+    ordered = []
+    queues = [list(q) for q in groups.values()]
+    while queues:
+        remaining = []
+        for q in queues:
+            if q:
+                ordered.append(q.pop(0))
+                remaining.append(q)
+        queues = remaining
+    selected = [t for i, t in enumerate(ordered) if i % count == index]
     empty_shard = not selected and bool(flat)
     print('shard: running test shard %d of %d (%d of %d tests)' % (index, count, len(selected), len(flat)))
     suite = unittest.TestSuite(selected)
@@ -270,6 +282,25 @@ elif [[ "$EXPECTED" -eq 0 ]]; then
 fi
 
 # Run the compiler gates serially alongside the unit phase.
+ALL_GATES=(check_lex check_parse check_validate check_graph)
+GATE_RUN=()
+if [[ -n "${NM_SHARD_INDEX+x}" && -n "${NM_SHARD_COUNT+x}" ]]; then
+  for i in "${!ALL_GATES[@]}"; do
+    if (( i % NM_SHARD_COUNT == NM_SHARD_INDEX )); then GATE_RUN+=("${ALL_GATES[$i]}"); fi
+  done
+else
+  GATE_RUN=("${ALL_GATES[@]}")
+fi
+if [[ "$GATES_SKIPPED" -eq 1 ]]; then GATE_RUN=(); fi
+gate_label() {
+  case "$1" in
+    check_lex) echo lexer ;;
+    check_parse) echo parser ;;
+    check_validate) echo validator ;;
+    check_graph) echo graph ;;
+  esac
+}
+
 run_gate() {
   local gate="$1"
   (
@@ -280,10 +311,12 @@ run_gate() {
 }
 
 if [[ "$GATES_SKIPPED" -eq 0 ]]; then
-  run_gate check_lex
-  run_gate check_parse
-  run_gate check_validate
-  run_gate check_graph
+  if [[ -n "${NM_SHARD_INDEX+x}" && "${#GATE_RUN[@]}" -eq 0 ]]; then
+    echo "== compiler gates: shard $NM_SHARD_INDEX of $NM_SHARD_COUNT runs no gate"
+  fi
+  for gate in "${GATE_RUN[@]+"${GATE_RUN[@]}"}"; do
+    run_gate "$gate"
+  done
 fi
 
 wait "$UNIT_PID" || true
@@ -303,9 +336,8 @@ if [[ -z "${NM_CHANGED_FILES:-}" ]]; then
   NM_REFERENCE_ROOT="$REF" "$VPY" parity/compiler/check_routed.py || fail "routed graph parity failed"
 fi
 
-for pair in check_lex:lexer check_parse:parser check_validate:validator check_graph:graph; do
-  gate="${pair%%:*}" label="${pair#*:}"
-  if [[ "$GATES_SKIPPED" -eq 1 ]]; then break; fi
+for gate in "${GATE_RUN[@]+"${GATE_RUN[@]}"}"; do
+  label="$(gate_label "$gate")"
   echo "== compiler gate: parity/compiler/$gate.py"
   cat "$LOGS/$gate.log"
   if [[ "$(cat "$LOGS/$gate.rc")" -ne 0 ]]; then

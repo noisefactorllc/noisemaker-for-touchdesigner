@@ -35,8 +35,28 @@ out vec4 fragColor;
 
 const float TAU = 6.28318530718;
 
-// PCG PRNG - MIT License
-uvec3 pcg(uvec3 v) {
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z;
     v.y += v.z * v.x;
@@ -48,22 +68,61 @@ uvec3 pcg(uvec3 v) {
     return v;
 }
 
-vec2 hash2(vec2 p, float s) {
-    uvec3 v = pcg(uvec3(
-        uint(p.x >= 0.0 ? p.x * 2.0 : -p.x * 2.0 + 1.0),
-        uint(p.y >= 0.0 ? p.y * 2.0 : -p.y * 2.0 + 1.0),
-        uint(s >= 0.0 ? s * 2.0 : -s * 2.0 + 1.0)
-    ));
-    return vec2(v.xy) / float(0xffffffffu);
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
+// PCG PRNG: lattice hashes take integer cell indices so WebGL2 and
+// WebGPU agree bit-for-bit; the fold keeps negative cells unique and
+// the seed enters as exact f32 bits.
+int lattice_fold(int v) {
+    return v >= 0 ? v * 2 : -v * 2 + 1;
+}
+
+vec2 hash2(ivec2 cell, uint seedBits) {
+    uvec3 folded = uvec3(uint(lattice_fold(cell.x)), uint(lattice_fold(cell.y)), seedBits);
+    return vec2(nm_pcg3d(folded).xy) / float(0xffffffffu);
 }
 
 #if LP_BORDER > 0
 vec2 lowPolySite(ivec2 siteCell, float n, float s, float spd) {
     vec2 siteCellF = vec2(siteCell);
-    vec2 offset = hash2(siteCellF, s);
+    vec2 offset = hash2(siteCell, floatBitsToUint(s));
 
     if (spd > 0.0) {
-        vec2 animRand = hash2(siteCellF, s + 100.0);
+        vec2 animRand = hash2(siteCell, floatBitsToUint(s + 100.0));
         float angle = time * TAU + animRand.x * TAU;
         float radius = animRand.y * spd;
         offset = clamp(offset + vec2(cos(angle), sin(angle)) * radius, 0.0, 1.0);
@@ -109,9 +168,9 @@ void nm_main() {
             // primary nearest-site search retains its original per-pixel FP
             // result; lowPolySite() is reused by the border pass below.
             vec2 neighborF = vec2(neighbor);
-            vec2 offset = hash2(neighborF, s);
+            vec2 offset = hash2(neighbor, floatBitsToUint(s));
             if (spd > 0.0) {
-                vec2 animRand = hash2(neighborF, s + 100.0);
+                vec2 animRand = hash2(neighbor, floatBitsToUint(s + 100.0));
                 float angle = time * TAU + animRand.x * TAU;
                 float radius = animRand.y * spd;
                 offset = clamp(offset + vec2(cos(angle), sin(angle)) * radius, 0.0, 1.0);

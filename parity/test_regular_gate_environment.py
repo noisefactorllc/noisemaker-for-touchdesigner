@@ -145,7 +145,7 @@ uv() {
     def test_outer_wrapper_preserves_unit_rc_exit_2(self):
         source = (REPO / 'scripts/test').read_text()
         block = source.split('echo "== unit tests: parity/test_*.py"\n', 1)[1]
-        block = block[:block.index('\nfor pair in ')]
+        block = block[:block.index('\nfor gate in ')]
         with tempfile.TemporaryDirectory() as directory:
             logs = Path(directory)
             (logs / 'unit.log').write_text('shard: bad\n')

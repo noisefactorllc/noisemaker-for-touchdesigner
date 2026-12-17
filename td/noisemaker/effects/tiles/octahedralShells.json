@@ -1,0 +1,76 @@
+{
+  "name": "Octahedral Shells",
+  "namespace": "tiles",
+  "func": "octahedralShells",
+  "starter": true,
+  "tags": [
+    "geometric"
+  ],
+  "description": "Diamond mirrors hang in stacks above a luminous magenta pool. Thin the shells to reveal the small green spheres pulsing inside.",
+  "globals": {
+    "zoom": {
+      "type": "float",
+      "default": 1,
+      "uniform": "zoom",
+      "min": 0.35,
+      "max": 3
+    },
+    "angle": {
+      "type": "float",
+      "default": 0,
+      "uniform": "angle",
+      "min": 0,
+      "max": 1
+    },
+    "phase": {
+      "type": "float",
+      "default": 0,
+      "uniform": "phase",
+      "min": 0,
+      "max": 1
+    },
+    "shape": {
+      "type": "float",
+      "default": 0.5,
+      "uniform": "shape",
+      "min": 0,
+      "max": 1
+    },
+    "relief": {
+      "type": "float",
+      "default": 0.68,
+      "uniform": "relief",
+      "min": 0,
+      "max": 1
+    },
+    "motion": {
+      "type": "float",
+      "default": 0.72,
+      "uniform": "motion",
+      "min": 0,
+      "max": 1
+    },
+    "hue": {
+      "type": "float",
+      "default": 0,
+      "uniform": "hue",
+      "min": 0,
+      "max": 1
+    }
+  },
+  "passes": [
+    {
+      "name": "render",
+      "program": "tileOctahedralShells",
+      "inputs": {},
+      "outputs": {
+        "fragColor": "outputTex"
+      },
+      "blend": false
+    }
+  ],
+  "textures": {},
+  "defaultProgram": "search tiles\n\noctahedralShells().write(o0)\nrender(o0)",
+  "tiling": "exact",
+  "loopLevel": "exact"
+}

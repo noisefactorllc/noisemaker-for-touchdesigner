@@ -54,6 +54,8 @@ def find_relevant_test_modules(changed_files):
         with open(test_file, 'r', encoding='utf-8') as fh:
             content = fh.read()
         for changed in changed_files:
+            if changed.startswith(SHADER_ROOT) and changed.endswith(SHADER_SUFFIXES):
+                continue
             base = os.path.basename(changed)
             tokens = [changed]
             if '.' in base:

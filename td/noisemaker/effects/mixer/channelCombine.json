@@ -2,7 +2,7 @@
   "name": "ChannelCombine",
   "namespace": "mixer",
   "func": "channelCombine",
-  "starter": false,
+  "starter": true,
   "tags": [
     "color"
   ],

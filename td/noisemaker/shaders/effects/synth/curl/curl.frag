@@ -119,23 +119,24 @@ float simplex3D(vec3 v) {
 }
 
 // FBM — loop bound is the compile-time OCTAVES macro so ANGLE fully unrolls
-// and DCE's the unused iterations.
+// and DCE's the unused iterations. Centered octaves with an RMS weight norm
+// keep the summed field's spread constant across octave counts.
 float fbmSimplex3D(vec3 p) {
     float sum = 0.0;
     float amp = 1.0;
     float freq = 1.0;
-    float maxAmp = 0.0;
+    float weightNormAcc = 0.0;
 
     for (int i = 0; i < OCTAVES; i++) {
         float n = simplex3D(p * freq);
 
         sum += n * amp;
-        maxAmp += amp;
+        weightNormAcc += amp * amp;
         freq *= 2.0;
         amp *= 0.5;
     }
 
-    return sum / maxAmp;
+    return sum / sqrt(max(weightNormAcc, 1e-12));
 }
 
 // ============================================================================
@@ -197,9 +198,15 @@ void nm_main() {
     // Center and scale coordinates
     vec2 centered = (uv - 0.5) * vec2(aspect, 1.0);
     vec3 p = vec3(centered * (21.0 - scale), 0.5);
+    // ridges folds the sampling domain, not the field values, so
+    // the ridged variant keeps the unridged value distribution across seeds.
+    vec3 pd = p;
+    if (RIDGES) {
+        pd.xy = floor(p.xy) + (1.0 - abs(2.0 * fract(p.xy) - 1.0));
+    }
 
     // Compute 3D curl noise
-    vec3 curl = curlNoise3D(p);
+    vec3 curl = curlNoise3D(pd);
 
     // Smooth compression to [0, 1] — tanh saturates gracefully, intensity controls curve
     curl = tanh(curl * intensity) * 0.5 + 0.5;
@@ -226,10 +233,6 @@ void nm_main() {
         color = vec3(mag);
     }
 #endif
-
-    if (RIDGES) {
-        color = 1.0 - abs(color * 2.0 - 1.0);
-    }
 
     fragColor = vec4(color, 1.0);
 }

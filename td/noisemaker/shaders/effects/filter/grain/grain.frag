@@ -192,7 +192,7 @@ float sample_value_noise(
         spline_order
     );
 
-    if (speed_value == 0.0 || time_value == 0.0) {
+    if (speed_value == 0.0) {
         return base_value;
     }
 
@@ -206,7 +206,10 @@ float sample_value_noise(
         spline_order
     );
     float scaled_time = periodic_value(time_value, time_field) * speed_value;
-    return periodic_value(scaled_time, base_value);
+    float warped = periodic_value(scaled_time, base_value);
+    float anchor_s = sin(time_value * PI);
+    float anchor = anchor_s * anchor_s;
+    return base_value + (warped - base_value) * anchor;
 }
 
 float sample_grain_noise(
@@ -243,7 +246,7 @@ void nm_main() {
         return;
     }
 
-    float effective_time = pause > 0.5 ? 0.0 : time;
+    float effective_time = pause > 0.5 ? 0.0 : fract(time);
 
     float rs = max(renderScale, 1.0);
     float noise_value = sample_grain_noise(

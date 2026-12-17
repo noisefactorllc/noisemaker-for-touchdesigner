@@ -152,8 +152,28 @@ float getBayer8x8(int x, int y) {
     return 21.0/64.0;
 }
 
-// PCG PRNG
-uvec3 pcg(uvec3 v) {
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z;
     v.y += v.z * v.x;
@@ -165,14 +185,52 @@ uvec3 pcg(uvec3 v) {
     return v;
 }
 
-// Hash function for noise dithering
-float hash(vec2 p) {
-    uvec3 v = pcg(uvec3(
-        uint(p.x >= 0.0 ? p.x * 2.0 : -p.x * 2.0 + 1.0),
-        uint(p.y >= 0.0 ? p.y * 2.0 : -p.y * 2.0 + 1.0),
-        0u
-    ));
-    return float(v.x) / float(0xffffffffu);
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
+// Noise-dither hash: integer lattice cell plus the time offset folded in
+// as exact f32 bits, so WebGL2 and WebGPU agree bit-for-bit; the fold
+// keeps negative cells unique.
+float hash(ivec2 cell, uint phaseBits) {
+    uvec3 folded = uvec3(
+        uint(cell.x >= 0 ? cell.x * 2 : -cell.x * 2 + 1),
+        uint(cell.y >= 0 ? cell.y * 2 : -cell.y * 2 + 1),
+        phaseBits
+    );
+    return float(nm_pcg3d(folded).x) / float(0xffffffffu);
 }
 
 // Dot pattern dithering
@@ -222,8 +280,9 @@ float getDitherThreshold(vec2 pixelCoord, int type, float scale) {
         // Crosshatch pattern with 8-pixel base
         return crosshatchPattern(pixelCoord, 1.0 / (8.0 * scale));
     } else if (type == DITHER_NOISE) {
-        // Noise pattern: scale determines block size
-        return hash(scaledCoord + time * 0.001);
+        // Wrap before scaling to preserve the hash bits within the loop.
+        float phase = fract(time);
+        return hash(ivec2(scaledCoord), floatBitsToUint(phase * 0.001));
     }
     
     return 0.5;
@@ -493,7 +552,7 @@ float fsScale() {
 // Lanes 0..FS_ERR_W-1 seed the incoming error row; higher lanes seed each
 // scan row's right-flowing error.
 vec3 fsSeedNoise(ivec2 blockOrigin, int lane) {
-    uvec3 v = pcg(uvec3(uint(blockOrigin.x + 1), uint(blockOrigin.y + 1), uint(lane + 1)));
+    uvec3 v = nm_pcg3d(uvec3(uint(blockOrigin.x + 1), uint(blockOrigin.y + 1), uint(lane + 1)));
     return vec3(v) / float(0xffffffffu) - 0.5;
 }
 
@@ -512,7 +571,7 @@ vec3 errorDiffusion(vec2 globalCoord, float cellSize, ivec2 texSize) {
     int ly = cell.y - blockOrigin.y;
 
     // Per-block scan-start jitter
-    uvec3 jitterHash = pcg(uvec3(uint(blockOrigin.x + 1), uint(blockOrigin.y + 1), 0x517cc1b7u));
+    uvec3 jitterHash = nm_pcg3d(uvec3(uint(blockOrigin.x + 1), uint(blockOrigin.y + 1), 0x517cc1b7u));
     int apronX = FS_APRON_MIN + int(jitterHash.x % uint(FS_APRON_MAX - FS_APRON_MIN + 1));
     int apronY = FS_APRON_MIN + int(jitterHash.y % uint(FS_APRON_MAX - FS_APRON_MIN + 1));
 

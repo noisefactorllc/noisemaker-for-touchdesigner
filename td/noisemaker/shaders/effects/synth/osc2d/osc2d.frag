@@ -16,15 +16,82 @@ out vec4 fragColor;
 const float PI = 3.141592653589793;
 const float TAU = 6.283185307179586;
 
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
 // Simple 1D hash for noise
-float hash11(float p, float s) {
-    p = fract(p * 234.34 + s * 0.7183);
-    p += p * (p + 34.23);
-    return fract(p * p);
+float hash11(int p, int s) {
+    return nm_hash_to_unorm(nm_hash_uvec2(uvec2(uint(p), uint(s))));
 }
 
 // Value noise 1D - tiles at integer frequency boundaries
-float tilingNoise1D(float x, float freq, float s) {
+float tilingNoise1D(float x, float freq, int s) {
     // x is in [0, 1] range, scale by frequency
     float p = x * freq;
     float i = floor(p);
@@ -35,8 +102,8 @@ float tilingNoise1D(float x, float freq, float s) {
     float i0 = mod(i, freq);
     float i1 = mod(i + 1.0, freq);
     
-    float a = hash11(i0, s);
-    float b = hash11(i1, s);
+    float a = hash11(int(i0), s);
+    float b = hash11(int(i1), s);
     
     return mix(a, b, f);
 }
@@ -133,8 +200,8 @@ void nm_main() {
         float scrolledPos = fract(spatialPos + scrollOffset);
         
         // Same computation as noise2d at t=0
-        float timeNoise = tilingNoise1D(scrolledPos, freq, float(seed) + 12345.0);
-        float valueNoise = tilingNoise1D(scrolledPos, freq, float(seed));
+        float timeNoise = tilingNoise1D(scrolledPos, freq, seed + 12345);
+        float valueNoise = tilingNoise1D(scrolledPos, freq, seed);
         float scaledTime = periodicValue(0.0, timeNoise) * speed;
         val = periodicValue(scaledTime, valueNoise);
     } else {
@@ -143,8 +210,8 @@ void nm_main() {
         //         result = periodic_value(scaled_time, value_noise)
         
         // Get noise values at this spatial position (same sampling as noise1d)
-        float timeNoise = tilingNoise1D(spatialPos, freq, float(seed) + 12345.0);
-        float valueNoise = tilingNoise1D(spatialPos, freq, float(seed));
+        float timeNoise = tilingNoise1D(spatialPos, freq, seed + 12345);
+        float valueNoise = tilingNoise1D(spatialPos, freq, seed);
         
         // Two-stage periodic: time -> periodic -> scale -> periodic
         float scaledTime = periodicValue(time, timeNoise) * speed;

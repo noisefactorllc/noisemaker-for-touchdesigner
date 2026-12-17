@@ -30,8 +30,28 @@ vec2 freq_for_shape(float freq, float w, float h) {
     return vec2(freq * h / w, freq);
 }
 
-// PCG PRNG
-uvec3 pcg(uvec3 v) {
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z;
     v.y += v.z * v.x;
@@ -43,14 +63,57 @@ uvec3 pcg(uvec3 v) {
     return v;
 }
 
-float hash21(vec2 p) {
-    uvec3 v = pcg(uvec3(floatBitsToUint(p.x), floatBitsToUint(p.y), 0u));
-    return float(v.x) / float(0xffffffffu);
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
 }
 
-float hash31(vec3 p) {
-    uvec3 v = pcg(uvec3(floatBitsToUint(p.x), floatBitsToUint(p.y), floatBitsToUint(p.z)));
-    return float(v.x) / float(0xffffffffu);
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+
+// PCG PRNG: lattice hashes take integer cell indices so WebGL2 and
+// WebGPU agree bit-for-bit; the fold keeps negative cells unique and
+// the seed enters as exact f32 bits.
+int lattice_fold(int v) {
+    return v >= 0 ? v * 2 : -v * 2 + 1;
+}
+
+float hash21(ivec2 cell) {
+    uvec3 folded = uvec3(uint(lattice_fold(cell.x)), uint(lattice_fold(cell.y)), 0u);
+    return float(nm_pcg3d(folded).x) / float(0xffffffffu);
+}
+
+float hash31(ivec2 cell, uint seedBits) {
+    uvec3 folded = uvec3(uint(lattice_fold(cell.x)), uint(lattice_fold(cell.y)), seedBits);
+    return float(nm_pcg3d(folded).x) / float(0xffffffffu);
 }
 
 float fade(float t) {
@@ -58,12 +121,14 @@ float fade(float t) {
 }
 
 float value_noise(vec2 coord, float s) {
-    vec2 cell = floor(coord);
+    vec2 cellf = floor(coord);
     vec2 f = fract(coord);
-    float tl = hash31(vec3(cell, s));
-    float tr = hash31(vec3(cell + vec2(1.0, 0.0), s));
-    float bl = hash31(vec3(cell + vec2(0.0, 1.0), s));
-    float br = hash31(vec3(cell + vec2(1.0, 1.0), s));
+    ivec2 cell = ivec2(cellf);
+    uint seedBits = floatBitsToUint(s);
+    float tl = hash31(cell, seedBits);
+    float tr = hash31(cell + ivec2(1, 0), seedBits);
+    float bl = hash31(cell + ivec2(0, 1), seedBits);
+    float br = hash31(cell + ivec2(1, 1), seedBits);
     vec2 st = vec2(fade(f.x), fade(f.y));
     return mix(mix(tl, tr, st.x), mix(bl, br, st.x), st.y);
 }
@@ -157,13 +222,13 @@ void nm_main() {
 
     // Speck overlay: dropout + exponential noise, refracted
     vec2 freq_specks = fullResolution * 0.1;
-    float dropout = hash21(globalUV * fullResolution + vec2(s + 37.0, s * 1.37)) < 0.4 ? 1.0 : 0.0;
+    float dropout = hash21(ivec2(floor(globalUV * fullResolution + vec2(s + 37.0, s * 1.37)))) < 0.4 ? 1.0 : 0.0;
     float specks_field = refracted_exponential(globalUV, freq_specks, px, 0.25, s + 71.0) * dropout;
     float trimmed = clamp01((specks_field - 0.3) / 0.7);
     float specks = 1.0 - sqrt(trimmed);
 
     // Sparse noise
-    float sparse_mask = hash21(globalUV * fullResolution + vec2(s + 113.0, s + 171.0)) < 0.25 ? 1.0 : 0.0;
+    float sparse_mask = hash21(ivec2(floor(globalUV * fullResolution + vec2(s + 113.0, s + 171.0)))) < 0.25 ? 1.0 : 0.0;
     float sparse_noise = exponential_noise(globalUV, fullResolution, s + 131.0) * sparse_mask;
 
     // Combine
