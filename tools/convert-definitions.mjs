@@ -105,7 +105,7 @@ function projectPass (pass) {
   const out = { name: pass.name, program: pass.program }
   out.inputs = pass.inputs || {}
   if (pass.uniforms !== undefined) out.uniforms = pass.uniforms
-  out.outputs = pass.outputs || {}
+  if (pass.outputs !== undefined) out.outputs = pass.outputs
   // Execution modifiers (mostly used by agent/compute effects).
   if (pass.drawMode !== undefined) out.drawMode = pass.drawMode
   if (pass.drawBuffers !== undefined) out.drawBuffers = pass.drawBuffers
@@ -116,6 +116,10 @@ function projectPass (pass) {
   if (pass.clear !== undefined) out.clear = pass.clear
   if (pass.type !== undefined) out.type = pass.type
   if (pass.entryPoint !== undefined) out.entryPoint = pass.entryPoint
+  if (pass.viewport !== undefined) out.viewport = pass.viewport
+  if (pass.workgroups !== undefined) out.workgroups = pass.workgroups
+  if (pass.storageBuffers !== undefined) out.storageBuffers = pass.storageBuffers
+  if (pass.storageTextures !== undefined) out.storageTextures = pass.storageTextures
   // Per-pass runIf/skipIf gating (reference Pipeline.shouldSkipPass). Reference 0ed489ec now
   // DOES serialize this onto the compiled graph pass (expander.js's `conditions: passDef.conditions`),
   // so it flows through both the graph diff AND the TD backend's build-time pass-emission gate.
@@ -283,6 +287,16 @@ async function main () {
   const effectsDir = join(referenceDir, 'shaders', 'effects')
   const entries = join(referenceDir, 'shaders/src/lang/migration-entries.js')
   const migration = existsSync(entries) ? await import(pathToFileURL(entries)) : null
+  let validateEffectDefinition = null
+  const validatorPath = join(referenceDir, 'shaders', 'src', 'runtime', 'effect-validator.js')
+  if (existsSync(validatorPath)) {
+    try {
+      const validatorMod = await import(pathToFileURL(validatorPath).href)
+      validateEffectDefinition = validatorMod.validateEffectDefinition || null
+    } catch (err) {
+      process.stderr.write(`[convert] WARNING: failed to load effect-validator.js: ${err?.message || err}\n`)
+    }
+  }
   const outDir = process.env.NM_OUT_DIR
     ? resolve(process.env.NM_OUT_DIR)
     : resolve(__dirname, '..', 'td', 'noisemaker', 'effects')
@@ -318,6 +332,25 @@ async function main () {
       failed++
       errors.push(`${namespace}/${name}: no default export`)
       continue
+    }
+    if (validateEffectDefinition) {
+      if (!instance.namespace) instance.namespace = namespace
+      let target = instance
+      if (instance.format === 'noisemaker-portable-effect') {
+        const { format: _f, version: _v, starter: _s, capabilities: _c, includes: _i, ...rest } = instance
+        if (rest.passes && !Array.isArray(rest.passes) && typeof rest.passes === 'object') {
+          rest.passes = Object.entries(rest.passes).map(([pName, pass]) =>
+            (pass && typeof pass === 'object' && pass.name === undefined ? { name: pName, ...pass } : pass)
+          )
+        }
+        target = rest
+      }
+      const valErrors = validateEffectDefinition(target)
+      if (valErrors.length > 0) {
+        failed++
+        errors.push(`${namespace}/${name}: validation failure — ${valErrors.join('; ')}`)
+        continue
+      }
     }
     const func = instance.func || name
     const def = convertEffect(instance, namespace, name, manifest, migration)

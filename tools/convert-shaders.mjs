@@ -47,12 +47,33 @@ import { fileURLToPath } from 'node:url'
 import { referenceRoot } from './reference-root.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const REFERENCE_ROOT = referenceRoot()
-const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
-const SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
-const OUT_DIR = process.env.NM_OUT_DIR
-  ? resolve(process.env.NM_OUT_DIR)
-  : resolve(__dirname, '..', 'td', 'noisemaker', 'shaders', 'effects')
+let REFERENCE_ROOT = ''
+let EFFECTS_DIR = ''
+let SHARED_DIR = ''
+let OUT_DIR = ''
+
+function parseCliArgs (argv) {
+  let dryRun = false
+  let flipY = false
+  const positional = []
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg === '--flip-y') {
+      flipY = true
+    } else if (arg.startsWith('-')) {
+      process.stderr.write(`[shaders] unknown option: ${arg}\n`)
+      process.exit(2)
+    } else {
+      positional.push(arg)
+    }
+  }
+  if (positional.length > 1) {
+    process.stderr.write(`[shaders] unexpected extra argument: ${positional[1]}\n`)
+    process.exit(2)
+  }
+  return { dryRun, flipY, filter: positional[0] || null }
+}
 
 const SHARED_INCLUDE_TARGET_RE = /^shared\/([A-Za-z0-9_-]+\.glsl)$/
 const MAX_INCLUDE_DEPTH = 8
@@ -600,10 +621,13 @@ function writeMaterials (filter, dryRun) {
 }
 
 function main () {
-  const argv = process.argv.slice(2)
-  const dryRun = argv.includes('--dry-run')
-  const flipY = argv.includes('--flip-y')
-  const filter = argv.find(a => !a.startsWith('--')) || null
+  const { dryRun, flipY, filter } = parseCliArgs(process.argv.slice(2))
+  REFERENCE_ROOT = referenceRoot()
+  EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+  SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
+  OUT_DIR = process.env.NM_OUT_DIR
+    ? resolve(process.env.NM_OUT_DIR)
+    : resolve(__dirname, '..', 'td', 'noisemaker', 'shaders', 'effects')
 
   writeMaterials(filter, dryRun)
   let written = 0, flagged = 0, failed = 0, programs = 0
