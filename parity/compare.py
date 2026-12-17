@@ -87,10 +87,17 @@ def main() -> int:
     parser.add_argument("--ssim-min", type=float, default=0.98,
                         help="Minimum acceptable global SSIM (default 0.98)")
     parser.add_argument("--expect-pixel", action="append", default=[], metavar="X,Y:R,G,B",
-                        help="The golden's pixel at X,Y must sit within the tolerance of R,G,B "
+                        help="Both images' pixels at X,Y must sit within the tolerance of R,G,B "
                              "(8-bit units; repeatable)")
+    parser.add_argument("--expect-size", metavar="WIDTHxHEIGHT",
+                        help="Both images must have these frame dimensions")
     parser.add_argument("--report", type=Path, default=None, help="Write JSON report here")
     args = parser.parse_args()
+    expected_size = None
+    if args.expect_size is not None:
+        if not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", args.expect_size):
+            parser.error("--expect-size must be WIDTHxHEIGHT with positive dimensions")
+        expected_size = tuple(map(int, args.expect_size.split("x")))
 
     if not args.golden.exists():
         print(f"error: golden not found: {args.golden}", file=sys.stderr)
@@ -120,6 +127,20 @@ def main() -> int:
             }, indent=2) + "\n")
         return 1
 
+    if expected_size is not None and (a.shape[1], a.shape[0]) != expected_size:
+        print(f"error: expected frame {args.expect_size}, got {a.shape[1]}x{a.shape[0]}",
+              file=sys.stderr)
+        if args.report:
+            args.report.write_text(json.dumps({
+                "name": args.name or args.golden.stem,
+                "passed": False,
+                "error": "unexpected_size",
+                "expected_size": list(expected_size),
+                "golden_shape": list(a.shape),
+                "candidate_shape": list(b.shape),
+            }, indent=2) + "\n")
+        return 1
+
     max_diff = max_abs_diff(a, b)
     mean_diff = mean_abs_diff(a, b)
     ssim = global_ssim(a, b)
@@ -132,9 +153,12 @@ def main() -> int:
                   file=sys.stderr)
             return 2
         observed = tuple(int(round(v * 255)) for v in a[y, x, :3])
-        diffs = [abs(o - e) for o, e in zip(observed, expected)]
+        candidate_observed = tuple(int(round(v * 255)) for v in b[y, x, :3])
+        diffs = [abs(o - e) for values in (observed, candidate_observed)
+                 for o, e in zip(values, expected)]
         expected_pixels.append({
             "x": x, "y": y, "expected": list(expected), "observed": list(observed),
+            "candidate_observed": list(candidate_observed),
             "passed": max(diffs) <= args.tolerance,
         })
     pixel_failures = [p for p in expected_pixels if not p["passed"]]
@@ -156,8 +180,10 @@ def main() -> int:
     }
 
     for p in pixel_failures:
-        print(f"[FAIL] {report['name']}: golden pixel {p['x']},{p['y']} is "
-              f"{','.join(map(str, p['observed']))}, expected {','.join(map(str, p['expected']))} "
+        print(f"[FAIL] {report['name']}: pixel {p['x']},{p['y']} is "
+              f"golden {','.join(map(str, p['observed']))}, "
+              f"candidate {','.join(map(str, p['candidate_observed']))}, "
+              f"expected {','.join(map(str, p['expected']))} "
               f"within {args.tolerance}")
 
     status = "PASS" if passed else "FAIL"

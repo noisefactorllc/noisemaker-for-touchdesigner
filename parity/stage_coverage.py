@@ -55,7 +55,7 @@ EDGE_TIE_CASES = {
     'heightmap3d_landscape': {
         'size': '257x129',
         'pixel': (128, 82),
-        'shows': (179, 205, 168),
+        'shows': (181, 205, 168),
     },
 }
 # Programs excluded from the canonical sweep. Every in-repo program is graded: the agent and 3D

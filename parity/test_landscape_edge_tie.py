@@ -14,15 +14,18 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / "td"))
 
 import stage_coverage  # noqa: E402
+from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 
 COMPARE = REPO / "parity" / "compare.py"
 SWEEP = REPO / "parity" / "sweep.sh"
 CASE = "heightmap3d_landscape"
 FRAME = (257, 129)
 PIXEL = (128, 82)
-SHOWS = (179, 205, 168)
+SHOWS = (181, 205, 168)
 
 
 def frame_with(pixel, value, size=FRAME, elsewhere=0):
@@ -40,29 +43,41 @@ def write_png(path, array):
     Image.fromarray(array, "RGBA").save(path)
 
 
-def run_compare(temp, golden_value, candidate_value=SHOWS, pin="128,82:179,205,168", name=CASE):
+def run_compare(temp, golden_value, candidate_value=SHOWS, pin="128,82:181,205,168", name=CASE,
+                size=FRAME, expected_size=None):
     golden = Path(temp) / "golden.png"
     candidate = Path(temp) / "candidate.png"
     report = Path(temp) / "report.json"
-    write_png(golden, frame_with(PIXEL, golden_value))
-    write_png(candidate, frame_with(PIXEL, candidate_value))
+    write_png(golden, frame_with(PIXEL, golden_value, size=size))
+    write_png(candidate, frame_with(PIXEL, candidate_value, size=size))
     cmd = [sys.executable, str(COMPARE), str(golden), str(candidate),
            "--name", name, "--tolerance", "2.001", "--ssim-min", "0.98",
            "--report", str(report)]
     if pin is not None:
         cmd += ["--expect-pixel", pin]
+    if expected_size is not None:
+        cmd += ["--expect-size", expected_size]
     r = subprocess.run(cmd, capture_output=True, text=True)
     report_data = json.loads(report.read_text()) if report.exists() else None
     return r, report_data
 
 
 class LandscapeEdgeTieTests(unittest.TestCase):
+    def test_the_fixture_renders_the_upstream_volume_size(self):
+        graph = compile_graph((HERE / "programs" / (CASE + ".dsl")).read_text(),
+                              EffectRegistry.load_from_directory())
+        passes = [p for p in graph["passes"] if p.get("func") == "heightmap3d"]
+        self.assertTrue(passes)
+        for pass_ in passes:
+            parameter = pass_["scopedParams"]["volumeSize"]
+            self.assertEqual(128, pass_["uniforms"][parameter])
+
     def test_the_edge_tie_case_is_the_upstream_measurement(self):
         self.assertEqual(
             {CASE: {"size": "257x129", "pixel": PIXEL, "shows": SHOWS}},
             stage_coverage.EDGE_TIE_CASES)
         self.assertEqual(
-            "%s 257x129 128,82:179,205,168" % CASE,
+            "%s 257x129 128,82:181,205,168" % CASE,
             subprocess.run([sys.executable, str(HERE / "stage_coverage.py"), "--edge-tie-cases"],
                            capture_output=True, text=True, check=True).stdout.strip())
 
@@ -92,6 +107,34 @@ class LandscapeEdgeTieTests(unittest.TestCase):
     def test_the_pin_rejects_a_value_beyond_two_steps(self):
         r, _ = run_compare(tempfile.mkdtemp(), tuple(v + 3 for v in SHOWS))
         self.assertEqual(1, r.returncode)
+
+    def test_candidate_outside_the_absolute_band_fails_when_close_to_golden(self):
+        for golden, candidate in (((179, 205, 168), (178, 205, 168)),
+                                  ((183, 205, 168), (184, 205, 168))):
+            with self.subTest(candidate=candidate):
+                r, report = run_compare(tempfile.mkdtemp(), golden, candidate)
+                self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+                self.assertFalse(report["expected_pixels"][0]["passed"])
+                self.assertFalse(report["passed"])
+
+    def test_candidate_on_either_absolute_boundary_passes(self):
+        for candidate in ((179, 203, 166), (183, 207, 170)):
+            with self.subTest(candidate=candidate):
+                r, report = run_compare(tempfile.mkdtemp(), SHOWS, candidate)
+                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+                self.assertTrue(report["passed"])
+
+    def test_matching_wrong_frame_dimensions_fail(self):
+        r, report = run_compare(tempfile.mkdtemp(), SHOWS, size=(256, 256),
+                                expected_size="257x129")
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertFalse(report["passed"])
+        self.assertEqual("unexpected_size", report["error"])
+
+    def test_expected_frame_dimensions_pass(self):
+        r, report = run_compare(tempfile.mkdtemp(), SHOWS, expected_size="257x129")
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertTrue(report["passed"])
 
     def test_a_pin_outside_the_frame_is_bad_input(self):
         r, _ = run_compare(tempfile.mkdtemp(), SHOWS, pin="999,0:1,2,3")

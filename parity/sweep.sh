@@ -221,7 +221,7 @@ for name in $SET; do
   tie_args=()
   tie_grading_spec="$(edge_tie_spec "$name")"
   if [ -n "$tie_grading_spec" ]; then
-    tie_args=(--expect-pixel "${tie_grading_spec#* }")
+    tie_args=(--expect-size "${tie_grading_spec%% *}" --expect-pixel "${tie_grading_spec#* }")
   fi
   if "$PY" "$REPO/parity/compare.py" "$OUT/$name.golden.png" "$OUT/$name.candidate.png" \
        --name "$name" --tolerance "$TOL" --ssim-min "$SSIM" --report "$report" \
