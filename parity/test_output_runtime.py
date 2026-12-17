@@ -946,5 +946,234 @@ class PipelineAndRendererTests(unittest.TestCase):
         self.assertEqual(manager._registrations, [])
 
 
+class ReentrancyGuardTests(unittest.TestCase):
+    """Re-entrancy guards for FrameExportQueue epochs and SinkManager snapshots."""
+
+    def test_frame_export_configure_reentrant_close_and_reconfigure(self):
+        # 1. close() from create_slot(0) must destroy the newly returned slot and not dereference None.
+        destroyed0 = []
+        queue0 = None
+
+        class CloseOnFirstSlotAdapter(FakeAdapter):
+            def create_slot(self, index, descriptor):
+                slot = f"slot{index}"
+                if index == 0:
+                    queue0.close()
+                return slot
+
+            def destroy_slot(self, slot):
+                destroyed0.append(slot)
+
+        queue0 = FrameExportQueue(CloseOnFirstSlotAdapter(), slots=2)
+        queue0.configure({"width": 16})
+        self.assertTrue(queue0._closed)
+        self.assertFalse(queue0._configured)
+        self.assertEqual(destroyed0, ["slot0"])
+
+        # 2. close() on the last slot must destroy all slots and leave _configured == False.
+        destroyed_last = []
+        queue_last = None
+
+        class CloseOnLastSlotAdapter(FakeAdapter):
+            def create_slot(self, index, descriptor):
+                slot = f"slot{index}"
+                if index == 1:
+                    queue_last.close()
+                return slot
+
+            def destroy_slot(self, slot):
+                destroyed_last.append(slot)
+
+        queue_last = FrameExportQueue(CloseOnLastSlotAdapter(), slots=2)
+        queue_last.configure({"width": 16})
+        self.assertTrue(queue_last._closed)
+        self.assertFalse(queue_last._configured)
+        self.assertEqual(destroyed_last, ["slot0", "slot1"])
+
+        # 3. re-entrant configure() inside create_slot(0) must destroy the stale outer slot.
+        destroyed_re = []
+        queue_re = None
+        entered = [False]
+
+        class ReconfigOnCreateAdapter(FakeAdapter):
+            def create_slot(self, index, descriptor):
+                slot = f"w{descriptor['width']}_s{index}"
+                if not entered[0] and index == 0:
+                    entered[0] = True
+                    queue_re.configure({"width": 32})
+                return slot
+
+            def destroy_slot(self, slot):
+                destroyed_re.append(slot)
+
+        queue_re = FrameExportQueue(ReconfigOnCreateAdapter(), slots=2)
+        queue_re.configure({"width": 16})
+        self.assertTrue(queue_re._configured)
+        self.assertEqual([r["adapter_slot"] for r in queue_re._slots], ["w32_s0", "w32_s1"])
+        self.assertEqual(destroyed_re, ["w16_s0"])
+
+    def test_frame_export_enqueue_reentrant_close_and_reconfigure(self):
+        # 1. close() inside begin() must return False without counting accepted.
+        queue_close = None
+
+        class CloseOnBeginAdapter(FakeAdapter):
+            def begin(self, slot, texture, timestamp):
+                queue_close.close()
+
+        queue_close = FrameExportQueue(CloseOnBeginAdapter(), slots=2)
+        queue_close.configure({"width": 16})
+        enq = queue_close.enqueue("tex0", 1.0, lambda *a: None)
+        self.assertFalse(enq)
+        self.assertTrue(queue_close._closed)
+        self.assertEqual(queue_close.stats["accepted"], 0)
+
+        # 2. re-entrant configure() + enqueue() inside begin() before raising must not clobber new slot 0.
+        queue_re = None
+        reentered = [False]
+
+        class ReconfigThenFailBeginAdapter(FakeAdapter):
+            def create_slot(self, index, descriptor):
+                return {"id": f"w{descriptor['width']}_s{index}", "ready": False}
+
+            def begin(self, slot, texture, timestamp):
+                if not reentered[0]:
+                    reentered[0] = True
+                    queue_re.configure({"width": 32})
+                    ok = queue_re.enqueue("new_tex", 2.0, lambda *a: None)
+                    assert ok is True
+                    raise RuntimeError("stale begin failed")
+                slot["texture"] = texture
+
+        queue_re = FrameExportQueue(ReconfigThenFailBeginAdapter(), slots=2)
+        queue_re.configure({"width": 16})
+        enq = queue_re.enqueue("old_tex", 1.0, lambda *a: None)
+        self.assertFalse(enq)
+        self.assertTrue(queue_re._slots[0]["pending"])
+        self.assertEqual(queue_re._slots[0]["texture"], "new_tex")
+        self.assertEqual(queue_re.stats, {"accepted": 1, "dropped": 0, "completed": 0, "failed": 0})
+
+    def test_frame_export_poll_stops_immediately_on_reentrant_configure_or_close(self):
+        polled = []
+        received = []
+        queue = None
+
+        class PollReconfigAdapter(FakeAdapter):
+            def create_slot(self, index, descriptor):
+                return {"id": f"s{index}_w{descriptor['width']}", "ready": True, "texture": None}
+
+            def begin(self, slot, texture, timestamp):
+                slot["texture"] = texture
+
+            def poll(self, slot):
+                polled.append(slot["id"])
+                return slot["ready"]
+
+            def read(self, slot):
+                return f"frame_{slot['id']}"
+
+        queue = FrameExportQueue(PollReconfigAdapter(), slots=2)
+        queue.configure({"width": 16})
+
+        def on_old_frame(frame, ts, ctx):
+            received.append(("old", frame))
+            queue.configure({"width": 32})
+            queue.enqueue("new_a", 3.0, lambda f, t, c: received.append(("new1", f)))
+            queue.enqueue("new_b", 4.0, lambda f, t, c: received.append(("new2", f)))
+
+        queue.enqueue("old_a", 1.0, on_old_frame)
+        queue.enqueue("old_b", 2.0, lambda f, t, c: received.append(("old2", f)))
+        queue.poll()
+
+        # Outer poll must stop right after on_old_frame reconfigured; new epoch slots stay unpolled.
+        self.assertEqual(polled, ["s0_w16"])
+        self.assertEqual(received, [("old", "frame_s0_w16")])
+        self.assertTrue(queue._slots[0]["pending"])
+        self.assertTrue(queue._slots[1]["pending"])
+
+        # Subsequent poll drains the new epoch cleanly in order.
+        queue.poll()
+        self.assertEqual(polled, ["s0_w16", "s0_w32", "s1_w32"])
+        self.assertEqual(received, [
+            ("old", "frame_s0_w16"),
+            ("new1", "frame_s0_w32"),
+            ("new2", "frame_s1_w32"),
+        ])
+
+    def test_sink_manager_snapshots_registrations_across_submit_configure_and_defer(self):
+        # 1. add() during submit() must not deliver the already in-flight frame to the new sink.
+        m_sub = SinkManager()
+        s3 = RecordingSink()
+
+        class AddOnSubmitSink(RecordingSink):
+            def submit(self, texture, timestamp):
+                m_sub.add(s3)
+                return super().submit(texture, timestamp)
+
+        s1 = AddOnSubmitSink()
+        s2 = RecordingSink()
+        m_sub.add(s1)
+        m_sub.add(s2)
+        m_sub.submit("f1", 1.0)
+        self.assertEqual(len(s1.submissions), 1)
+        self.assertEqual(len(s2.submissions), 1)
+        self.assertEqual(len(s3.submissions), 0)
+        m_sub.submit("f2", 2.0)
+        self.assertEqual(len(s3.submissions), 1)
+
+        # 2. add() during configure() must configure the added sink once (not twice).
+        m_cfg = SinkManager()
+        c3 = RecordingSink()
+
+        class AddOnConfigureSink(RecordingSink):
+            def configure(self, descriptor):
+                super().configure(descriptor)
+                m_cfg.add(c3)
+
+        c1 = AddOnConfigureSink()
+        c2 = RecordingSink()
+        m_cfg.add(c1)
+        m_cfg.add(c2)
+        m_cfg.configure({"width": 16})
+        self.assertEqual(len(c1.configurations), 1)
+        self.assertEqual(len(c2.configurations), 1)
+        self.assertEqual(len(c3.configurations), 1)
+
+        # 3. add() during should_defer_render() must not probe the newly added sink in the same call.
+        m_def = SinkManager()
+        d_new = DeferringSink(defer=True)
+
+        class AddOnDeferSink:
+            def configure(self, descriptor):
+                pass
+
+            def submit(self, texture, timestamp):
+                return True
+
+            def close(self, options=None):
+                pass
+
+            def defer_render(self):
+                m_def.add(d_new)
+                return False
+
+        m_def.add(AddOnDeferSink())
+        self.assertFalse(m_def.should_defer_render())
+        self.assertTrue(m_def.should_defer_render())
+
+        # 4. close() during submit() and should_defer_render() halts iteration cleanly.
+        m_close = SinkManager()
+        after = RecordingSink()
+
+        class CloseOnSubmitSink(RecordingSink):
+            def submit(self, texture, timestamp):
+                m_close.close()
+                return True
+
+        m_close.add(CloseOnSubmitSink())
+        m_close.add(after)
+        m_close.submit("f", 1.0)
+        self.assertEqual(after.submissions, [])
+
+
 if __name__ == "__main__":
     unittest.main()

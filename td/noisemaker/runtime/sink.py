@@ -56,6 +56,7 @@ class SinkManager:
         self._descriptor = _EMPTY_DESCRIPTOR
         self._configured = False
         self._closed = False
+        self._config_generation = 0
         self._iteration_depth = 0
         self._has_tombstones = False
 
@@ -149,11 +150,15 @@ class SinkManager:
     def configure(self, descriptor=None):
         if self._closed:
             return
+        self._config_generation += 1
+        generation = self._config_generation
         self._descriptor = _EMPTY_DESCRIPTOR if descriptor is None else descriptor
         self._configured = True
         self._iteration_depth += 1
         try:
-            for registration in self._registrations:
+            for registration in list(self._registrations):
+                if self._closed or self._config_generation != generation:
+                    break
                 if not registration["active"]:
                     continue
                 sink = registration["sink"]
@@ -172,7 +177,9 @@ class SinkManager:
             return
         self._iteration_depth += 1
         try:
-            for registration in self._registrations:
+            for registration in list(self._registrations):
+                if self._closed:
+                    break
                 if not registration["active"]:
                     continue
                 sink = registration["sink"]
@@ -197,7 +204,9 @@ class SinkManager:
             return False
         self._iteration_depth += 1
         try:
-            for registration in self._registrations:
+            for registration in list(self._registrations):
+                if self._closed:
+                    return False
                 if not registration["active"]:
                     continue
                 sink = registration["sink"]

@@ -21,6 +21,8 @@ class FrameExportQueue:
         self._slots = [self._new_record() for _ in range(slots)]
         self._configured = False
         self._closed = False
+        self._backend_lost = False
+        self._configuration_epoch = 0
         self.stats = {"accepted": 0, "dropped": 0, "completed": 0, "failed": 0}
 
     @staticmethod
@@ -43,19 +45,35 @@ class FrameExportQueue:
     def configure(self, descriptor):
         if self._closed:
             return
-        destroy_error = self._destroy_slots()
+        self._configuration_epoch += 1
+        epoch = self._configuration_epoch
+        adapter = self.adapter
         self._configured = False
+        destroy_error = self._destroy_slots(adapter, epoch)
         if destroy_error is not None:
             raise destroy_error
+        if self._closed or self._configuration_epoch != epoch:
+            return
         try:
             for index, record in enumerate(self._slots):
-                record["adapter_slot"] = self.adapter.create_slot(index, descriptor)
+                adapter_slot = adapter.create_slot(index, descriptor)
+                if self._closed or self._configuration_epoch != epoch:
+                    if not self._backend_lost:
+                        try:
+                            adapter.destroy_slot(adapter_slot)
+                        except Exception as cleanup_error:
+                            self._report(cleanup_error)
+                    return
+                record["adapter_slot"] = adapter_slot
                 record["created"] = True
         except Exception:
-            cleanup_error = self._destroy_slots()
-            if cleanup_error is not None:
-                self._report(cleanup_error)
+            if not self._closed and self._configuration_epoch == epoch:
+                cleanup_error = self._destroy_slots(adapter, epoch)
+                if cleanup_error is not None:
+                    self._report(cleanup_error)
             raise
+        if self._closed or self._configuration_epoch != epoch:
+            return
         self._configured = True
 
     def enqueue(self, texture, timestamp, on_frame, context=None):
@@ -69,6 +87,8 @@ class FrameExportQueue:
             self.stats["dropped"] += 1
             return False
 
+        epoch = self._configuration_epoch
+        adapter = self.adapter
         record.update({
             "pending": True,
             "texture": texture,
@@ -77,11 +97,15 @@ class FrameExportQueue:
             "context": context,
         })
         try:
-            self.adapter.begin(record["adapter_slot"], texture, timestamp)
+            adapter.begin(record["adapter_slot"], texture, timestamp)
         except Exception as error:
+            if self._closed or self._configuration_epoch != epoch:
+                return False
             self._release(record)
             self.stats["failed"] += 1
             self._report(error)
+            return False
+        if self._closed or not self._configured or self._configuration_epoch != epoch:
             return False
         self.stats["accepted"] += 1
         return True
@@ -89,20 +113,30 @@ class FrameExportQueue:
     def poll(self):
         if not self._configured or self._closed:
             return
+        epoch = self._configuration_epoch
+        adapter = self.adapter
         for record in self._slots:
+            if self._closed or self._configuration_epoch != epoch:
+                return
             if not record["pending"]:
                 continue
             try:
-                ready = self.adapter.poll(record["adapter_slot"])
+                ready = adapter.poll(record["adapter_slot"])
+                if self._closed or self._configuration_epoch != epoch:
+                    return
                 if ready is False:
                     continue
                 if ready is not True:
                     raise TypeError("Frame export adapter poll must return a boolean")
-                frame = self.adapter.read(record["adapter_slot"])
+                frame = adapter.read(record["adapter_slot"])
+                if self._closed or self._configuration_epoch != epoch:
+                    return
                 timestamp = record["timestamp"]
                 on_frame = record["on_frame"]
                 context = record["context"]
             except Exception as error:
+                if self._closed or self._configuration_epoch != epoch:
+                    return
                 self._release(record)
                 self.stats["failed"] += 1
                 self._report(error)
@@ -115,21 +149,25 @@ class FrameExportQueue:
             except Exception as error:
                 self.stats["failed"] += 1
                 self._report(error)
+            if self._closed or self._configuration_epoch != epoch:
+                return
 
     def close(self, options=None):
         if self._closed:
             return
         self._closed = True
+        self._configuration_epoch += 1
         self._configured = False
-        backend_lost = bool(options and (
+        self._backend_lost = bool(options and (
             options.get("backend_lost") is True or options.get("backendLost") is True
         ))
+        adapter = self.adapter
+        self.adapter = None
         destroy_error = None
-        if backend_lost:
+        if self._backend_lost:
             self._abandon_slots()
         else:
-            destroy_error = self._destroy_slots()
-        self.adapter = None
+            destroy_error = self._destroy_slots(adapter)
         if destroy_error is not None:
             raise destroy_error
 
@@ -143,17 +181,22 @@ class FrameExportQueue:
             "context": None,
         })
 
-    def _destroy_slots(self):
+    def _destroy_slots(self, adapter=None, expected_epoch=None):
+        target_adapter = self.adapter if adapter is None else adapter
         first_error = None
         for record in self._slots:
+            if expected_epoch is not None and self._configuration_epoch != expected_epoch:
+                break
             if not record["created"]:
                 continue
             adapter_slot = record["adapter_slot"]
             record["created"] = False
             record["adapter_slot"] = None
             self._release(record)
+            if target_adapter is None:
+                continue
             try:
-                self.adapter.destroy_slot(adapter_slot)
+                target_adapter.destroy_slot(adapter_slot)
             except Exception as error:
                 if first_error is None:
                     first_error = error
