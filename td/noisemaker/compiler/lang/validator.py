@@ -1368,7 +1368,9 @@ class _Validator:
         if node is not None and node.get('type') == K.Color:
             args[arg_key] = list(node['value'])
             return
-        if node is not None and node.get('type') != K.Ident:
+        if node is not None and node.get('type') == K.Ident and node.get('name') not in _STATE_VALUES:
+            self._push_diag("S003", node)
+        elif node is not None and node.get('type'):
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
         args[arg_key] = self._default_arg(d)
 
@@ -1381,19 +1383,34 @@ class _Validator:
             args[arg_key] = self._default_arg(d, fallback)
             return
         if node is not None and node.get('type') == K.Call and node['name'] == vec_name and len(node['args']) == n:
+            has_non_finite = False
             value = []
             for a in node['args']:
-                if a.get('type') == K.Number:
-                    value.append(a['value'])
+                at = a.get('type')
+                if at == K.Number:
+                    v = a.get('value')
+                    if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+                        self._push_diag(
+                            "S002", a,
+                            "Argument out of range for '" + d.name + "' in " + call['name']
+                            + "() (got " + _jsnum(v) + ", requires a finite number)"
+                        )
+                        has_non_finite = True
+                    else:
+                        value.append(v)
+                elif n == 3 and isinstance(at, str) and at in _AUTOMATION_FIELDS:
+                    value.append(self._compile_automation_descriptor(a))
                 else:
                     self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
                     value.append(0)
-            args[arg_key] = value
+            args[arg_key] = self._default_arg(d, fallback) if has_non_finite else value
             return
         if node is not None and node.get('type') == K.Color:
             args[arg_key] = [node['value'][k] for k in range(n)]
             return
-        if node is not None and node.get('type') != K.Ident:
+        if node is not None and node.get('type') == K.Ident and node.get('name') not in _STATE_VALUES:
+            self._push_diag("S003", node)
+        elif node is not None and node.get('type'):
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
         args[arg_key] = self._default_arg(d, fallback)
 

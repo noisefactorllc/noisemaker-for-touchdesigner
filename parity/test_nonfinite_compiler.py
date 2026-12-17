@@ -66,7 +66,6 @@ class NonFiniteCompilerTests(unittest.TestCase):
         cases = (
             ('noise(ridges: x)', 'let x = 1 / 0\n', 'ridges', True),
             ('media(imageSize: x)', 'let x = vec2(1 / 0, -0)\n', 'imageSize', [None, 0]),
-            ('fractal(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset', [None, 0, 3]),
             ('media(imageSize: x)', 'let x = [1 / 0, -0]\n', 'imageSize', [None, 0]),
             ('solid(color: x)', 'let x = [1 / 0, -0, 3, 1]\n', 'color', [None, 0, 3, 1]),
         )
@@ -75,10 +74,17 @@ class NonFiniteCompilerTests(unittest.TestCase):
                 result = self.compile(call, declarations)
                 self.assertEqual(expected, self.value(result, parameter))
                 self.assertEqual([], result['diagnostics'])
+        # vec3 rejects non-finite cloned components with S002 and falls back to default (matches reference).
+        vec3_nonfinite = self.compile('fractal(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n')
+        self.assertEqual([0.5, 0.5, 0.5], self.value(vec3_nonfinite, 'paletteOffset'))
+        self.assertEqual(
+            [('S002', "Argument out of range for 'paletteOffset' in fractal() (got null, requires a finite number)", '[Number]')],
+            [(d['code'], d['message'], d['identifier']) for d in vec3_nonfinite['diagnostics']],
+        )
         # 2.0.0-pre.23 contract: -0 keeps its sign through vector and array clones too.
         for call, declarations, parameter in (
             ('media(imageSize: x)', 'let x = vec2(1 / 0, -0)\n', 'imageSize'),
-            ('fractal(paletteOffset: x)', 'let x = vec3(1 / 0, -0, 3)\n', 'paletteOffset'),
+            ('fractal(paletteOffset: x)', 'let x = vec3(1, -0, 3)\n', 'paletteOffset'),
             ('media(imageSize: x)', 'let x = [1 / 0, -0]\n', 'imageSize'),
             ('solid(color: x)', 'let x = [1 / 0, -0, 3, 1]\n', 'color'),
         ):
