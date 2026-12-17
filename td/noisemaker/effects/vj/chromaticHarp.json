@@ -1,0 +1,151 @@
+{
+  "name": "Chromatic Harp",
+  "namespace": "vj",
+  "func": "chromaticHarp",
+  "starter": true,
+  "tags": [
+    "audio",
+    "geometric"
+  ],
+  "description": "Taut luminous strings fan out along a twisting spine. Bass spreads the two ends of the harp.",
+  "globals": {
+    "zoom": {
+      "type": "float",
+      "default": 1,
+      "uniform": "zoom",
+      "min": 0.35,
+      "max": 2.5
+    },
+    "phase": {
+      "type": "float",
+      "default": 0,
+      "uniform": "phase",
+      "min": 0,
+      "max": 1
+    },
+    "bass": {
+      "type": "float",
+      "default": 0.18,
+      "uniform": "bass",
+      "min": 0,
+      "max": 1
+    },
+    "mid": {
+      "type": "float",
+      "default": 0.24,
+      "uniform": "mid",
+      "min": 0,
+      "max": 1
+    },
+    "treble": {
+      "type": "float",
+      "default": 0.16,
+      "uniform": "treble",
+      "min": 0,
+      "max": 1
+    },
+    "hue": {
+      "type": "float",
+      "default": 0.42,
+      "uniform": "hue",
+      "min": 0,
+      "max": 1
+    },
+    "glow": {
+      "type": "float",
+      "default": 0.65,
+      "uniform": "glow",
+      "min": 0,
+      "max": 1
+    },
+    "backdrop": {
+      "type": "float",
+      "default": 1,
+      "uniform": "backdrop",
+      "min": 0,
+      "max": 1
+    }
+  },
+  "passes": [
+    {
+      "name": "projectPath",
+      "program": "vjChromaticHarpPath",
+      "inputs": {},
+      "outputs": {
+        "fragColor": "pathSamples"
+      },
+      "blend": false
+    },
+    {
+      "name": "render",
+      "program": "vjChromaticHarp",
+      "inputs": {
+        "pathTex": "pathSamples"
+      },
+      "outputs": {
+        "fragColor": "radiance"
+      },
+      "blend": false
+    },
+    {
+      "name": "isolate",
+      "program": "isolate",
+      "inputs": {
+        "sceneTex": "radiance"
+      },
+      "outputs": {
+        "fragColor": "highlights"
+      },
+      "blend": false
+    },
+    {
+      "name": "diffuse",
+      "program": "diffuse",
+      "inputs": {
+        "hotTex": "highlights"
+      },
+      "outputs": {
+        "fragColor": "veil"
+      },
+      "blend": false
+    },
+    {
+      "name": "resolve",
+      "program": "resolve",
+      "inputs": {
+        "sceneTex": "radiance",
+        "veilTex": "veil"
+      },
+      "outputs": {
+        "fragColor": "outputTex"
+      },
+      "blend": false
+    }
+  ],
+  "textures": {
+    "radiance": {
+      "width": "screen",
+      "height": "screen",
+      "format": "rgba16f"
+    },
+    "highlights": {
+      "width": "12.5%",
+      "height": "12.5%",
+      "format": "rgba16f"
+    },
+    "veil": {
+      "width": "12.5%",
+      "height": "12.5%",
+      "format": "rgba16f"
+    },
+    "pathSamples": {
+      "width": 39,
+      "height": 2,
+      "format": "rgba32f"
+    }
+  },
+  "defaultProgram": "search vj\n\nchromaticHarp(\n    bass: audio(band: audioBand.low, min: 0, max: 1),\n    mid: audio(band: audioBand.mid, min: 0, max: 1),\n    treble: audio(band: audioBand.high, min: 0, max: 1)\n).write(o0)\nrender(o0)",
+  "tiling": "none",
+  "tilingReason": "The bloom and diffraction passes gather light from the entire frame.",
+  "loopLevel": "exact"
+}

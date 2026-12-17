@@ -26,7 +26,7 @@ from .token import TokenType as T
 # ARE valid `search` namespaces (the blaster corpus searches `user`).
 _BUILTIN_NAMESPACES = [
     'io', 'classicNoisedeck', 'synth', 'mixer', 'filter',
-    'render', 'points', 'synth3d', 'filter3d', 'tiles', 'user',
+    'render', 'points', 'synth3d', 'filter3d', 'vj', 'tiles', 'user',
 ]
 
 # Pipeline inputs whose presence in a pass `inputs` value makes an effect a non-starter

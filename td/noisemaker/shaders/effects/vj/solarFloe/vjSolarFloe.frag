@@ -1,0 +1,239 @@
+// NM_INPUTS: (none)
+// NM_OUTPUT: fragColor
+uniform vec2 resolution;
+uniform float time;
+uniform float zoom;
+uniform float phase;
+uniform float bass;
+uniform float mid;
+uniform float treble;
+uniform float hue;
+uniform float glow;
+out vec4 fragColor;
+
+const float TAU = 6.28318530718;
+
+vec2 rot(vec2 v, float a) {
+    return cos(a) * v + sin(a) * vec2(-v.y, v.x);
+}
+
+float cell(float x) {
+    return fract(x + 0.5) - 0.5;
+}
+
+float bell(float x) {
+    return 1.0 / (1.0 + x * x);
+}
+
+float pulse(float t) {
+    return 0.5 + 0.5 * cos(t);
+}
+
+float ridge(float x) {
+    float v = max(0.0, x);
+    float v2 = v * v;
+    return v2 * v2 * v2;
+}
+
+vec3 pigment(float tint) {
+    vec3 dye = vec3(0.5) + 0.5 * cos(TAU * (vec3(hue + tint) + vec3(0.0, 0.67, 0.33)));
+    return dye * dye + vec3(0.016, 0.008, 0.028);
+}
+
+// Pixel footprint controls the core. The wider optical halo stays in field units.
+vec3 neon(float d, float width, float tint) {
+    float span = max(width, 0.55 * fwidth(d));
+    float core = bell(d / span) * (width / span);
+    float halo = bell(d / (span + 4.0 * width)) * (width / span);
+    return pigment(tint) * (1.95 * core + 0.55 * glow * halo) + vec3(0.55 * core * core);
+}
+
+// Smooth lattice field. Integer corner products stay inside exact float range.
+float grit(vec2 p) {
+    vec2 base = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (vec2(3.0) - 2.0 * f);
+    vec4 u = vec4(base.x) + vec4(0.0, 1.0, 0.0, 1.0);
+    vec4 v = vec4(base.y) + vec4(0.0, 0.0, 1.0, 1.0);
+    u -= 251.0 * floor(u / 251.0);
+    v -= 241.0 * floor(v / 241.0);
+    vec4 z = (u + vec4(57.0)) * (v + vec4(83.0)) + u * u + v * v;
+    z -= 257.0 * floor(z / 257.0);
+    z = fract(z * z / 263.0);
+    return mix(mix(z.x, z.y, f.x), mix(z.z, z.w, f.x), f.y);
+}
+
+float relief(vec2 p) {
+    vec2 q = vec2(1.69 * p.x - 1.34 * p.y, 1.34 * p.x + 1.69 * p.y);
+    return 0.56 * grit(p) + 0.29 * grit(q) + 0.15 * grit(5.17 * p);
+}
+
+// Ray parameter and local coordinates on the nearest face of an oriented ellipsoid.
+vec4 ovalHit(vec3 rayDir, vec3 center, vec3 axis, vec3 flank, vec3 radii) {
+    vec3 up = cross(axis,flank);
+    vec3 o = -vec3(dot(center,axis),dot(center,flank),dot(center,up))/radii;
+    vec3 d = vec3(dot(rayDir,axis),dot(rayDir,flank),dot(rayDir,up))/radii;
+    float inv = 1.0/dot(d,d);
+    float closeT = -dot(o,d)*inv;
+    vec3 foot = o+closeT*d;
+    float delta = 1.0-dot(foot,foot);
+    if (delta <= 0.0) {
+        return vec4(0.0,0.0,0.0,99.0);
+    }
+    float nearT = closeT-sqrt(delta*inv);
+    return vec4(o+d*nearT,nearT);
+}
+
+vec3 ovalNormal(vec3 localPos, vec3 axis, vec3 flank, vec3 radii) {
+    vec3 v = localPos/radii;
+    return normalize(axis*v.x+flank*v.y+cross(axis,flank)*v.z);
+}
+
+vec3 glazeSurface(vec3 tint, vec3 n, vec3 rayDir, vec3 key, float grain) {
+    vec3 view = reflect(rayDir,n);
+    float rim = 1.0-clamp(-dot(rayDir,n),0.0,1.0);
+    float lamp = ridge(max(dot(view,key),0.0));
+    float panel = bell(21.0*(view.y+0.29*view.x-0.43));
+    vec3 enamelLight = tint*(0.29+0.97*max(0.0,dot(n,key))+0.37*grain);
+    enamelLight += (vec3(0.22)+tint)*(rim*rim*1.27+0.41*panel);
+    return enamelLight+vec3(1.4*lamp*lamp*lamp+0.181*panel);
+}
+
+// Intersect all three pairs of slab faces in local coordinates.
+vec4 plankHit(vec3 o, vec3 d, vec3 b) {
+    vec3 inv = (2.0*step(vec3(0.0),d)-vec3(1.0))/max(vec3(0.00001),abs(d));
+    vec3 nearPlane = -o*inv-b*abs(inv);
+    vec3 farPlane = -o*inv+b*abs(inv);
+    float nearT = max(max(nearPlane.x,nearPlane.y),nearPlane.z);
+    float farT = min(min(farPlane.x,farPlane.y),farPlane.z);
+    if (nearT<0.0 || nearT>farT) {
+        return vec4(0.0,0.0,0.0,99.0);
+    }
+    return vec4((o+d*nearT)/b,nearT);
+}
+vec3 bevelNormal(vec3 localPoint) {
+    vec3 w = smoothstep(vec3(0.93),vec3(1.0),abs(localPoint));
+    return sign(localPoint)*w/max(length(w),0.00001);
+}
+void nm_main() {
+    vec2 p = (2.0 * gl_FragCoord.xy - resolution) / (resolution.y * zoom);
+    float t = TAU * fract(time + phase);
+    vec3 col = vec3(0.0);
+    vec2 moon = p - vec2(0.471 * sin(t), 0.29 + 0.162 * cos(2.0 * t));
+    float r = length(moon);
+    float radius = 0.41 + 0.066 * bass;
+    col = pigment(0.08) * (0.14 * bell(4.0 * r) + 0.21 * bell(3.0 * (p.y + 0.22)));
+    vec2 stars = rot(p, 0.12 * sin(t)) * 13.0;
+    vec2 center = floor(stars);
+    vec2 seed = fract(center * vec2(0.1317, 0.0931));
+    seed += vec2(dot(seed, seed.yx + vec2(19.19)));
+    float flicker = 19.0 * fract((seed.x + seed.y) * seed.y);
+    float star = length(fract(stars) - vec2(0.5) - 0.36 * sin(vec2(flicker, 3.1 * flicker)));
+    col += vec3(bell(star * 23.0) * ridge(sin(13.0 * flicker - 3.0 * t)) * (0.27 + 0.72 * treble));
+
+    float tide = p.y + 0.17 - 0.06 * bass;
+    float cirrus = sin(9.0 * tide + 2.0 * p.x + t) + 0.47 * sin(13.0 * p.x + 8.0 * tide - 3.0 * t);
+    col += pigment(0.129) * (0.64 + 0.28 * cirrus) * bell(4.1 * (r - radius));
+    vec3 sight = normalize(vec3(moon,3.0));
+    float pitch = 0.31*sin(2.0*t)+0.19*mid;
+    vec3 axis = vec3(cos(t),0.0,sin(t));
+    vec3 flank = vec3(-sin(t)*sin(pitch),cos(pitch),cos(t)*sin(pitch));
+    vec4 starHit = ovalHit(sight,vec3(0.0,0.0,3.0),axis,flank,vec3(radius));
+    if (starHit.w<90.0) {
+        vec3 n = ovalNormal(starHit.xyz,axis,flank,vec3(radius));
+        float layer = abs(cell(3.44*starHit.y-4.0*t/TAU+0.092*starHit.z));
+        float fuse = 1.0-smoothstep(0.31-0.11*mid,0.412,layer);
+        vec3 tint = pigment(0.17*starHit.y+0.081);
+        col = glazeSurface(tint,n,sight,normalize(vec3(0.64,0.47,-0.39)),starHit.x)*fuse;
+        col += tint*(0.18+0.78*fuse)+vec3(0.94,0.52,0.11)*bell(19.0*(layer-0.31));
+    }
+    // Wind shears the high cirrus across a slower band of luminous haze.
+    vec2 windPos = p + vec2(0.38 * sin(t), 0.052 * cos(2.0 * t));
+    vec2 stratus = vec2(1.8 * windPos.x + 0.42 * windPos.y, 14.1 * windPos.y + 0.12 * sin(4.3 * windPos.x + t));
+    float vapour = relief(stratus + vec2(0.42 * sin(t), 0.12 * cos(t)));
+    float wisps = relief(stratus * vec2(3.76, 3.18) + vec2(vapour, 3.9 * vapour));
+    float billows = 0.72 * vapour + 0.28 * wisps;
+    float threadLight = bell(16.1 * (billows - 0.553)) * smoothstep(0.314, 0.75, vapour);
+    float lightReach = bell(length(moon) * 1.33);
+    float thinAir = bell(2.29 * (windPos.y - 0.186));
+    vec3 coldSky = mix(pigment(0.711), vec3(0.96, 0.94, 0.93), 0.096);
+    vec3 sunlit = mix(pigment(0.157), vec3(1.0, 0.94, 0.84), 0.13);
+    col += coldSky * (0.061 + 0.41 * billows + 0.151 * wisps) * (0.19 + thinAir);
+    col += sunlit * (0.13 + 0.831 * threadLight + 0.319 * wisps) * (0.37 + 1.38 * lightReach) * thinAir;
+    float h = -tide;
+    float z = 1.0 / (0.21 + max(0.0, h));
+    float seaX = p.x * z;
+    float wave = (0.014 + 0.014 * treble) * sin(16.0 * seaX + 6.0 * z + 4.0 * t) + 0.041 * sin(5.0 * seaX + z - 4.0 * t);
+    wave += 0.031 * sin(18.0 * z + 7.0 * t + 0.81 * sin(13.0 * seaX + 2.0 * t));
+    float ripple = cell((z + wave) * 3.77 + 8.0 * t / TAU);
+    float mask = bell((moon.x + wave) * (2.1 + 0.51 * z));
+    vec3 sea = (0.047 + mask * 0.89) * neon(ripple, 0.048 + 0.017 * treble, 0.054 * sin(z + t));
+    sea += pigment(-0.23) * (0.09 + 0.28 * pulse(12.0 * z + 7.0 * t)) * bell(h * 2.0);
+    float imageY = h * 1.16 + wave - 0.46 + 0.06 * bass - 0.162 * cos(2.0 * t);
+    float reflected = length(vec2(moon.x + 3.1 * wave, imageY)) - radius;
+    float stripe = cell(8.5 * imageY - 4.0 * t / TAU);
+    sea += (0.26 + 1.18 * pulse(TAU * stripe)) * pigment(0.34 * imageY + 0.064) * (1.0 - smoothstep(-0.096, 0.12, reflected));
+    vec2 rippled = vec2(p.x * z, z * 2.51) + vec2(0.24 * cos(t), 0.72 * sin(t));
+    float surface = relief(rippled * vec2(5.8, 9.1) + vec2(wave * 4.93));
+    float foam = bell(17.21 * (surface - 0.621)) * bell(3.83 * ripple);
+    sea *= 0.37 + 1.13 * surface;
+    sea += mix(coldSky, sunlit, mask) * (surface * 0.24 + foam * (0.71 + 1.31 * mask));
+    sea += sunlit * (0.53 + 0.67 * mask) * bell(11.38 * h) * (0.261 + 1.08 * wisps);
+    col = mix(col, sea, smoothstep(-0.004, 0.005, h));
+    col += neon(h, 0.002, 0.1) * 0.48;
+
+    vec3 bankRay = normalize(vec3(abs(p.x),tide,1.41));
+    vec3 bankOrigin = vec3(sign(p.x)*0.31*sin(t),0.06*cos(2.0*t),0.51*cos(t));
+    float nearest = 90.0;
+    vec3 localHit = vec3(0.0);
+    vec3 normalHit = vec3(0.0);
+    float tintHit = 0.0;
+    for (int i = 0; i < 19; i++) {
+        float j = float(i);
+        float u = 0.5+0.5*sin(4.31*j+2.4*sign(p.x));
+        float v = 0.5+0.5*cos(j*1.86+u*1.98);
+        float az = j*0.71+0.21*cos(t);
+        float lean = -0.32+0.69*v+0.15*sin(2.0*t+j);
+        float sizeY = 0.24+0.75*u;
+        vec3 halfSize = vec3(0.193+0.26*v,sizeY,0.341);
+        vec3 anchor = vec3(1.49+0.76*v+0.014*j,-0.89+sizeY*0.88+0.05*sin(2.0*t+j),1.04+0.299*j);
+        vec3 base = bankOrigin-anchor;
+        vec3 o = vec3(rot(base.xy,lean),base.z);
+        vec3 d = vec3(rot(bankRay.xy,lean),bankRay.z);
+        vec2 oa = rot(o.xz,az);
+        vec2 da = rot(d.xz,az);
+        vec4 hit = plankHit(vec3(oa.x,o.y,oa.y),vec3(da.x,d.y,da.y),halfSize);
+        if (hit.w<nearest) {
+            nearest = hit.w;
+            localHit = hit.xyz;
+            tintHit = u;
+            vec3 face = bevelNormal(hit.xyz);
+            vec2 flatN = rot(face.xz,-az);
+            normalHit = vec3(rot(vec2(flatN.x,face.y),-lean),flatN.y);
+        }
+    }
+    if (nearest<89.0) {
+        vec3 world = bankRay*nearest+bankOrigin;
+        vec2 uv = vec2(world.x+0.61*world.z,world.y);
+        float rock = relief(uv*vec2(7.3,17.0));
+        float nDotL = max(0.0,dot(normalHit,normalize(vec3(-0.73,0.68,0.47))));
+        float shade = 0.19+0.81*smoothstep(-0.99,0.71,world.y);
+        vec3 view = reflect(bankRay,normalHit);
+        float rimGlow = bell(13.0*(view.y+0.32*view.x-0.26));
+        float chip = bell(27.0*(rock-0.57));
+        float flake = smoothstep(0.34,0.67,rock+0.42*normalHit.y);
+        vec3 block = coldSky*(0.32+0.63*rock+0.87*nDotL);
+        block += sunlit*(0.12+1.87*rimGlow+1.46*flake*nDotL)+vec3(0.51)*chip;
+        block += pigment(0.571)*(0.28+treble)*bell(11.0*(world.y+0.58));
+        col = mix(block*shade,0.56*sunlit+0.32*coldSky,0.67*smoothstep(2.1,7.41,nearest));
+    }
+
+    col *= 0.73;
+
+    // Carry linear light and coverage separately until the final resolve.
+    fragColor = vec4(clamp(col, vec3(0.0), vec3(128.0)), 1.0);
+}
+void main() {
+    nm_main();
+    fragColor = TDOutputSwizzle(fragColor);
+}

@@ -170,6 +170,7 @@ function digestSharedIncludes (stagePath, stageSource, deps) {
 const NAMESPACES = [
   'classicNoisedeck', 'filter', 'filter3d',
   'mixer', 'points', 'render', 'synth', 'synth3d',
+  'vj',
   'tiles'
 ]
 

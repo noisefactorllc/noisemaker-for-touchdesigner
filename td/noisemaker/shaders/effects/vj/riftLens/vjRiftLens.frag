@@ -1,0 +1,103 @@
+// NM_INPUTS: inputTex=0
+// NM_OUTPUT: fragColor
+#define inputTex sTD2DInputs[0]
+uniform vec2 resolution;
+uniform float time;
+uniform float zoom;
+uniform float phase;
+uniform float bass;
+uniform float mid;
+uniform float treble;
+uniform float hue;
+uniform float glow;
+
+out vec4 fragColor;
+
+const float TAU = 6.28318530718;
+
+vec2 rot(vec2 v, float a) {
+    return cos(a) * v + sin(a) * vec2(-v.y, v.x);
+}
+
+float angleOf(vec2 v) {
+    return atan(v.y, v.x + 0.000001);
+}
+
+float bell(float x) {
+    return 1.0 / (1.0 + x * x);
+}
+
+float ridge(float x) {
+    float v = max(0.0, x);
+    float v2 = v * v;
+    return v2 * v2 * v2;
+}
+
+vec3 pigment(float tint) {
+    vec3 dye = vec3(0.5) + 0.5 * cos(TAU * (vec3(hue + tint) + vec3(0.0, 0.67, 0.33)));
+    return dye * dye + vec3(0.016, 0.008, 0.028);
+}
+
+// Pixel footprint controls the core. The wider optical halo stays in field units.
+vec3 neon(float d, float width, float tint) {
+    float span = max(width, 0.55 * fwidth(d));
+    float core = bell(d / span) * (width / span);
+    float halo = bell(d / (span + 4.0 * width)) * (width / span);
+    return pigment(tint) * (1.95 * core + 0.55 * glow * halo) + vec3(0.55 * core * core);
+}
+
+float cell(float x) {
+    return fract(x + 0.5) - 0.5;
+}
+
+void nm_main() {
+    vec2 p = (2.0 * gl_FragCoord.xy - resolution) / (resolution.y * zoom);
+    float t = TAU * fract(time + phase);
+    vec3 col = vec3(0.0);
+
+    // Mirror at the source edges before shading in straight color.
+    vec2 center = vec2(0.92 * cos(t), 0.39 * sin(2.0 * t));
+    vec2 v = p - center;
+    float r = length(v);
+    float radius = 0.62 + 0.21 * cos(3.0 * t) + 0.31 * bass;
+    float mask = 1.0 - smoothstep(radius - 0.146, radius, r);
+    vec2 q = center + rot(v, mask * (1.4 + 1.12 * sin(2.0 * t) + 1.57 * mid)) * (1.0 + 0.7 * mask * cos(5.0 * r + 2.0 * t));
+    vec2 ratio = vec2(resolution.y / resolution.x, 1.0);
+    vec2 sourceUV = vec2(0.5) + q * ratio * 0.5;
+    vec2 uv = vec2(1.0) - abs(fract(sourceUV * 0.5) * 2.0 - vec2(1.0));
+    vec4 sampleColor = texture(inputTex, uv);
+    vec3 base = sampleColor.rgb / max(sampleColor.a, 0.000001);
+    float luma = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    float boundary = r - radius;
+    float tint = 0.169 * luma + 0.067 * sin(t);
+    float ink = bell(12.0 * boundary);
+    col = base * (1.08 + 0.36 * luma);
+    col += pigment(tint) * ink * (0.11 + 0.43 * treble);
+    col += pigment(0.237) * 0.14 * mask;
+    col += neon(boundary, 0.011 + 0.007 * treble, 0.052) + neon(boundary + 0.057, 0.006, 0.24);
+    float glint = angleOf(v) - t;
+    col += vec3(1.11 * ridge(cos(glint)) * bell((boundary + 0.086) * 39.0));
+
+    float facet = 0.62 + 0.38 * cos(16.0 * glint + 2.0 * t);
+    float edge = bell((boundary + 0.03) * 14.0);
+    col += pigment(0.46 + 0.19 * cos(glint)) * (0.12 + 0.82 * facet) * edge;
+    col += vec3(0.82 * ridge(cos(glint + 2.47)) * bell(14.0 * (boundary + 0.22)));
+
+    float bezel = abs(boundary - 0.045) - 0.038;
+    float groove = abs(cell(54.0 * glint / TAU)) - 0.24;
+    float knurl = max(0.066 * groove, abs(boundary - 0.041) - 0.018);
+    float sweep = ridge(cos(2.0 * glint + t));
+    col *= 0.071 + 0.929 * smoothstep(-0.004, 0.017, bezel);
+    col += pigment(0.12) * bell(173.0 * knurl) * (0.09 + 0.94 * sweep);
+    col += (vec3(0.22) + pigment(0.38)) * bell(124.0 * bezel) * (0.16 + 1.49 * sweep);
+    float dome = sqrt(max(0.0, 1.0 - dot(v,v) / (radius * radius)));
+    float arc = v.y / radius - 0.51 * dome - 0.127 * cos(t) + v.x * 0.17;
+    col += vec3(0.57 * bell(29.0 * arc) * mask * sweep);
+
+    // Carry linear light and coverage separately until the final resolve.
+    fragColor = vec4(clamp(col, vec3(0.0), vec3(128.0)), sampleColor.a);
+}
+void main() {
+    nm_main();
+    fragColor = TDOutputSwizzle(fragColor);
+}
