@@ -730,13 +730,20 @@ class HarnessContractTests(unittest.TestCase):
                 source.index("p.lastTime = 0"),
             )
 
-    def test_staged_inputs_render_the_golden_instead_of_reusing_it(self):
+    def test_missing_golden_fails_the_case(self):
+        source = (REPO / "parity" / "run.sh").read_text(encoding="utf-8")
+        self.assertNotIn("candidate OK, no golden PNG to compare", source)
+        line = [l for l in source.splitlines() if "no comparison ran" in l]
+        self.assertEqual(len(line), 1, line)
+        self.assertIn("rc=1", line[0])
+
+    def test_staged_inputs_render_their_golden_from_the_reference(self):
         source = (REPO / "parity" / "run.sh").read_text(encoding="utf-8")
         staged = source[source.index('if [ -n "${NM_TD_INPUTS:-}" ]'):]
         staged = staged[:staged.index("continue")]
-        self.assertIn('rm -f "$OUT/$p.golden.png"', staged)
         self.assertIn("batch-golden.mjs", staged)
-        self.assertNotIn('$OUT/$p.golden.png" ] &&', staged)
+        self.assertIn('rm -f "$OUT/$p.golden.png"', staged)
+        self.assertIn('NM_REFERENCE_ROOT="$REF"', staged)
 
     def test_batch_golden_sets_nonzero_exit_when_any_item_fails(self):
         source = (REPO / "parity" / "batch-golden.mjs").read_text()

@@ -86,7 +86,7 @@ for p in $PROGS; do
     rm -f "$OUT/$p.golden.png"
     NM_REFERENCE_ROOT="$REF" node "$REPO/parity/batch-golden.mjs" "$OUT/.staged-$p.txt" "$OUT" \
       --size "$SIZE" --time "$TIME" >/dev/null 2>&1
-    [ -f "$OUT/$p.golden.png" ] || { echo "FAIL: golden render $p (no parity comparison possible)"; exit 1; }
+    [ -s "$OUT/$p.golden.png" ] || { echo "FAIL: golden render $p (no parity comparison possible)"; exit 1; }
     continue
   fi
   DSL="$REPO/parity/programs/$p.dsl"; [ -f "$DSL" ] || DSL="$REPO/parity/corpus/$p.dsl"   # comps live in corpus/
@@ -136,7 +136,7 @@ for p in $PROGS; do
     rc=1; continue
   fi
   if [ ! -f "$OUT/$p.candidate.png" ]; then echo "$p: FAIL (no candidate — see render log)"; rc=1; continue; fi
-  if [ ! -f "$OUT/$p.golden.png" ]; then echo "$p: candidate OK, no golden PNG to compare"; continue; fi
+  if [ ! -s "$OUT/$p.golden.png" ]; then echo "$p: FAIL (golden PNG missing — no comparison ran)"; rc=1; continue; fi
   "$PY" "$REPO/parity/compare.py" "$OUT/$p.golden.png" "$OUT/$p.candidate.png" \
     --name "$p" --tolerance "$TOL" --ssim-min "$SSIM" || rc=1
 done
