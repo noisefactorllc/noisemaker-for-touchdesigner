@@ -79,9 +79,14 @@ case "${1:-all}" in all) PROGS="$ALL";; *) PROGS="$1";; esac
 # 1. goldens — graph JSON (unchanged reference compileGraph) + golden PNG (reference WebGL2 render)
 for p in $PROGS; do
   if [ -n "${NM_TD_INPUTS:-}" ]; then
-    [ -s "$NM_TD_INPUTS/$p.dsl" ] && [ -s "$OUT/$p.graph.json" ] && [ -s "$OUT/$p.golden.png" ] \
+    [ -s "$NM_TD_INPUTS/$p.dsl" ] && [ -s "$OUT/$p.graph.json" ] \
       || { echo "FAIL: incomplete staged input for $p"; exit 1; }
     export NM_LIVE_DSL=1
+    printf '%s %s\n' "$p" "$NM_TD_INPUTS/$p.dsl" > "$OUT/.staged-$p.txt"
+    rm -f "$OUT/$p.golden.png"
+    NM_REFERENCE_ROOT="$REF" node "$REPO/parity/batch-golden.mjs" "$OUT/.staged-$p.txt" "$OUT" \
+      --size "$SIZE" --time "$TIME" >/dev/null 2>&1
+    [ -f "$OUT/$p.golden.png" ] || { echo "FAIL: golden render $p (no parity comparison possible)"; exit 1; }
     continue
   fi
   DSL="$REPO/parity/programs/$p.dsl"; [ -f "$DSL" ] || DSL="$REPO/parity/corpus/$p.dsl"   # comps live in corpus/
