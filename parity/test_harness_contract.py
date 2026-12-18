@@ -734,6 +734,11 @@ class HarnessContractTests(unittest.TestCase):
         source = (REPO / "parity" / "batch-golden.mjs").read_text()
         self.assertRegex(source, r"if \(fail > 0\) process\.exitCode = 1")
 
+    def test_run_sh_removes_stale_golden_before_rendering(self):
+        source = (REPO / "parity" / "run.sh").read_text(encoding="utf-8")
+        self.assertIn('rm -f "$OUT/$p.golden.png"', source)
+        self.assertNotIn('[ -f "$OUT/$p.golden.png" ] || { NM_REFERENCE_ROOT', source)
+
     def test_stage_removes_stale_goldens_and_propagates_batch_failure(self):
         stage = load_stage_coverage()
         with tempfile.TemporaryDirectory(prefix="nm-td-stage-") as temp:

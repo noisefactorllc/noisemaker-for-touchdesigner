@@ -87,8 +87,12 @@ for p in $PROGS; do
   DSL="$REPO/parity/programs/$p.dsl"; [ -f "$DSL" ] || DSL="$REPO/parity/corpus/$p.dsl"   # comps live in corpus/
   NM_REFERENCE_ROOT="$REF" node "$REPO/tools/export-graph.mjs" --file "$DSL" "$OUT/$p.graph.json" >/dev/null 2>&1 \
     || { echo "FAIL: export-graph $p"; exit 1; }
-  [ -f "$OUT/$p.golden.png" ] || { NM_REFERENCE_ROOT="$REF" node "$REPO/parity/export-and-render.mjs" \
-    "$DSL" "$OUT" --size "$SIZE" --time "$TIME" --backend webgl2 >/dev/null 2>&1; }
+  # Render the golden for this run. parity/out persists between runs, so a golden left by an
+  # earlier run at another revision, size or time is stale evidence, not a golden. Remove it
+  # first (stage_coverage.render_goldens does the same) and let a failed render fail the gate.
+  rm -f "$OUT/$p.golden.png"
+  NM_REFERENCE_ROOT="$REF" node "$REPO/parity/export-and-render.mjs" \
+    "$DSL" "$OUT" --size "$SIZE" --time "$TIME" --backend webgl2 >/dev/null 2>&1
   # A missing golden means no comparison happened — never silently pass (GAP-001 contract).
   [ -f "$OUT/$p.golden.png" ] || { echo "FAIL: golden render $p (no parity comparison possible)"; exit 1; }
 done

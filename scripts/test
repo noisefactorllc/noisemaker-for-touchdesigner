@@ -233,6 +233,37 @@ if shard_index is not None or shard_count is not None:
                 ordered.append(q.pop(0))
                 remaining.append(q)
         queues = remaining
+    # A test that drives the evolve loop spawns eight rendered frames, so a few
+    # of them cost more than the rest of their module together. Placing them
+    # first sends each one to a different shard; the cheap tests then fill the
+    # remainder, which keeps every shard inside its time limit without dropping
+    # a test. The list names existing tests only.
+    heavy = {
+        'test_current_hero_requires_canonical_rendered_evidence',
+        'test_selected_cellular_accumulation_enters_the_canonical_summary',
+        'test_selected_reaction_accumulation_enters_the_canonical_summary',
+        'test_sweep_rejects_failed_motion_accumulation_instead_of_deferring',
+        'test_canonical_cubemap_requires_all_current_strict_outputs',
+        'test_cubemap_wrapper_binds_current_sources_and_rejects_capture_failures',
+    }
+    # Any test that runs the accumulation helper renders eight frames, so read
+    # the module source and take the name of each such test. Names come from the
+    # code, so a new slow test joins the spread without a list update.
+    for module_name in groups:
+        module = sys.modules.get(module_name)
+        path = getattr(module, '__file__', None)
+        if not path:
+            continue
+        try:
+            with open(path, encoding='utf-8') as handle:
+                blocks = handle.read().split('\n    def ')
+        except OSError:
+            continue
+        for block in blocks[1:]:
+            name = block.split('(', 1)[0].strip()
+            if name.startswith('test_') and 'check_selected_accumulation' in block:
+                heavy.add(name)
+    ordered.sort(key=lambda t: 0 if t.id().rpartition('.')[2] in heavy else 1)
     selected = [t for i, t in enumerate(ordered) if i % count == index]
     empty_shard = not selected and bool(flat)
     print('shard: running test shard %d of %d (%d of %d tests)' % (index, count, len(selected), len(flat)))

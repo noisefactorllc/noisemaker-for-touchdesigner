@@ -10,6 +10,8 @@ their parent-directory tokens appear as literals in this file: a literal token
 in test source would make this module select itself through the very content
 rule it is testing.
 """
+import glob
+import os
 import unittest
 
 import nm_changed_files
@@ -31,6 +33,16 @@ class TestRelevantTestModules(unittest.TestCase):
         self.assertEqual(
             nm_changed_files.find_relevant_test_modules(['parity/test_td_' + 'backend.py']),
             ['test_td_backend'])
+
+    def test_changed_script_matches_full_path_only(self):
+        script = '/'.join(['parity']) + '/' + 'run' + '.sh'
+        expected = []
+        for path in glob.glob('parity/test_*.py'):
+            with open(path, encoding='utf-8') as fh:
+                if script in fh.read():
+                    expected.append(os.path.splitext(os.path.basename(path))[0])
+        self.assertEqual(nm_changed_files.find_relevant_test_modules([script]),
+                         sorted(expected) or None)
 
     def test_unmatched_paths_select_nothing(self):
         self.assertIsNone(
