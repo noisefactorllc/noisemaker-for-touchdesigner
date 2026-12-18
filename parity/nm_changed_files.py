@@ -17,9 +17,6 @@ import os
 SHADER_ROOT = 'td/noisemaker/shaders/'
 SHADER_SUFFIXES = ('.frag', '.vert')
 SHADER_CONTRACT_MODULE = 'test_shader_contract'
-# Shell scripts are matched by full path only: a bare `*.sh` basename appears in
-# unrelated prose and would select suites that never run the script.
-SCRIPT_SUFFIXES = ('.sh',)
 CORPUS_GLOBS = ('parity/corpus/*.dsl', 'parity/programs/*.dsl')
 
 
@@ -61,7 +58,7 @@ def find_relevant_test_modules(changed_files):
                 continue
             base = os.path.basename(changed)
             tokens = [changed]
-            if '.' in base and not base.endswith(SCRIPT_SUFFIXES):
+            if '.' in base:
                 tokens.append(base)
                 tokens.append('.' + os.path.splitext(base)[0] + '(')
             parent = os.path.dirname(changed)
