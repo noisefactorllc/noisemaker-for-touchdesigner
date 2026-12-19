@@ -30,6 +30,11 @@ from . import enums
 from .ast import NodeKind as K
 
 
+def _is_finite_number(value):
+    """Match the reference's `Number.isFinite`: a number, not a boolean, and finite."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _literal_text(value):
     """Match JavaScript's literal display in automation diagnostics."""
     if isinstance(value, bool):
@@ -763,17 +768,27 @@ class _Validator:
             # array literal (reference/02 §6)
             if node is not None and node.get('type') == K.ArrayLiteral:
                 value = []
+                non_finite = False
                 for el in node['elements']:
                     if el.get('type') == K.Number:
-                        value.append(el['value'])
+                        if not _is_finite_number(el['value']):
+                            self._push_diag("S002", el, "Argument out of range for '" + d.name
+                                            + "' in " + call['name'] + "() (got " + _jsnum(el['value'])
+                                            + ", requires a finite number)")
+                            non_finite = True
+                        else:
+                            value.append(el['value'])
                     else:
                         self._push_diag("S002", el, "Array element must be a number for '" + d.name
                                         + "' in " + call['name'] + "()")
                         value.append(0)
-                args[arg_key] = value
-                if arg_sources is None:
-                    arg_sources = {}
-                arg_sources[arg_key] = 'array'
+                if non_finite:
+                    args[arg_key] = list(d.default) if isinstance(d.default, list) else d.default
+                else:
+                    args[arg_key] = value
+                    if arg_sources is None:
+                        arg_sources = {}
+                    arg_sources[arg_key] = 'array'
                 i += 1
                 continue
 
@@ -781,16 +796,17 @@ class _Validator:
             if ty == "surface":
                 self._resolve_surface_arg(chain, d, node, call, args, arg_key, write_name)
             elif (node is not None and node.get('type') == K.Call
-                  and len(node.get('args') or []) == (2 if node.get('name') == 'vec2' else 3 if node.get('name') == 'vec3' else 4)
-                  and ((ty == "vec2" and node.get('name') == 'vec2')
-                       or (ty == "color" and not node.get('kwargs')
-                           and node.get('name') in ("vec3", "vec4")))):
+                  and len(node.get('args') or []) == (3 if node.get('name') == 'vec3' else 4)
+                  and ty == "color" and not node.get('kwargs')
+                  and node.get('name') in ("vec3", "vec4")):
                 # Color constructors preserve the supplied components,
                 # independently of the parameter's default length.
                 # Invalid constructor arity takes the branches below.
                 self._resolve_vec_components_arg(d, node, call, args, arg_key)
             elif ty == "color":
                 self._resolve_color_arg(d, node, call, args, arg_key)
+            elif ty == "vec2":
+                self._resolve_vec2_arg(d, node, call, args, arg_key)
             elif ty == "vec3":
                 self._resolve_vec_arg(d, node, call, args, arg_key, 3)
             elif ty == "vec4":
@@ -882,14 +898,22 @@ class _Validator:
     # 6.2 color (vec2/vec4 component form handled by _resolve_vec_components_arg)
     def _resolve_vec_components_arg(self, d, node, call, args, arg_key):
         value = []
+        non_finite = False
         for a in node['args']:
             if a.get('type') == K.Number:
-                value.append(a['value'])
+                if not _is_finite_number(a['value']):
+                    self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
+                                    + call['name'] + "() (got " + _jsnum(a['value'])
+                                    + ", requires a finite number)")
+                    non_finite = True
+                    value.append(0)
+                else:
+                    value.append(a['value'])
             else:
                 self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
                                 + call['name'] + "()")
                 value.append(0)
-        args[arg_key] = value
+        args[arg_key] = (list(d.default) if isinstance(d.default, list) else d.default) if non_finite else value
 
     def _resolve_color_arg(self, d, node, call, args, arg_key):
         if node is not None and node.get('type') == K.String:
@@ -903,6 +927,39 @@ class _Validator:
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
         args[arg_key] = self._default_arg(d)
 
+    # 6.2 vec2
+    def _resolve_vec2_arg(self, d, node, call, args, arg_key):
+        if node is not None and node.get('type') == K.String:
+            self._push_diag("S001", node, "String literal not allowed for vec2 parameter '" + d.name + "'")
+            args[arg_key] = self._default_arg(d, [0, 0])
+            return
+        if (node is not None and node.get('type') == K.Call and node['name'] == 'vec2'
+                and not node.get('kwargs') and len(node['args']) == 2):
+            value = []
+            has_non_finite = False
+            for a in node['args']:
+                if a.get('type') == K.Number:
+                    if not _is_finite_number(a['value']):
+                        self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
+                                        + call['name'] + "() (got " + _jsnum(a['value'])
+                                        + ", requires a finite number)")
+                        has_non_finite = True
+                    else:
+                        value.append(a['value'])
+                else:
+                    self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
+                                    + call['name'] + "()")
+                    value.append(0)
+            if has_non_finite:
+                value = self._default_arg(d, [0, 0])
+            args[arg_key] = value
+            return
+        if node is not None and node.get('type') == K.Ident and node['name'] not in _STATE_VALUES:
+            self._push_diag("S003", node)
+        elif node is not None and node.get('type'):
+            self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
+        args[arg_key] = self._default_arg(d, [0, 0])
+
     # 6.3 / 6.4 vec3 / vec4
     def _resolve_vec_arg(self, d, node, call, args, arg_key, n):
         vec_name = "vec3" if n == 3 else "vec4"
@@ -913,12 +970,21 @@ class _Validator:
             return
         if node is not None and node.get('type') == K.Call and node['name'] == vec_name and len(node['args']) == n:
             value = []
+            non_finite = False
             for a in node['args']:
                 if a.get('type') == K.Number:
-                    value.append(a['value'])
+                    if not _is_finite_number(a['value']):
+                        self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
+                                        + call['name'] + "() (got " + _jsnum(a['value'])
+                                        + ", requires a finite number)")
+                        non_finite = True
+                    else:
+                        value.append(a['value'])
                 else:
                     self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
                     value.append(0)
+            if non_finite:
+                value = self._default_arg(d, fallback)
             args[arg_key] = value
             return
         if node is not None and node.get('type') == K.Color:
@@ -1067,16 +1133,24 @@ class _Validator:
             return
         if t == K.Number or t == K.Boolean:
             value = (1 if node['value'] else 0) if t == K.Boolean else node['value']
-            clamped = self._clamp(value, d)
-            if clamped != value:
+            if not _is_finite_number(value):
                 self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
-                                + "() (got " + _jsnum(value) + ", clamped to " + _jsnum(clamped) + ")")
-            arg = clamped
+                                + "() (got " + _jsnum(value) + ", requires a finite number)")
+                if d.default_from is not None and args.get(d.default_from) is not None:
+                    value = args[d.default_from]
+                else:
+                    value = self._default_arg(d)
+            else:
+                clamped = self._clamp(value, d)
+                if clamped != value:
+                    self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
+                                    + "() (got " + _jsnum(value) + ", clamped to " + _jsnum(clamped) + ")")
+                value = clamped
             # The reference keeps a let-bound read's variable reference on the
-            # clamped value ({_varRef, value}) for unparser round-trip.
+            # resolved value ({_varRef, value}) for unparser round-trip.
             if node.get('_varRef'):
-                arg = {'_varRef': node['_varRef'], 'value': clamped}
-            args[arg_key] = arg
+                value = {'_varRef': node['_varRef'], 'value': value}
+            args[arg_key] = value
             return
         if t == K.Func:
             raise UnsupportedDsl("Func numeric params ((state)=>...) are not implemented in the first-cut "

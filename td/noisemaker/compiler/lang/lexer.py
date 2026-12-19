@@ -82,6 +82,9 @@ def lex(src):
     def at(k):
         return src[k] if 0 <= k < n else '\0'
 
+    def is_ident_tail(c):
+        return c != '\0' and (_is_letter(c) or c == '_')
+
     # Only scan source coordinates on failure. Successful tokens and legacy
     # error messages retain their existing position bookkeeping.
     def fail(code, message, start, end):
@@ -157,61 +160,66 @@ def lex(src):
             j = i + 1
             while j < n and _is_digit(src[j]):
                 j += 1
-            lexeme = src[i:j]
-            t = T.OUTPUT_REF if ch == 'o' else T.SOURCE_REF
-            is_member_segment = bool(tokens and tokens[-1].type == T.DOT)
-            if t == T.OUTPUT_REF and not is_member_segment:
-                if not (len(lexeme) == 2 and '0' <= lexeme[1] <= '7'):
-                    fail(
-                        'L004',
-                        f"Output surface reference '{lexeme}' is out of range; expected o0-o7 at line {start_line} col {start_col}",
-                        i,
-                        j,
-                    )
-            tokens.append(Token(t, lexeme, start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                lexeme = src[i:j]
+                t = T.OUTPUT_REF if ch == 'o' else T.SOURCE_REF
+                is_member_segment = bool(tokens and tokens[-1].type == T.DOT)
+                if t == T.OUTPUT_REF and not is_member_segment:
+                    if not (len(lexeme) == 2 and '0' <= lexeme[1] <= '7'):
+                        fail(
+                            'L004',
+                            f"Output surface reference '{lexeme}' is out of range; expected o0-o7 at line {start_line} col {start_col}",
+                            i,
+                            j,
+                        )
+                tokens.append(Token(t, lexeme, start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 5. vol reference (vol + digit) — tested BEFORE vel (rule 8)
         if ch == 'v' and at(i + 1) == 'o' and at(i + 2) == 'l' and _is_digit(at(i + 3)):
             j = i + 3
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.VOL_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.VOL_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 6. geo reference (geo + digit)
         if ch == 'g' and at(i + 1) == 'e' and at(i + 2) == 'o' and _is_digit(at(i + 3)):
             j = i + 3
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.GEO_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.GEO_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 7. xyz reference (xyz + digit)
         if ch == 'x' and at(i + 1) == 'y' and at(i + 2) == 'z' and _is_digit(at(i + 3)):
             j = i + 3
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.XYZ_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.XYZ_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 8. vel reference (vel + digit) — v disambiguated from vol by 3rd char
         if ch == 'v' and at(i + 1) == 'e' and at(i + 2) == 'l' and _is_digit(at(i + 3)):
             j = i + 3
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.VEL_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.VEL_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 9. rgba reference (rgba + digit)
         if (ch == 'r' and at(i + 1) == 'g' and at(i + 2) == 'b' and at(i + 3) == 'a'
@@ -219,10 +227,11 @@ def lex(src):
             j = i + 4
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.RGBA_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.RGBA_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 10. mesh reference (mesh + digit)
         if (ch == 'm' and at(i + 1) == 'e' and at(i + 2) == 's' and at(i + 3) == 'h'
@@ -230,10 +239,11 @@ def lex(src):
             j = i + 4
             while j < n and _is_digit(src[j]):
                 j += 1
-            tokens.append(Token(T.MESH_REF, src[i:j], start_line, start_col))
-            col += j - i
-            i = j
-            continue
+            if not is_ident_tail(at(j)):
+                tokens.append(Token(T.MESH_REF, src[i:j], start_line, start_col))
+                col += j - i
+                i = j
+                continue
 
         # 11. hex color literal (#); only emit for total length 4/7/9
         if ch == '#':

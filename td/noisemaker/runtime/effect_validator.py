@@ -147,6 +147,38 @@ def _is_integer(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _js_number_text(value):
+    """Format a number like the reference's `String(n)` (1.0 -> '1')."""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, int):
+        return str(value)
+    if math.isnan(value):
+        return 'NaN'
+    if math.isinf(value):
+        return 'Infinity' if value > 0 else '-Infinity'
+    return str(int(value)) if value == int(value) else str(value)
+
+
+def _format_diagnostic_value(value):
+    """Format an invalid value for a diagnostic like the reference's `String(value)`.
+
+    A null-prototype object has no string form in the reference; its `String` call
+    throws, and the reference then reports '[object Object]'.
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return _js_number_text(value)
+    if isinstance(value, (list, tuple)):
+        return ','.join(_format_diagnostic_value(entry) for entry in value)
+    return '[object Object]'
+
+
 def _js_typeof(value):
     if isinstance(value, bool):
         return 'boolean'
@@ -350,12 +382,14 @@ def _check_layout_conflicts(entries, errors, label):
                 continue
             overlap = any(c in b['components'] for c in a['components'])
             if a['components'] == b['components']:
-                errors.append(f"{label}: duplicate layout entries '{a['name']}' and '{b['name']}' claim slot {a['slot']} components '{a['components']}'")
+                errors.append(f"{label}: duplicate layout entries '{_format_diagnostic_value(a['name'])}' and '{_format_diagnostic_value(b['name'])}' claim slot {a['slot']} components '{a['components']}'")
             elif overlap:
-                errors.append(f"{label}: layout conflict at slot {a['slot']}: '{a['name']}' ({a['components']}) overlaps '{b['name']}' ({b['components']})")
+                errors.append(f"{label}: layout conflict at slot {a['slot']}: '{_format_diagnostic_value(a['name'])}' ({a['components']}) overlaps '{_format_diagnostic_value(b['name'])}' ({b['components']})")
 
 
-def _validate_enabled_by(cond, errors, label, context):
+def _validate_enabled_by(cond, errors, label, context, visited=None):
+    if visited is None:
+        visited = set()
     if isinstance(cond, str):
         if cond not in context['globalKeys']:
             errors.append(f"{label}: enabledBy references unknown global '{cond}'")
@@ -363,38 +397,45 @@ def _validate_enabled_by(cond, errors, label, context):
     if not _is_obj(cond):
         errors.append(f"{label}: \"enabledBy\" must be a global name or condition object")
         return
-    if 'not' in cond:
+    if id(cond) in visited:
+        errors.append(f"{label}: \"enabledBy\" contains a cycle")
+        return
+    visited.add(id(cond))
+    try:
+        if 'not' in cond:
+            for key in cond:
+                if key != 'not':
+                    errors.append(f"{label}: unknown enabledBy field '{key}'")
+            _validate_enabled_by(cond['not'], errors, label, context, visited)
+            return
+        if 'and' in cond or 'or' in cond:
+            for key in cond:
+                if key not in ('and', 'or'):
+                    errors.append(f"{label}: unknown enabledBy field '{key}'")
+            for branch in ('and', 'or'):
+                if branch in cond:
+                    if not isinstance(cond[branch], list):
+                        errors.append(f"{label}: \"enabledBy.{branch}\" must be an array")
+                    else:
+                        for sub in cond[branch]:
+                            _validate_enabled_by(sub, errors, label, context, visited)
+            return
         for key in cond:
-            if key != 'not':
+            if key != 'param' and key not in ENABLED_BY_OPS:
                 errors.append(f"{label}: unknown enabledBy field '{key}'")
-        _validate_enabled_by(cond['not'], errors, label, context)
-        return
-    if 'and' in cond or 'or' in cond:
-        for key in cond:
-            if key not in ('and', 'or'):
-                errors.append(f"{label}: unknown enabledBy field '{key}'")
-        for branch in ('and', 'or'):
-            if branch in cond:
-                if not isinstance(cond[branch], list):
-                    errors.append(f"{label}: \"enabledBy.{branch}\" must be an array")
-                else:
-                    for sub in cond[branch]:
-                        _validate_enabled_by(sub, errors, label, context)
-        return
-    for key in cond:
-        if key != 'param' and key not in ENABLED_BY_OPS:
-            errors.append(f"{label}: unknown enabledBy field '{key}'")
-    if not isinstance(cond.get('param'), str) or not cond['param']:
-        errors.append(f"{label}: \"enabledBy\" requires a \"param\" string")
-        return
-    if cond['param'] not in context['globalKeys']:
-        errors.append(f"{label}: enabledBy references unknown global '{cond['param']}'")
-    if not any(op in cond for op in ENABLED_BY_OPS):
-        errors.append(f"{label}: \"enabledBy\" requires one of eq/neq/lt/gt/in/notIn")
-    if 'in' in cond and not isinstance(cond['in'], list):
-        errors.append(f"{label}: \"enabledBy.in\" must be an array")
-    if 'notIn' in cond and not isinstance(cond['notIn'], list):
-        errors.append(f"{label}: \"enabledBy.notIn\" must be an array")
+        if not isinstance(cond.get('param'), str) or not cond['param']:
+            errors.append(f"{label}: \"enabledBy\" requires a \"param\" string")
+            return
+        if cond['param'] not in context['globalKeys']:
+            errors.append(f"{label}: enabledBy references unknown global '{cond['param']}'")
+        if not any(op in cond for op in ENABLED_BY_OPS):
+            errors.append(f"{label}: \"enabledBy\" requires one of eq/neq/lt/gt/in/notIn")
+        if 'in' in cond and not isinstance(cond['in'], list):
+            errors.append(f"{label}: \"enabledBy.in\" must be an array")
+        if 'notIn' in cond and not isinstance(cond['notIn'], list):
+            errors.append(f"{label}: \"enabledBy.notIn\" must be an array")
+    finally:
+        visited.discard(id(cond))
 
 
 def _validate_ui(ui, errors, label, context):
@@ -407,7 +448,7 @@ def _validate_ui(ui, errors, label, context):
     if 'label' in ui and (not isinstance(ui['label'], str) or not ui['label']):
         errors.append(f"{label}: \"label\" must be a non-empty string")
     if 'control' in ui and ui['control'] is not False and ui['control'] not in UI_CONTROLS:
-        errors.append(f"{label}: unknown control '{ui['control']}'")
+        errors.append(f"{label}: unknown control '{_format_diagnostic_value(ui['control'])}'")
     if 'category' in ui and (not isinstance(ui['category'], str) or not ui['category']):
         errors.append(f"{label}: \"category\" must be a non-empty string")
     if 'hidden' in ui and not isinstance(ui['hidden'], bool):
@@ -538,7 +579,7 @@ def _validate_globals(globals_, errors, context):
         if not spec.get('type'):
             errors.append(f"{label}: Missing \"type\"")
         elif not isinstance(spec['type'], str) or spec['type'] not in GLOBAL_TYPES:
-            errors.append(f"{label}: Unknown type '{str(spec['type'])}'")
+            errors.append(f"{label}: Unknown type '{_format_diagnostic_value(spec['type'])}'")
 
         if 'default' in spec:
             _validate_default(spec, errors, label)
@@ -624,14 +665,14 @@ def _validate_texture_map(textures, errors, container_name):
             errors.append(f"{label}: \"depth\" must be a positive finite number")
         if 'format' in spec:
             if not isinstance(spec['format'], str) or spec['format'] not in FORMATS:
-                errors.append(f"{label}: unknown format '{spec['format']}'")
+                errors.append(f"{label}: unknown format '{_format_diagnostic_value(spec['format'])}'")
         if 'is3D' in spec and not isinstance(spec['is3D'], bool):
             errors.append(f"{label}: \"is3D\" must be a boolean")
         if 'filter' in spec:
             if container_name != 'textures3d':
                 errors.append(f"{label}: \"filter\" is only supported on 3D texture specs (\"textures3d\")")
             elif spec['filter'] not in TEXTURE_FILTERS:
-                errors.append(f"{label}: unknown filter '{spec['filter']}' (expected 'nearest' or 'linear')")
+                errors.append(f"{label}: unknown filter '{_format_diagnostic_value(spec['filter'])}' (expected 'nearest' or 'linear')")
         if 'mipmaps' in spec:
             if container_name == 'textures3d':
                 errors.append(f"{label}: \"mipmaps\" is only supported on 2D texture specs (\"textures\")")
@@ -666,9 +707,9 @@ def _validate_pass(source, pass_, index, errors, context):
     if 'entryPoint' in pass_ and (not isinstance(pass_['entryPoint'], str) or not pass_['entryPoint']):
         errors.append(f"{label}: \"entryPoint\" must be a non-empty string")
     if 'type' in pass_ and pass_['type'] not in PASS_TYPES:
-        errors.append(f"{label}: unknown pass type '{pass_['type']}'")
+        errors.append(f"{label}: unknown pass type '{_format_diagnostic_value(pass_['type'])}'")
     if 'drawMode' in pass_ and pass_['drawMode'] not in DRAW_MODES:
-        errors.append(f"{label}: unknown drawMode '{pass_['drawMode']}'")
+        errors.append(f"{label}: unknown drawMode '{_format_diagnostic_value(pass_['drawMode'])}'")
     if 'drawBuffers' in pass_ and \
             (not _is_integer(pass_['drawBuffers']) or pass_['drawBuffers'] < 1):
         errors.append(f"{label}: \"drawBuffers\" must be a positive integer")
@@ -777,7 +818,8 @@ def _validate_pass(source, pass_, index, errors, context):
                 if not isinstance(value, str) and not _is_finite_number(value):
                     errors.append(f"{label}: defines['{key}'] must be a string or finite number")
 
-    declared_textures = set(source.get('textures') or {}) | set(source.get('textures3d') or {})
+    declared_textures = set(source.get('textures') if _is_obj(source.get('textures')) else {})
+    declared_textures |= set(source.get('textures3d') if _is_obj(source.get('textures3d')) else {})
 
     if 'inputs' in pass_:
         inputs = pass_['inputs']

@@ -326,6 +326,59 @@ class TestEffectValidator(unittest.TestCase):
                 mutate(d['globals']['flag']['ui'])
                 self.assertTrue(validate_effect_definition(d))
 
+    def test_enabled_by_cycles_are_reported_without_rejecting_shared_conditions(self):
+        negation = {}
+        negation['not'] = negation
+        group = {}
+        group['and'] = [{'or': [group]}]
+        for condition in (negation, group):
+            d = valid_definition()
+            d['globals']['amount']['ui']['enabledBy'] = condition
+            self.assertTrue(any('cycle' in e and 'enabledBy' in e
+                                for e in validate_effect_definition(d)),
+                            repr(condition))
+        shared = {'param': 'mode', 'eq': 1}
+        d = valid_definition()
+        d['globals']['amount']['ui']['enabledBy'] = {'or': [shared, shared]}
+        self.assertEqual(validate_effect_definition(d), [])
+
+    def test_invalid_texture_containers_do_not_declare_numbered_names(self):
+        for invalid in ('abc', [{}, {}]):
+            for key in ('textures', 'textures3d'):
+                with self.subTest(container=key, invalid=invalid):
+                    d = valid_definition()
+                    d[key] = invalid
+                    d['passes'] = [{'program': 'probe',
+                                    'inputs': {'tex': '0'}, 'outputs': {'color': '1'}}]
+                    errors = validate_effect_definition(d)
+                    self.assertTrue(any("unsupported texture '0'" in e for e in errors), errors)
+                    self.assertTrue(any("unsupported output '1'" in e for e in errors), errors)
+
+    def test_invalid_enum_values_and_layout_names_report_without_coercion_errors(self):
+        for value in ({'a': 1}, [1]):
+            with self.subTest(value=repr(value)):
+                d = valid_definition()
+                d['globals']['amount']['ui']['control'] = value
+                d['globals']['mode']['type'] = value
+                d['textures']['scratch']['format'] = value
+                d['textures3d'] = {'volume': {'width': 8, 'height': 8, 'depth': 8,
+                                              'filter': value}}
+                d['passes'][0]['type'] = value
+                d['passes'][0]['drawMode'] = value
+                d['uniformLayout'] = [
+                    {'name': value, 'slot': 0, 'components': 'xy'},
+                    {'name': 'time', 'slot': 0, 'components': 'y'},
+                ]
+                errors = validate_effect_definition(d)
+                for message in ('unknown control', 'Unknown type', 'unknown format',
+                                'unknown filter', 'unknown pass type', 'unknown drawMode',
+                                'layout conflict'):
+                    self.assertTrue(any(message in e for e in errors), (message, errors))
+                if isinstance(value, dict):
+                    self.assertIn("unknown control '[object Object]'", ' '.join(errors))
+                else:
+                    self.assertIn("unknown control '1'", ' '.join(errors))
+
     def test_ui_reset_on_change_is_accepted_as_a_boolean_and_diagnosed_otherwise(self):
         d = valid_definition()
         d['globals']['mode']['ui']['resetOnChange'] = True

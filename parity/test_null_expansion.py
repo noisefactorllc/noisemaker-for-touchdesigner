@@ -7,7 +7,9 @@ absent argument (use the declared default) from an explicit null argument
 (keep the null uniform; omit the null define from the program entry and its
 name suffix, while the normalized pass carries that define as 0). A let-bound
 argument arrives as a {_varRef, value} read; the reference contributes its
-value, null included, so both a null uniform and a finite value survive.
+value, null included, so both a null uniform and a finite value survive. A
+non-finite value is rejected at validation (S002) and takes the parameter
+default, so the expander receives the default.
 
 The runtime binder then converts null numeric components at the upload
 boundary, mirroring the reference WebGL2 backend: packed arrays and matrices
@@ -38,40 +40,26 @@ class NullExpansionTests(unittest.TestCase):
     def effect_pass(self, graph, effect):
         return next(p for p in graph["passes"] if p.get("func") == effect)
 
-    def test_let_bound_nonfinite_arguments_contribute_their_clamped_values(self):
+    def test_let_bound_nonfinite_arguments_take_their_defaults(self):
         cases = [
-            ("noise(speed: x)", "noise", "speed",
-             {"1 / 0": 100, "-1 / 0": -100, "0 / 0": float("nan")}),
-            ("noise().adjust(brightness: x)", "adjust", "brightness",
-             {"1 / 0": 10, "-1 / 0": 0, "0 / 0": float("nan")}),
-            ("noise().adjust(rotation: x)", "adjust", "rotation",
-             {"1 / 0": 180, "-1 / 0": -180, "0 / 0": float("nan")}),
+            ("noise(speed: x)", "noise", "speed", 25),
+            ("noise().adjust(brightness: x)", "adjust", "brightness", 1),
+            ("noise().adjust(rotation: x)", "adjust", "rotation", 0),
         ]
-        for call, effect, parameter, expected in cases:
-            for expression, value in expected.items():
+        for call, effect, parameter, default in cases:
+            for expression in ("1 / 0", "-1 / 0", "0 / 0"):
                 with self.subTest(expression=expression, parameter=parameter):
                     graph = self.compile(call, "let x = %s\n" % expression)
                     uniform = self.effect_pass(graph, effect)["uniforms"][parameter]
-                    if math.isnan(value):
-                        self.assertTrue(math.isnan(uniform))
-                    else:
-                        self.assertEqual(value, uniform)
+                    self.assertEqual(default, uniform)
 
-    def test_let_bound_nonfinite_define_keeps_its_value_and_suffix(self):
-        for expression, suffix, raw in (
-            ("1 / 0", "Infinity", float("inf")),
-            ("-1 / 0", "-Infinity", float("-inf")),
-            ("0 / 0", "NaN", float("nan")),
-        ):
+    def test_let_bound_nonfinite_define_takes_the_default_and_suffix(self):
+        for expression in ("1 / 0", "-1 / 0", "0 / 0"):
             with self.subTest(expression=expression):
                 graph = self.compile("noise(loopOffset: x)", "let x = %s\n" % expression)
                 render_pass = self.effect_pass(graph, "noise")
-                self.assertIn("__LOOP_OFFSET_%s" % suffix, render_pass["program"])
-                define = render_pass["defines"]["LOOP_OFFSET"]
-                if math.isnan(raw):
-                    self.assertTrue(math.isnan(define))
-                else:
-                    self.assertEqual(raw, define)
+                self.assertIn("__LOOP_OFFSET_300", render_pass["program"])
+                self.assertEqual(300, render_pass["defines"]["LOOP_OFFSET"])
 
     def test_let_bound_finite_argument_contributes_its_value(self):
         graph = self.compile("noise(speed: x)", "let x = 5\n")
@@ -95,7 +83,7 @@ class NullExpansionTests(unittest.TestCase):
                 self.assertEqual(expected, render_pass["defines"]["LOOP_OFFSET"])
                 self.assertIn("__LOOP_OFFSET_%s" % expected, render_pass["program"])
 
-    def test_real_remap_layout_packs_nonfinite_components_raw(self):
+    def test_real_remap_layout_packs_the_default_for_nonfinite_components(self):
         huge = "1" + "0" * 400
         graph = self.compile("remap(zoneCount: 1, zone0_bounds: bounds)",
                              "let bounds = [%s, -0, 3, 4]\n" % huge)
@@ -108,31 +96,29 @@ class NullExpansionTests(unittest.TestCase):
         packed = uniform_binder.pack_uniforms_with_layout(render_pass["uniforms"], layout)
         offset = layout["zone0_bounds"]["slot"] * 4
         quad = packed[offset:offset + 4]
-        self.assertTrue(math.isinf(quad[0]) and quad[0] > 0)
-        self.assertEqual(0.0, quad[1])
-        self.assertLess(math.copysign(1.0, quad[1]), 0)
-        self.assertEqual([3.0, 4.0], quad[2:4])
+        self.assertEqual([0.0, 0.0, 1.0, 1.0], quad)
         self.assertEqual(uniform_binder.declared_array_uniforms(shader)["data"]["length"] * 4,
                          len(packed))
 
-    def test_vector_binding_carries_nonfinite_components_raw(self):
+    def test_vector_binding_carries_the_default_for_nonfinite_components(self):
         graph = self.compile("solid(color: color)", "let color = [1 / 0, 0.5, 0.25, 1 / 0]\n")
         value = self.effect_pass(graph, "solid")["uniforms"]["color"]
-        self.assertEqual([float("inf"), 0.5, 0.25, float("inf")], value)
+        self.assertEqual([0.5, 0.5, 0.5], value)
         target = SimpleNamespace(par=SimpleNamespace())
         self.assertEqual(1, uniform_binder.bind_uniforms(target, {"color": value}))
         self.assertEqual("color", target.par.vec0name)
-        self.assertEqual([float("inf"), 0.5, 0.25, float("inf")],
-                         [getattr(target.par, "vec0" + c) for c in uniform_binder.VEC_COMPONENTS])
+        self.assertEqual([0.5, 0.5, 0.5],
+                         [getattr(target.par, "vec0" + c)
+                          for c in uniform_binder.VEC_COMPONENTS[:3]])
 
-    def test_scalar_binding_binds_the_clamped_let_value(self):
+    def test_scalar_binding_binds_the_default_let_value(self):
         graph = self.compile("noise(speed: x)", "let x = 1 / 0\n")
         value = self.effect_pass(graph, "noise")["uniforms"]["speed"]
-        self.assertEqual(100, value)
+        self.assertEqual(25, value)
         target = SimpleNamespace(par=SimpleNamespace())
         self.assertEqual(1, uniform_binder.bind_uniforms(target, {"speed": value}))
         self.assertEqual("speed", target.par.vec0name)
-        self.assertEqual(100, target.par.vec0valuex)
+        self.assertEqual(25, target.par.vec0valuex)
 
     def test_scalar_binding_preserves_explicit_null_as_zero(self):
         target = SimpleNamespace(par=SimpleNamespace())

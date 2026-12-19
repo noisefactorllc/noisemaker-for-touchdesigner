@@ -89,7 +89,7 @@ class ValidatorContractTests(unittest.TestCase):
     def test_namespace_registration_rejects_surface_reference_names(self):
         registry = EffectRegistry()
         original = list(registry.namespaces)
-        for name in ("o1", "o7paint", "s1", "vol0", "geo2", "xyz3", "vel4", "rgba5", "mesh6"):
+        for name in ("o1", "s1", "vol0", "geo2", "xyz3", "vel4", "rgba5", "mesh6"):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(ValueError, "surface reference"):
                     registry.register_namespace(name)
@@ -101,6 +101,15 @@ class ValidatorContractTests(unittest.TestCase):
                 registry.register_namespace(name)
                 self.assertTrue(registry.is_valid_namespace(name))
                 self.assertEqual(1, registry.namespaces.count(name))
+        # A name that only starts with a surface reference is one identifier.
+        for name in ("o7paint", "o0x", "s1Tools", "vol0x", "mesh0Tools"):
+            with self.subTest(prefixed_name=name):
+                self.assertEqual("IDENT", lex(name)[0].type)
+                registry.register_namespace(name)
+                self.assertTrue(registry.is_valid_namespace(name))
+        self.assertEqual(original + ["ocean", "volumeLab", "rgbaPaint", "meshWork",
+                                     "o7paint", "o0x", "s1Tools", "vol0x", "mesh0Tools"],
+                         registry.namespaces)
 
     def test_namespace_registration_rejects_lexer_errors_without_mutation(self):
         registry = EffectRegistry()
@@ -410,6 +419,21 @@ class ValidatorContractTests(unittest.TestCase):
             ['LET', 'RENDER', 'WRITE', 'WRITE3D', 'TRUE', 'FALSE', 'IF', 'ELIF',
              'ELSE', 'BREAK', 'CONTINUE', 'RETURN', 'SEARCH', 'SUBCHAIN', 'EOF'],
             [t.type for t in lex(source)])
+
+    def test_surface_reference_prefixes_need_an_identifier_boundary(self):
+        refs = {'o0': 'OUTPUT_REF', 's1': 'SOURCE_REF', 'vol0': 'VOL_REF',
+                'geo2': 'GEO_REF', 'xyz3': 'XYZ_REF', 'vel4': 'VEL_REF',
+                'rgba5': 'RGBA_REF', 'mesh6': 'MESH_REF'}
+        for name, kind in refs.items():
+            with self.subTest(name=name):
+                self.assertEqual([kind, 'EOF'], [t.type for t in lex(name)])
+                self.assertEqual([('IDENT', name + 'x'), ('EOF', '')],
+                                 [(t.type, t.lexeme) for t in lex(name + 'x')])
+                self.assertEqual([('IDENT', name + '_tail'), ('EOF', '')],
+                                 [(t.type, t.lexeme) for t in lex(name + '_tail')])
+        # An out-of-range output surface is a name when an identifier character follows it.
+        self.assertEqual([('IDENT', 'o8x'), ('EOF', '')],
+                         [(t.type, t.lexeme) for t in lex('o8x')])
 
     def test_parser_structured_diagnostics(self):
         cases = [

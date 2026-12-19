@@ -7,6 +7,19 @@ paletteOffset/Amp/Freq/Phase (vec3) and expand_mode(index) to paletteMode (int).
 from the 0-based palette ENUM (reference/03 §8) — do not conflate.
 """
 
+import math
+
+
+def _palette_index(index):
+    if isinstance(index, bool):
+        return None
+    if isinstance(index, float):
+        return int(index) if math.isfinite(index) and index.is_integer() else None
+    if isinstance(index, int):
+        return index
+    return None
+
+
 # Each entry: (amp, freq, offset, phase, mode) — constructor order from PaletteExpansion.cs.
 _PALETTES = [
     ([.76, .88, .37], [1, 1, 1], [.93, .97, .52], [.21, .41, .56], 3),                                  # 1 seventiesShirt
@@ -69,8 +82,8 @@ _PALETTES = [
 
 def expand_vectors(index):
     """Five expanded vec3 uniforms (insertion-ordered) or None when out of range [1,55]."""
-    idx = int(index)
-    if idx <= 0 or idx > 55:
+    idx = _palette_index(index)
+    if idx is None or idx <= 0 or idx > 55:
         return None
     amp, freq, offset, phase, _mode = _PALETTES[idx - 1]
     return [
@@ -82,7 +95,7 @@ def expand_vectors(index):
 
 
 def expand_mode(index):
-    idx = int(index)
-    if idx <= 0 or idx > 55:
+    idx = _palette_index(index)
+    if idx is None or idx <= 0 or idx > 55:
         return None
     return _PALETTES[idx - 1][4]
