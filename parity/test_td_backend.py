@@ -625,6 +625,12 @@ class DepositShaderSourceTests(unittest.TestCase):
         self.assertIn("vColor = col * brightnessFade * layerWeight;", vert)
         self.assertIn("blurWeight(vSpriteUV, center, expansion)", self.shaders.BILLBOARD_FRAG)
 
+    def test_billboard_rounds_the_deposit_to_the_reference_mantissa(self):
+        frag = self.shaders.BILLBOARD_FRAG
+        self.assertIn("uintBitsToFloat((floatBitsToUint(color.x) + 0x400u) & 0xFFFFF800u)", frag)
+        self.assertIn("uintBitsToFloat((floatBitsToUint(color.w) + 0x400u) & 0xFFFFF800u)", frag)
+        self.assertIn("fragColor = TDOutputSwizzle(roundMantissa(color));", frag)
+
 
 class TexturePolicyFieldsTests(unittest.TestCase):
     """GAP-004: mipmaps/persistent/filter ride through the graph data model."""
