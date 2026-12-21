@@ -315,6 +315,17 @@ def _midi_channel(state, channel_number):
     return None
 
 
+def _trigger_decay(current_time, note_time, sensitivity):
+    elapsed = (
+        max(0.0, current_time - note_time)
+        if (_finite_number(current_time) and _finite_number(note_time))
+        else 0.0
+    )
+    rate = max(0.0, sensitivity) if _finite_number(sensitivity) else 0.0
+    product = elapsed * rate * 0.001
+    return min(1.0, max(0.0, product)) if math.isfinite(product) else 1.0
+
+
 def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivity):
     if config.get("_invalid") or midi_state is None:
         return minimum
@@ -381,9 +392,8 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
         raw = velocity
     elif mode in (3, 4) and gate == 1:
         raw = key if mode == 3 else velocity
-        elapsed = wall_time_ms - _member(note, "time", wall_time_ms)
-        decay = min(1, elapsed * sensitivity * 0.001)
-        raw *= 1 - decay
+        decay = _trigger_decay(wall_time_ms, _member(note, "time", wall_time_ms), sensitivity)
+        raw *= 1.0 - decay
     return minimum + (raw / 127) * (maximum - minimum)
 
 

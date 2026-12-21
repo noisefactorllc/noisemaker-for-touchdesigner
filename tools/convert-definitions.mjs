@@ -102,7 +102,7 @@ function projectPass (pass) {
   const out = { name: pass.name, program: pass.program }
   out.inputs = pass.inputs || {}
   if (pass.uniforms !== undefined) out.uniforms = pass.uniforms
-  out.outputs = pass.outputs || {}
+  if (pass.outputs !== undefined) out.outputs = pass.outputs
   // Execution modifiers (mostly used by agent/compute effects).
   if (pass.drawMode !== undefined) out.drawMode = pass.drawMode
   if (pass.drawBuffers !== undefined) out.drawBuffers = pass.drawBuffers
@@ -114,6 +114,9 @@ function projectPass (pass) {
   if (pass.viewport !== undefined) out.viewport = pass.viewport
   if (pass.type !== undefined) out.type = pass.type
   if (pass.entryPoint !== undefined) out.entryPoint = pass.entryPoint
+  if (pass.workgroups !== undefined) out.workgroups = pass.workgroups
+  if (pass.storageBuffers !== undefined) out.storageBuffers = pass.storageBuffers
+  if (pass.storageTextures !== undefined) out.storageTextures = pass.storageTextures
   // Per-pass runIf/skipIf gating (reference Pipeline.shouldSkipPass). Reference 0ed489ec now
   // DOES serialize this onto the compiled graph pass (expander.js's `conditions: passDef.conditions`),
   // so it flows through both the graph diff AND the TD backend's build-time pass-emission gate.
@@ -130,11 +133,18 @@ function projectTextures (textures, is3D) {
   const out = {}
   for (const [id, spec] of Object.entries(textures)) {
     const t = {}
+    const volume = Boolean(is3D || spec.is3D)
     if (spec.width !== undefined) t.width = spec.width
     if (spec.height !== undefined) t.height = spec.height
     if (spec.depth !== undefined) t.depth = spec.depth
-    if (is3D || spec.is3D) t.is3D = true
+    if (volume) t.is3D = true
     t.format = spec.format || 'rgba16f'
+    if (volume) {
+      if (spec.filter !== undefined) t.filter = spec.filter
+    } else {
+      if (spec.mipmaps !== undefined) t.mipmaps = spec.mipmaps
+      if (spec.persistent !== undefined) t.persistent = spec.persistent
+    }
     out[id] = t
   }
   return out

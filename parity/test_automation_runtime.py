@@ -242,6 +242,38 @@ class AutomationRuntimeTests(unittest.TestCase):
         requirements = get_audio_input_requirements(graph, effects_root)
         self.assertEqual([], requirements["selected"])
 
+    def test_midi_trigger_decay_clamps_non_negative_and_guards_non_finite(self):
+        from noisemaker.runtime.automation import _evaluate_midi
+
+        for mode, field in ((3, "key"), (4, "velocity")):
+            cfg = {"type": "Midi", "channel": 1, "mode": mode}
+
+            def eval_at(note_time, wall_ms, sens):
+                midi = {"channels": {"1": {"gate": 1, field: 127, "time": note_time}}}
+                return _evaluate_midi(cfg, midi, wall_ms, 0.0, 1.0, sens)
+
+            self.assertAlmostEqual(0.5, eval_at(500.0, 1000.0, 1.0), places=9)
+            self.assertEqual(0.0, eval_at(0.0, 2000.0, 1.0))
+
+            self.assertEqual(1.0, eval_at(2000.0, 1000.0, 1.0))
+            self.assertEqual(1.0, eval_at(0.0, 1000.0, -2.0))
+
+            for bad_time in (float("nan"), float("-inf"), float("inf"), None):
+                self.assertEqual(1.0, eval_at(bad_time, 1000.0, 1.0))
+            for bad_wall in (float("nan"), float("-inf"), float("inf")):
+                self.assertEqual(1.0, eval_at(500.0, bad_wall, 1.0))
+
+            for bad_sens in (float("nan"), float("inf"), float("-inf")):
+                self.assertEqual(1.0, eval_at(0.0, 1000.0, bad_sens))
+
+            self.assertEqual(0.0, eval_at(-1e308, 1e308, 1e10))
+
+        with mock.patch("noisemaker.runtime.automation.clock.time", return_value=1.0):
+            for note_time, sens in ((2000.0, 1.0), (0.0, -2.0), (float("nan"), 1.0)):
+                desc = {"type": "Midi", "channel": 1, "mode": 4, "min": 0, "max": 1, "sensitivity": sens}
+                ext = {"midi": {"channels": {"1": {"gate": 1, "velocity": 127, "time": note_time}}}}
+                self.assertEqual(1.0, resolve_uniform_value(desc, 0.0, None, ext))
+
 
 if __name__ == "__main__":
     unittest.main()

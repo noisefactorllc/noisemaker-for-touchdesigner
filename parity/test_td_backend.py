@@ -982,5 +982,161 @@ class MeshRenderTrianglesBuildTests(unittest.TestCase):
         self.assertIs(comp.inputConnectors[1].targets[0], rnd)
 
 
+class ConditionalSkipAndFeedbackTests(unittest.TestCase):
+    """Conditional pass skipping resolves automation, uses strict equality, and filters feedback."""
+
+    def test_detect_feedback_ignores_skipped_self_loop_and_skipped_early_writer(self):
+        from noisemaker.runtime.render_graph import Pass, RenderGraph
+
+        backend = td_backend.TDBackend(None, "/unused")
+
+        skipped_self_loop = RenderGraph(
+            id="g1", source="", render_surface="o0",
+            passes=[
+                Pass(
+                    id="p_skipped", pass_type="effect", namespace="synth", func="f",
+                    prog_name="f", program="f",
+                    inputs={"selfTex": "ghostTex"},
+                    outputs={"fragColor": "ghostTex"},
+                    uniforms={"enabled": 0},
+                    conditions={"runIf": [{"uniform": "enabled", "equals": 1}]},
+                ),
+                Pass(
+                    id="p_active", pass_type="effect", namespace="synth", func="g",
+                    prog_name="g", program="g",
+                    inputs={},
+                    outputs={"fragColor": "global_o0"},
+                ),
+            ],
+            allocations={}, textures={}, programs={},
+        )
+        backend._detect_feedback(skipped_self_loop)
+        self.assertEqual({}, backend._feedback)
+        self.assertFalse(backend.has_feedback)
+
+        masked_feedback = RenderGraph(
+            id="g2", source="", render_surface="o0",
+            passes=[
+                Pass(
+                    id="p_skipped_writer", pass_type="effect", namespace="synth", func="init",
+                    prog_name="init", program="init",
+                    inputs={},
+                    outputs={"fragColor": "stateTex"},
+                    uniforms={"mode": 0},
+                    conditions={"runIf": [{"uniform": "mode", "equals": 1}]},
+                ),
+                Pass(
+                    id="p_reader", pass_type="effect", namespace="synth", func="read",
+                    prog_name="read", program="read",
+                    inputs={"prev": "stateTex"},
+                    outputs={"fragColor": "global_o0"},
+                ),
+                Pass(
+                    id="p_writer", pass_type="effect", namespace="synth", func="write",
+                    prog_name="write", program="write",
+                    inputs={"src": "global_o0"},
+                    outputs={"fragColor": "stateTex"},
+                ),
+            ],
+            allocations={}, textures={}, programs={},
+        )
+        backend._detect_feedback(masked_feedback)
+        self.assertIn("stateTex", backend._feedback)
+        self.assertTrue(backend.has_feedback)
+
+    def test_should_skip_pass_evaluates_automated_conditions_and_strict_bool_equality(self):
+        from noisemaker.compiler.dsl_compiler import compile_graph
+        from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        from noisemaker.runtime.render_graph import Pass, RenderGraph
+
+        backend = td_backend.TDBackend(None, "/unused", time=0.25)
+
+        skip_zero = Pass(
+            id="p0", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": False},
+            conditions={"skipIf": [{"uniform": "flag", "equals": 0}]},
+        )
+        self.assertFalse(backend._should_skip_pass(skip_zero))
+
+        run_one = Pass(
+            id="p1", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": True},
+            conditions={"runIf": [{"uniform": "flag", "equals": 1}]},
+        )
+        self.assertTrue(backend._should_skip_pass(run_one))
+
+        skip_false = Pass(
+            id="p2", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f",
+            uniforms={"flag": False},
+            conditions={"skipIf": [{"uniform": "flag", "equals": False}]},
+        )
+        self.assertTrue(backend._should_skip_pass(skip_false))
+
+        reg = EffectRegistry.load_from_directory()
+        lit_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: 0).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        osc_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: osc(min: 0, max: 0)).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        lit_ap = [p for p in lit_graph.passes if p.conditions and any(
+            c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+        )]
+        osc_ap = [p for p in osc_graph.passes if p.conditions and any(
+            c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+        )]
+        self.assertGreaterEqual(len(osc_ap), 5)
+        self.assertEqual([p.id for p in lit_ap if not backend._should_skip_pass(p)], [])
+        self.assertEqual([p.id for p in osc_ap if not backend._should_skip_pass(p)], [])
+
+        vm_graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsRender(viewMode: osc(min: 0, max: 0)).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        active_deposits = [
+            p.program for p in vm_graph.passes
+            if p.program and "deposit" in p.program and not backend._should_skip_pass(p)
+        ]
+        self.assertEqual(len(active_deposits), 1)
+        self.assertTrue(active_deposits[0].endswith("deposit__VIEW_MODE_0"))
+
+    def test_time_varying_skip_if_automation_keeps_pass_built_even_when_zero_at_build_time(self):
+        from noisemaker.compiler.dsl_compiler import compile_graph
+        from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        reg = EffectRegistry.load_from_directory()
+        backend = td_backend.TDBackend(None, "/unused", time=0.25)
+
+        for expr in (
+            "osc(type: oscKind.square, min: 0, max: 5)",
+            "osc(type: oscKind.sine, min: 0, max: 5, offset: 0.75)",
+            "midi(channel: 1, min: 0, max: 5)",
+        ):
+            with self.subTest(aperture=expr):
+                graph = RenderGraph.from_dict(compile_graph(
+                    "search synth, render\n"
+                    f"solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: {expr}).write(o0)\n"
+                    "render(o0)\n",
+                    reg,
+                ))
+                ap_passes = [p for p in graph.passes if p.conditions and any(
+                    c.get("uniform") == "aperture" for c in (p.conditions.get("skipIf") or [])
+                )]
+                kept = [p.id for p in ap_passes if not backend._should_skip_pass(p)]
+                self.assertEqual(len(kept), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

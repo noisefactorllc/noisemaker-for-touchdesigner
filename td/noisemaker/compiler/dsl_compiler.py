@@ -164,6 +164,13 @@ def _normalize_texture(src):
         out['depth'] = src['depth']
     if is3d:
         out['is3D'] = True
+        if src.get('filter'):
+            out['filter'] = src['filter']
+    else:
+        if src.get('mipmaps') is not None:
+            out['mipmaps'] = src['mipmaps']
+        if src.get('persistent') is not None:
+            out['persistent'] = src['persistent']
     return out
 
 

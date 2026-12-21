@@ -183,6 +183,13 @@ def _parse_texture_spec(s):
         spec['width'] = 'screen'
     if spec['height'] is None:
         spec['height'] = 'screen'
+    filter_val = _str_of(s, 'filter')
+    if filter_val:
+        spec['filter'] = filter_val
+    if isinstance(s.get('mipmaps'), bool):
+        spec['mipmaps'] = s['mipmaps']
+    if isinstance(s.get('persistent'), bool):
+        spec['persistent'] = s['persistent']
     return spec
 
 
