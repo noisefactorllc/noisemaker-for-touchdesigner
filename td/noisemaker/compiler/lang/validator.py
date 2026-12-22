@@ -923,9 +923,7 @@ class _Validator:
         if node is not None and node.get('type') == K.Color:
             args[arg_key] = list(node['value'])
             return
-        if node is not None and node.get('type') == K.Ident and node['name'] not in _STATE_VALUES:
-            self._push_diag("S003", node)
-        elif node is not None and node.get('type'):
+        if node is not None and node.get('type') != K.Ident:
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
         args[arg_key] = self._default_arg(d)
 
@@ -982,8 +980,6 @@ class _Validator:
                         non_finite = True
                     else:
                         value.append(a['value'])
-                elif n == 3 and a.get('type') in _AUTOMATION_FIELDS:
-                    value.append(self._compile_automation_descriptor(a))
                 else:
                     self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
                     value.append(0)
@@ -994,9 +990,7 @@ class _Validator:
         if node is not None and node.get('type') == K.Color:
             args[arg_key] = [node['value'][k] for k in range(n)]
             return
-        if node is not None and node.get('type') == K.Ident and node['name'] not in _STATE_VALUES:
-            self._push_diag("S003", node)
-        elif node is not None and node.get('type'):
+        if node is not None and node.get('type') != K.Ident:
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name'] + "()")
         args[arg_key] = self._default_arg(d, fallback)
 

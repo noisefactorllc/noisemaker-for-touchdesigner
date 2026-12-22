@@ -1,4 +1,4 @@
-"""Unit tests for vec3 automation components and S003 on undefined vec/color identifiers."""
+"""Unit tests for vec3 automation components and undefined vec/color identifiers."""
 
 import sys
 import unittest
@@ -7,7 +7,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / 'td'))
 
-from noisemaker.compiler.dsl_compiler import CompileError, compile_graph  # noqa: E402
+from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
@@ -23,49 +23,46 @@ class VecAutomationAndUndefinedIdentTests(unittest.TestCase):
         reg = registry or self.registry
         return validate(parse(lex(source), reg), reg)
 
-    def test_vec3_accepts_osc_midi_audio_components_without_diagnostics(self):
-        for expr, expected_type in (
-            ('osc()', 'Oscillator'),
-            ('midi(channel: 1)', 'Midi'),
-            ('audio(band: low)', 'Audio'),
+    def test_vec3_replaces_automation_components_with_zero_and_warns_s002(self):
+        for expr in (
+            'osc()',
+            'midi(channel: 1)',
+            'audio(band: low)',
         ):
             with self.subTest(expr=expr):
                 src = (
                     'search synth, render\n'
-                    f'noise().renderLandscape3d(lightDirection: vec3({expr}, 0, 0)).write(o0)\n'
+                    f'noise().renderLandscape3d(lightDirection: vec3({expr}, 0.25, 0.5)).write(o0)\n'
                     'render(o0)\n'
                 )
                 out = self._validate(src)
-                self.assertEqual([], out['diagnostics'])
-                step = out['plans'][0]['chain'][1]
-                light = step['args']['lightDirection']
-                self.assertEqual(len(light), 3)
-                self.assertIsInstance(light[0], dict)
-                self.assertEqual(light[0]['type'], expected_type)
-                self.assertEqual(light[1], 0)
-                self.assertEqual(light[2], 0)
+                self.assertEqual(
+                    [(d['code'], d['severity']) for d in out['diagnostics']],
+                    [('S002', 'warning')],
+                )
+                self.assertEqual(
+                    out['plans'][0]['chain'][1]['args']['lightDirection'], [0, 0.25, 0.5])
 
                 graph = compile_graph(src, self.registry)
-                self.assertTrue(any(
-                    isinstance((p.get('uniforms') or {}).get('lightDirection'), list)
-                    and isinstance(p['uniforms']['lightDirection'][0], dict)
-                    and p['uniforms']['lightDirection'][0].get('type') == expected_type
-                    for p in graph['passes']
-                ))
+                values = [
+                    p['uniforms']['lightDirection'] for p in graph['passes']
+                    if 'lightDirection' in (p.get('uniforms') or {})
+                ]
+                self.assertTrue(values)
+                for value in values:
+                    self.assertEqual(value, [0, 0.25, 0.5])
 
-    def test_vec3_accepts_let_bound_automation_component(self):
+    def test_vec3_replaces_let_bound_automation_component_with_zero_and_warns_s002(self):
         src = (
             'search synth, render\n'
             'let r = osc(min: 0.2, max: 0.8)\n'
-            'noise().renderLandscape3d(lightDirection: vec3(r, 0, 0)).write(o0)\n'
+            'noise().renderLandscape3d(lightDirection: vec3(r, 0.25, 0.5)).write(o0)\n'
             'render(o0)\n'
         )
         out = self._validate(src)
-        self.assertEqual([], out['diagnostics'])
-        light = out['plans'][0]['chain'][1]['args']['lightDirection']
-        self.assertEqual(light[0]['type'], 'Oscillator')
-        self.assertEqual(light[0]['min'], 0.2)
-        self.assertEqual(light[0]['max'], 0.8)
+        self.assertEqual(
+            [(d['code'], d['severity']) for d in out['diagnostics']], [('S002', 'warning')])
+        self.assertEqual(out['plans'][0]['chain'][1]['args']['lightDirection'], [0, 0.25, 0.5])
 
     def test_vec3_and_vec4_reject_nonfinite_components_with_s002(self):
         vec3_src = (
@@ -99,28 +96,26 @@ class VecAutomationAndUndefinedIdentTests(unittest.TestCase):
         self.assertIn('(got Infinity, requires a finite number)', out4['diagnostics'][0]['message'])
         self.assertEqual(out4['plans'][0]['chain'][0]['args']['v4'], [0.25, 0.5, 0.75, 1.0])
 
-    def test_undefined_identifiers_emit_s003_on_vec3_vec4_and_color(self):
+    def test_undefined_identifiers_use_the_default_on_vec3_vec4_and_color(self):
         vec3_src = (
             'search synth, render\n'
             'noise().renderLandscape3d(lightDirection: nopeVar).write(o0)\n'
             'render(o0)\n'
         )
         out3 = self._validate(vec3_src)
+        self.assertEqual(out3['diagnostics'], [])
         self.assertEqual(
-            [(d['code'], d['severity'], d['identifier']) for d in out3['diagnostics']],
-            [('S003', 'error', 'nopeVar')],
-        )
-        with self.assertRaises(CompileError):
-            compile_graph(vec3_src, self.registry)
+            out3['plans'][0]['chain'][1]['args']['lightDirection'], [-0.4, 0.85, 0.6])
+        compile_graph(vec3_src, self.registry)
 
-        color_src = 'search synth\nsolid(color: nopeColor).write(o0)\nrender(o0)\n'
-        out_color = self._validate(color_src)
+        color_src = 'search synth\nsolid(color: %s).write(o0)\nrender(o0)\n'
+        out_color = self._validate(color_src % 'nopeColor')
+        self.assertEqual(out_color['diagnostics'], [])
+        default_color = self._validate('search synth\nsolid().write(o0)\nrender(o0)\n')
         self.assertEqual(
-            [(d['code'], d['severity'], d['identifier']) for d in out_color['diagnostics']],
-            [('S003', 'error', 'nopeColor')],
-        )
-        with self.assertRaises(CompileError):
-            compile_graph(color_src, self.registry)
+            out_color['plans'][0]['chain'][0]['args']['color'],
+            default_color['plans'][0]['chain'][0]['args']['color'])
+        compile_graph(color_src % 'nopeColor', self.registry)
 
         reg = EffectRegistry.load_from_directory()
         reg.register({
@@ -130,27 +125,26 @@ class VecAutomationAndUndefinedIdentTests(unittest.TestCase):
             'namespace': 'user',
             'func': 'vec4Probe',
             'globals': {
-                'v4': {'type': 'vec4', 'default': [0, 0, 0, 1], 'uniform': 'v4'},
+                'v4': {'type': 'vec4', 'default': [0.25, 0.5, 0.75, 1.0], 'uniform': 'v4'},
             },
             'passes': [{'name': 'main', 'program': 'main', 'inputs': {}, 'outputs': {'fragColor': 'outputTex'}}],
         })
         reg._ops['user.vec4Probe'].args[0].type = 'vec4'
         vec4_src = 'search user\nvec4Probe(v4: nopeVec4).write(o0)\nrender(o0)\n'
         out4 = self._validate(vec4_src, reg)
-        self.assertEqual(
-            [(d['code'], d['severity'], d['identifier']) for d in out4['diagnostics']],
-            [('S003', 'error', 'nopeVec4')],
-        )
-        with self.assertRaises(CompileError):
-            compile_graph(vec4_src, reg)
+        self.assertEqual(out4['diagnostics'], [])
+        self.assertEqual(out4['plans'][0]['chain'][0]['args']['v4'], [0.25, 0.5, 0.75, 1.0])
+        compile_graph(vec4_src, reg)
 
-    def test_state_value_identifier_emits_s002_not_s003_on_vec3_and_color(self):
+    def test_state_value_identifiers_use_the_default_on_vec3_and_color(self):
         vec3_state = self._validate(
             'search synth, render\nnoise().renderLandscape3d(lightDirection: time).write(o0)\nrender(o0)\n'
         )
-        self.assertEqual([d['code'] for d in vec3_state['diagnostics']], ['S002'])
+        self.assertEqual(vec3_state['diagnostics'], [])
+        self.assertEqual(
+            vec3_state['plans'][0]['chain'][1]['args']['lightDirection'], [-0.4, 0.85, 0.6])
         color_state = self._validate('search synth\nsolid(color: time).write(o0)\nrender(o0)\n')
-        self.assertEqual([d['code'] for d in color_state['diagnostics']], ['S002'])
+        self.assertEqual(color_state['diagnostics'], [])
 
 
 if __name__ == '__main__':
