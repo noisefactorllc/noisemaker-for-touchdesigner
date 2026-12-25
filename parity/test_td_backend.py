@@ -948,5 +948,158 @@ class MeshRenderNoMeshTests(unittest.TestCase):
         self.assertTrue(acc.name.endswith("_acc"))
 
 
+class PointsRenderNoEmitTests(unittest.TestCase):
+    """When no pointsEmit() precedes pointsRender/pointsBillboardRender, deposit passes warn and skip."""
+
+    def test_noise_points_render_without_emit_warns_skips_deposit_and_blends_input(self):
+        source = "search synth, render\nnoise().pointsRender().write(o0)\nrender(o0)\n"
+        backend, created, presented = MeshRenderNoMeshTests._build_dsl(source)
+        self.assertEqual(presented.op_type, "nullTOP")
+        self.assertEqual(
+            [op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")],
+            [],
+        )
+        self.assertEqual(len(backend._prog_tops.get("blend", [])), 1)
+        self.assertTrue(
+            any("xyzTex" in w and "node_1_pass_2" in w for w in backend.warnings),
+            backend.warnings,
+        )
+
+    def test_noise_points_billboard_render_without_emit_warns_skips_deposit_and_blends_input(self):
+        cases = (
+            ("default", "search synth, render\nnoise().pointsBillboardRender().write(o0)\nrender(o0)\n", 0),
+            (
+                "perspective_aperture",
+                "search synth, render\nnoise().pointsBillboardRender(viewMode: perspective, aperture: 2).write(o0)\nrender(o0)\n",
+                1,
+            ),
+            (
+                "alpha",
+                "search synth, render\nnoise().pointsBillboardRender(blendMode: alpha).write(o0)\nrender(o0)\n",
+                0,
+            ),
+        )
+        for label, source, expect_clear_defocus in cases:
+            with self.subTest(case=label):
+                backend, created, presented = MeshRenderNoMeshTests._build_dsl(source)
+                self.assertEqual(presented.op_type, "nullTOP")
+                self.assertEqual(
+                    [op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")],
+                    [],
+                )
+                self.assertEqual(len(backend._prog_tops.get("copy", [])), 1)
+                self.assertEqual(len(backend._prog_tops.get("blend", [])), 1)
+                self.assertEqual(len(backend._prog_tops.get("clearDefocus", [])), expect_clear_defocus)
+                self.assertTrue(
+                    any("xyzTex" in w and "skipped" in w for w in backend.warnings),
+                    backend.warnings,
+                )
+
+    def test_shaders_1_points_render_and_billboard_without_emit_succeed(self):
+        for label, source in (
+            ("pointsRender", "search synth, render\nshaders 1\nnoise().pointsRender().write(o0)\nrender(o0)\n"),
+            ("pointsBillboardRender", "search synth, render\nshaders 1\nnoise().pointsBillboardRender().write(o0)\nrender(o0)\n"),
+        ):
+            with self.subTest(case=label):
+                backend, created, presented = MeshRenderNoMeshTests._build_dsl(source)
+                self.assertEqual(presented.op_type, "nullTOP")
+                self.assertEqual(
+                    [op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")],
+                    [],
+                )
+                self.assertTrue(
+                    any("unresolved" in w and "skipped" in w for w in backend.warnings),
+                    backend.warnings,
+                )
+
+    def test_points_emit_points_render_and_billboard_still_build_scatter_ops(self):
+        pr_source = "search synth, render\nnoise().pointsEmit().pointsRender().write(o0)\nrender(o0)\n"
+        _backend, created, presented = MeshRenderNoMeshTests._build_dsl(pr_source)
+        self.assertEqual(presented.op_type, "nullTOP")
+        self.assertEqual(len([op for op in created.values() if op.op_type == "geometryCOMP"]), 1)
+        self.assertEqual(len([op for op in created.values() if op.op_type == "glslMAT"]), 1)
+        self.assertEqual(len([op for op in created.values() if op.op_type == "renderTOP"]), 1)
+
+        bb_source = (
+            "search synth, render\n"
+            "noise().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: 2).write(o0)\n"
+            "render(o0)\n"
+        )
+        _backend, created, presented = MeshRenderNoMeshTests._build_dsl(bb_source)
+        self.assertEqual(presented.op_type, "nullTOP")
+        self.assertGreaterEqual(len([op for op in created.values() if op.op_type == "geometryCOMP"]), 2)
+        self.assertGreaterEqual(len([op for op in created.values() if op.op_type == "glslMAT"]), 2)
+        self.assertGreaterEqual(len([op for op in created.values() if op.op_type == "renderTOP"]), 2)
+
+    def test_points_pass_with_resolved_xyz_and_missing_rgba_warns_and_skips(self):
+        from noisemaker.runtime.render_graph import Pass
+
+        created = {}
+
+        class FakeParent:
+            def op(self, name):
+                return created.get(name)
+
+            def create(self, op_type, name):
+                op = SimpleNamespace(name=name, op_type=op_type, par=SimpleNamespace(), children=[])
+                created[name] = op
+                return op
+
+        backend = td_backend.TDBackend(
+            FakeParent(),
+            str(REPO / "td" / "noisemaker" / "shaders" / "effects"),
+            width=256,
+            height=256,
+            time=0,
+        )
+        backend.tex_top["global_xyz_chain_0"] = SimpleNamespace(name="xyz_top")
+        backend._tex_res["global_xyz_chain_0"] = (16, 16)
+        p = Pass.from_dict({
+            "id": "node_1_pass_2",
+            "namespace": "render",
+            "func": "pointsRender",
+            "progName": "deposit",
+            "drawMode": "points",
+            "defines": {"VIEW_MODE": 0},
+            "inputs": {"xyzTex": "global_xyz_chain_0", "rgbaTex": "global_rgba_chain_0"},
+            "outputs": {"fragColor": "global_points_trail_chain_0"},
+        })
+        graph = SimpleNamespace(spec_for=lambda _tid: None)
+        backend._build_points(p, graph)
+        self.assertEqual(created, {})
+        self.assertTrue(
+            any("rgbaTex" in w and "node_1_pass_2" in w and "skipped" in w for w in backend.warnings),
+            backend.warnings,
+        )
+
+    def test_half_bound_mesh_render_still_fails_closed(self):
+        from noisemaker.runtime.render_graph import Pass
+
+        backend = td_backend.TDBackend(
+            SimpleNamespace(),
+            str(REPO / "td" / "noisemaker" / "shaders" / "effects"),
+            width=256,
+            height=256,
+            time=0,
+        )
+        backend.tex_top["global_mesh0_positions"] = SimpleNamespace(name="bound_pos")
+        backend._tex_res["global_mesh0_positions"] = (36, 1)
+        p = Pass.from_dict({
+            "id": "node_1_pass_1",
+            "namespace": "render",
+            "func": "meshRender",
+            "progName": "render",
+            "drawMode": "triangles",
+            "inputs": {
+                "meshPositions": "global_mesh0_positions",
+                "meshNormals": "global_mesh0_normals",
+            },
+            "outputs": {"fragColor": "node_1_out"},
+        })
+        graph = SimpleNamespace(spec_for=lambda _tid: None)
+        with self.assertRaisesRegex(ValueError, "missing meshNormals input"):
+            backend._build_points(p, graph)
+
+
 if __name__ == "__main__":
     unittest.main()

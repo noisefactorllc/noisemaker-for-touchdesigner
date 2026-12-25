@@ -937,6 +937,10 @@ class TDBackend:
                 texture = p.inputs.get(name)
                 top = self._resolve_read(texture) if texture and texture != 'none' else None
                 if top is None and name not in ('spriteTex', 'spriteMeanTex', 'orderTex'):
+                    if not mesh:
+                        self._warn('points %s: unresolved %s (%s) — skipped' % (
+                            p.id, name, texture))
+                        return
                     raise ValueError('missing %s input for %s' % (name, p.id))
                 samplers[name] = top if top is not None else self._default_input_top()
             primary = names[0]
