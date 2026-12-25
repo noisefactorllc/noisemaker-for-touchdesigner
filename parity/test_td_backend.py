@@ -782,5 +782,171 @@ class ConditionalSkipAndFeedbackTests(unittest.TestCase):
                 self.assertEqual(len(kept), 3)
 
 
+class MeshRenderNoMeshTests(unittest.TestCase):
+    """When no mesh is bound, meshRender warns, draws no triangle, and keeps its clear pass."""
+
+    @staticmethod
+    def _build_dsl(source, *, prebind_mesh=False):
+        from noisemaker.compiler import compile_dsl
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        created = {}
+
+        class FakeConnector:
+            def __init__(self):
+                self.connected = None
+
+            def connect(self, op):
+                self.connected = op
+
+            def disconnect(self):
+                self.connected = None
+
+        def make_op(op_type, name):
+            op = SimpleNamespace(
+                name=name,
+                op_type=op_type,
+                par=SimpleNamespace(),
+                children=[],
+                inputConnectors=[FakeConnector() for _ in range(4)],
+            )
+
+            def create(child_type, child_name):
+                child = make_op(child_type, child_name)
+                op.children.append(child)
+                return child
+
+            op.create = create
+            created[name] = op
+            return op
+
+        class FakeParent:
+            def op(self, name):
+                return created.get(name)
+
+            def create(self, op_type, name):
+                op = make_op(op_type, name)
+                op.parent = lambda: self
+                op.rows = []
+                op.clear = op.rows.clear
+                op.appendRow = op.rows.append
+                return op
+
+        graph = RenderGraph.from_dict(compile_dsl(source))
+        backend = td_backend.TDBackend(
+            FakeParent(),
+            str(REPO / "td" / "noisemaker" / "shaders" / "effects"),
+            width=256,
+            height=256,
+            time=0,
+        )
+        if prebind_mesh:
+            mesh_pass = next(p for p in graph.passes if p.draw_mode == "triangles")
+            pos_id = mesh_pass.inputs["meshPositions"]
+            norm_id = mesh_pass.inputs["meshNormals"]
+            backend.tex_top[pos_id] = make_op("scriptTOP", "bound_mesh_pos")
+            backend.tex_top[norm_id] = make_op("scriptTOP", "bound_mesh_norm")
+            backend._tex_res[pos_id] = (36, 1)
+            backend._tex_res[norm_id] = (36, 1)
+
+        with mock.patch.object(td_backend, "_in_td", return_value=True), \
+                mock.patch.object(td_backend, "_td", side_effect=lambda name: name), \
+                mock.patch.dict(sys.modules, td=SimpleNamespace(tableDAT="tableDAT")):
+            presented = backend.build(graph)
+        return backend, created, presented
+
+    def test_noise_mesh_render_without_mesh_warns_skips_triangles_and_keeps_clear(self):
+        source = "search synth, render\nnoise().meshRender().write(o0)\nrender(o0)\n"
+        backend, created, presented = self._build_dsl(source)
+        self.assertEqual(presented.op_type, "nullTOP")
+        clear_tops = backend._prog_tops.get("clear", [])
+        self.assertEqual(len(clear_tops), 1)
+        self.assertIs(presented.inputConnectors[0].connected, clear_tops[0])
+        self.assertEqual([op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")], [])
+        self.assertTrue(
+            any("meshPositions" in w and "node_1_pass_1" in w for w in backend.warnings),
+            backend.warnings,
+        )
+
+    def test_mesh_loader_mesh_render_without_mesh_warns_skips_triangles_and_keeps_clear(self):
+        source = "search render\nmeshLoader().meshRender().write(o0)\nrender(o0)\n"
+        backend, created, presented = self._build_dsl(source)
+        self.assertEqual(presented.op_type, "nullTOP")
+        clear_tops = backend._prog_tops.get("clear", [])
+        self.assertEqual(len(clear_tops), 1)
+        self.assertIs(presented.inputConnectors[0].connected, clear_tops[0])
+        preview_tops = backend._prog_tops.get("preview", [])
+        self.assertEqual(len(preview_tops), 1)
+        default_in = backend._default_in
+        self.assertIsNotNone(default_in)
+        self.assertIs(preview_tops[0].inputConnectors[0].connected, default_in)
+        self.assertIs(preview_tops[0].inputConnectors[1].connected, default_in)
+        self.assertEqual([op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")], [])
+        self.assertTrue(
+            any("meshPositions" in w and "node_1_pass_1" in w for w in backend.warnings),
+            backend.warnings,
+        )
+
+    def test_shaders_1_mesh_render_without_mesh_warns_skips_triangles_and_keeps_clear(self):
+        for label, source in (
+            ("noise.meshRender", "search synth, render\nshaders 1\nnoise().meshRender().write(o0)\nrender(o0)\n"),
+            ("meshLoader.meshRender", "search render\nshaders 1\nmeshLoader().meshRender().write(o0)\nrender(o0)\n"),
+        ):
+            with self.subTest(case=label):
+                backend, created, presented = self._build_dsl(source)
+                self.assertEqual(presented.op_type, "nullTOP")
+                clear_tops = backend._prog_tops.get("clear", [])
+                self.assertEqual(len(clear_tops), 1)
+                self.assertIs(presented.inputConnectors[0].connected, clear_tops[0])
+                self.assertEqual(
+                    [op for op in created.values() if op.op_type in ("geometryCOMP", "glslMAT", "renderTOP")],
+                    [],
+                )
+                self.assertTrue(
+                    any("meshPositions" in w and "node_1_pass_1" in w for w in backend.warnings),
+                    backend.warnings,
+                )
+
+    def test_shaders_1_mesh_render_with_bound_mesh_fails_closed(self):
+        source = "search synth, render\nshaders 1\nnoise().meshRender().write(o0)\nrender(o0)\n"
+        with self.assertRaisesRegex(ValueError, "unsupported triangle pass"):
+            self._build_dsl(source, prebind_mesh=True)
+
+    def test_non_mesh_render_triangles_pass_without_mesh_fails_closed(self):
+        from noisemaker.runtime.render_graph import Pass
+
+        backend = td_backend.TDBackend(
+            SimpleNamespace(),
+            str(REPO / "td" / "noisemaker" / "shaders" / "effects"),
+            width=256,
+            height=256,
+            time=0,
+        )
+        p = Pass.from_dict({
+            "id": "custom_tri",
+            "namespace": "user",
+            "func": "customMesh",
+            "progName": "render",
+            "drawMode": "triangles",
+            "inputs": {"meshPositions": "global_mesh0_positions"},
+            "outputs": {"fragColor": "out"},
+        })
+        graph = SimpleNamespace(spec_for=lambda _tid: None)
+        with self.assertRaisesRegex(ValueError, "unsupported triangle pass"):
+            backend._build_points(p, graph)
+
+    def test_bound_mesh_render_still_draws_triangles_over_clear(self):
+        source = "search synth, render\nnoise().meshRender().write(o0)\nrender(o0)\n"
+        backend, created, presented = self._build_dsl(source, prebind_mesh=True)
+        geos = [op for op in created.values() if op.op_type == "geometryCOMP"]
+        mats = [op for op in created.values() if op.op_type == "glslMAT"]
+        renders = [op for op in created.values() if op.op_type == "renderTOP"]
+        self.assertEqual((len(geos), len(mats), len(renders)), (1, 1, 1))
+        self.assertEqual(geos[0].par.numinstances, 12)
+        acc = presented.inputConnectors[0].connected
+        self.assertIsNotNone(acc)
+        self.assertTrue(acc.name.endswith("_acc"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -913,8 +913,17 @@ class TDBackend:
         is_volume = 'stateTex1' in p.inputs
         mesh = p.draw_mode == 'triangles'
         material = not self._legacy_1x and not is_volume and p.namespace and p.func
-        if mesh and (not material or (p.namespace, p.func) != ('render', 'meshRender')):
-            raise ValueError('unsupported triangle pass: %s' % p.id)
+        if mesh:
+            if (p.namespace, p.func) != ('render', 'meshRender'):
+                raise ValueError('unsupported triangle pass: %s' % p.id)
+            pos_id = p.inputs.get('meshPositions')
+            pos_top = self._resolve_read(pos_id) if pos_id and pos_id != 'none' else None
+            if pos_top is None:
+                self._warn('mesh %s: unresolved meshPositions (%s) — skipped' % (
+                    p.id, pos_id))
+                return
+            if not material:
+                raise ValueError('unsupported triangle pass: %s' % p.id)
         if material:
             path = os.path.join(self.shaders_root, p.namespace, p.func, p.prog_name)
             defines = _defines_for_pass(p)
