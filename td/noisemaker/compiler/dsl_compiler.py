@@ -31,46 +31,12 @@ class CompileError(Exception):
 _CACHED_REG = None
 
 
-def _peek_shaders_pragma(tokens):
-    """Extract the shaders pragma version string if present right after the search directive."""
-    i = 0
-    n = len(tokens)
-    while i < n and tokens[i].type in ('COMMENT', 'NEWLINE'):
-        i += 1
-    if i >= n or tokens[i].type != 'IDENT' or tokens[i].value != 'search':
-        return None
-    while i < n and tokens[i].type not in ('NEWLINE', 'SEMICOLON', 'EOF'):
-        i += 1
-    while i < n and tokens[i].type in ('NEWLINE', 'SEMICOLON', 'COMMENT'):
-        i += 1
-    if i >= n or tokens[i].type != 'IDENT' or tokens[i].value != 'shaders':
-        return None
-    line = tokens[i].line
-    i += 1
-    parts = []
-    while i < n and tokens[i].line == line and tokens[i].type not in ('NEWLINE', 'SEMICOLON', 'COMMENT', 'EOF'):
-        parts.append(str(tokens[i].value))
-        i += 1
-    return ''.join(parts) if parts else None
-
-
 def compile_dsl(src, reg=None, options=None, **kwargs):
-    """Convenience entry point: compile DSL source with a module-cached EffectRegistry (loaded
-    once from td/noisemaker/effects) or the isolated legacy_1x registry for `shaders 1*`."""
+    """Compile with the cached registry by default. compile_graph selects the edition from the AST."""
     global _CACHED_REG
     opts = dict(options or {})
     opts.update(kwargs)
     if reg is None:
-        tokens = lex(src)
-        pragma_version = _peek_shaders_pragma(tokens)
-        if pragma_version is not None and _legacy_1x.is_legacy_1x_pragma(pragma_version):
-            try:
-                legacy_reg = _legacy_1x.get_legacy_registry(pragma_version)
-            except _legacy_1x.LegacyEditionError as exc:
-                raise CompileError(str(exc)) from exc
-            if _CACHED_REG is not None:
-                legacy_reg = legacy_reg.with_user_overlay(_CACHED_REG)
-            return compile_graph(src, legacy_reg, options=opts)
         if _CACHED_REG is None:
             from .lang.effect_registry import EffectRegistry
             _CACHED_REG = EffectRegistry.load_from_directory()

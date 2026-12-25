@@ -606,6 +606,24 @@ class ValidatorContractTests(unittest.TestCase):
         self.assertEqual(err.diagnostic["code"], "P003")
         self.assertEqual(err.diagnostic["location"], {"line": 2, "column": 24})
 
+    def test_compile_dsl_reports_search_errors(self):
+        cases = [
+            ("noise().write(o0)", "P004", "Missing required 'search' directive"),
+            ("serch synth\nnoise().write(o0)", "P001", "Expect '('"),
+            ("shaders 1\nsearch synth\nnoise().write(o0)", "P014",
+             "'shaders' directive must follow the search directive"),
+        ]
+        for source, code, message in cases:
+            with self.subTest(source=source):
+                with self.assertRaises(DslSyntaxError) as ctx:
+                    compile_dsl(source)
+                self.assertEqual(ctx.exception.diagnostic["code"], code)
+                self.assertIn(message, str(ctx.exception))
+
+    def test_compile_dsl_accepts_search_after_a_comment(self):
+        source = "// generator\nsearch synth\nnoise().write(o0)\nrender(o0)\n"
+        self.assertTrue(compile_dsl(source)["passes"])
+
     def test_parser_structured_diagnostics_p004_search(self):
         missing_msg = (
             "Missing required 'search' directive. Every program must start with 'search <namespace>, ...' to specify namespace search order."
