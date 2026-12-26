@@ -335,6 +335,32 @@ class TestMaybeCompiler(unittest.TestCase):
         )
         self.assertEqual([d['code'] for d in untaken_let_id['diagnostics']], ['S011'])
 
+        # Untaken maybe(0) body must not leak stale id(args) records onto a later step's args dict.
+        untaken_gc_same_chain = self._validate(
+            'search synth, filter, mixer\n'
+            'noise(_id: "a").maybe(0) { .blur(_id: "a") }.write(o0)\n'
+            'render(o0)\n'
+        )
+        self.assertEqual(untaken_gc_same_chain['diagnostics'], [])
+        for step in untaken_gc_same_chain['plans'][0]['chain']:
+            self.assertNotIn('idDuplicate', step)
+
+        untaken_gc_later_chain_src = (
+            'search synth, filter, mixer\n'
+            'noise().maybe(0) { .blur(_id: "a") }.write(o0)\n'
+            'noise(_id: "a").write(o1)\n'
+            'render(o0)\n'
+        )
+        untaken_gc_later = self._validate(untaken_gc_later_chain_src)
+        self.assertEqual(untaken_gc_later['diagnostics'], [])
+        later_noise = untaken_gc_later['plans'][1]['chain'][0]
+        self.assertNotIn('idDuplicate', later_noise)
+        later_graph = self._compile(untaken_gc_later_chain_src)
+        self.assertEqual(
+            later_graph.get('elementKeys'),
+            {'a': {'op': 'synth.noise', 'key': 'id_a@synth.noise', 'state': {}}},
+        )
+
     def test_maybe_probability_validation_and_invalid_chain_argument(self):
         for src in (
             'search synth, filter\nnoise().maybe(-0.1) { .blur() }.write(o0)\nrender(o0)\n',

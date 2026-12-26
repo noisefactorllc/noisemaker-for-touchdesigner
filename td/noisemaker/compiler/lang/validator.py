@@ -483,7 +483,9 @@ class _Validator:
                 self._push_diag("S011", at, '_id: "%s" is in a \'let\' value used more than once, so its uses would share one id' % id_val)
                 return
             self._let_id_uses.add(origin)
-        self._element_id_records[id(args)] = {'id': id_val, 'at': at}
+        # Keep a reference to `args` so a dropped untaken maybe body cannot
+        # free its dict and have Python reuse the address for a later step.
+        self._element_id_records[id(args)] = {'id': id_val, 'at': at, 'args': args}
 
     def _reject_value_id(self, node):
         if isinstance(node, dict) and node.get('_id') is not None:
