@@ -204,6 +204,9 @@ class _Parser:
         render = None
         trailing_comments = []
 
+        def has_body_statements():
+            return bool(plans or vars_ or parts or render is not None)
+
         while self._peek().type != T.EOF:
             if self._peek().type == T.SEMICOLON:
                 self._advance()
@@ -214,16 +217,16 @@ class _Parser:
                     trailing_comments.extend(leading_comments)
                 break
             if self._peek().type == T.SEARCH:
-                if plans or vars_ or render is not None:
+                if has_body_statements():
                     t = self._peek()
                     raise self._parser_error_at("P004", "'search' directive must appear before other statements", t)
                 self._parse_search_directive()
                 continue
             if self._peek().lexeme in ('seed', 'gamut', 'migration') and self._is_directive_start(self._peek().lexeme):
-                self._parse_program_directive(plans, vars_, render)
+                self._parse_program_directive(has_body_statements())
                 continue
             if self._is_directive_start('shaders'):
-                self._parse_shaders_directive(plans, vars_, render)
+                self._parse_shaders_directive(has_body_statements())
                 continue
             t = self._peek()
             if (t.type == T.IDENT and t.lexeme == 'part'
@@ -267,10 +270,8 @@ class _Parser:
             while self._peek().type == T.SEMICOLON:
                 self._advance()
 
-        if self._peek().lexeme in ('seed', 'gamut', 'migration') and self._is_directive_start(self._peek().lexeme):
-            self._parse_program_directive(plans, vars_, render)
         if self._is_directive_start('shaders'):
-            self._parse_shaders_directive(plans, vars_, render)
+            self._parse_shaders_directive(has_body_statements())
         self._expect(T.EOF, "Expected end of input")
         if not self._program_search_order:
             last = self._tokens[-1] if self._tokens else None
@@ -301,13 +302,13 @@ class _Parser:
             program['trailingComments'] = trailing_comments
         return program
 
-    def _parse_program_directive(self, plans, vars_, render):
+    def _parse_program_directive(self, has_body_statements):
         token = self._advance()
         name = token.lexeme
         code = {'seed': 'P011', 'gamut': 'P012', 'migration': 'P013'}[name]
         if name in self._directives:
             raise self._parser_error_at(code, f"Only one {name} directive is allowed per program", token)
-        if plans or vars_ or render is not None:
+        if has_body_statements:
             raise self._parser_error_at(code, f"'{name}' directive must appear before other statements", token)
         if not self._program_search_order:
             raise self._parser_error_at(code, f"'{name}' directive must follow the search directive", token)
@@ -348,11 +349,11 @@ class _Parser:
                 return False
         return True
 
-    def _parse_shaders_directive(self, plans, vars_, render):
+    def _parse_shaders_directive(self, has_body_statements):
         t = self._advance()  # consume 'shaders'
         if self._program_shaders is not None:
             raise self._parser_error_at("P014", "Only one shaders directive is allowed per program", t)
-        if plans or vars_ or render is not None:
+        if has_body_statements:
             raise self._parser_error_at("P014", "'shaders' directive must appear before other statements", t)
         if self._program_search_order is None:
             raise self._parser_error_at("P014", "'shaders' directive must follow the search directive", t)

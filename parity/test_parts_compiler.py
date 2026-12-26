@@ -34,6 +34,36 @@ class TestPartsCompiler(unittest.TestCase):
         self.assertEqual([d['code'] for d in val['diagnostics']], list(codes), val['diagnostics'])
         return val
 
+    def test_part_ends_the_directive_header(self):
+        part = 'part fx {.invert()}'
+        call = 'noise().use(fx).write(o0)'
+        for directive, code in [('seed 3', 'P011'), ('gamut p3', 'P012'),
+                                ('migration 1', 'P013'), ('shaders 2', 'P014'),
+                                ('search synth', 'P004')]:
+            with self.subTest(directive=directive):
+                name = directive.split()[0]
+                with self.assertRaises(DslSyntaxError) as caught:
+                    self._parse(f'{part}\n{directive}\n{call}')
+                self.assertEqual(caught.exception.diagnostic['code'], code)
+                self.assertEqual(str(caught.exception),
+                                 f"'{name}' directive must appear before other statements at line 3 col 1")
+        body = 'seed 3\ngamut p3\nmigration 1\n' + part + '\n' + call
+        self.assertEqual(self._parse(body)['parts'][0]['name'], 'fx')
+
+    def test_directives_after_render_follow_the_reference_end_check(self):
+        body = 'part fx {.invert()}\nnoise().use(fx).write(o0)\nrender(o0)\n'
+        for directive in ['seed 3', 'gamut p3', 'migration 1', 'search synth', 'render(o0)', 'shaders 2']:
+            with self.subTest(directive=directive):
+                with self.assertRaises(DslSyntaxError) as caught:
+                    self._parse(body + directive)
+                if directive == 'shaders 2':
+                    self.assertEqual(caught.exception.diagnostic['code'], 'P014')
+                    self.assertEqual(str(caught.exception),
+                                     "'shaders' directive must appear before other statements at line 5 col 1")
+                else:
+                    self.assertEqual(caught.exception.diagnostic['code'], 'P001')
+                    self.assertEqual(str(caught.exception), 'Expected end of input at line 5 col 1')
+
     def test_part_let_ends_at_outer_newline_and_overrides_are_local(self):
         body = ('let m = 0\npart tone { let m = 1\n.invert(mode:m) }\n'
                 'noise().use(tone,m:2).use(tone).invert(mode:m).write(o0)')
