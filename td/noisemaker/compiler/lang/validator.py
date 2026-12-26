@@ -152,6 +152,11 @@ class _Validator:
         self._key_scope = []
         self._value_scope = None
         self._draws = False
+        self._parts = {}
+        self._part_stack = []
+        self._use_path = []
+        self._part_scope = ''
+        self._statement_index = 0
 
     def _run(self, ast):
         render = ast['render']['name'] if ast.get('render') else None
@@ -168,6 +173,7 @@ class _Validator:
             raise Exception("Missing required 'search' directive. Every program must start with "
                             "'search <namespace>, ...' to specify namespace search order.")
 
+        self._register_parts(ast.get('parts', []))
         self._collect_ids(ast)
         plans = []
         # Statements compile in order. Each one sees the lets written before
@@ -178,6 +184,7 @@ class _Validator:
         self._pending_lets = set()
         statements = ast.get('plans') or []
         for index in range(len(statements)):
+            self._statement_index = index
             self._declare_vars_before(index)
             p = self._compile_stmt(statements[index])
             if p is not None:
@@ -196,6 +203,8 @@ class _Validator:
                 result[name] = ast[name]['value']
         if shaders_value is not None:
             result['shaders'] = shaders_value
+        if ast.get('parts'):
+            result['parts'] = ast['parts']
         if self._draws:
             result['draws'] = True
         return result
@@ -205,6 +214,8 @@ class _Validator:
             for item in node:
                 self._collect_ids(item)
         elif isinstance(node, dict):
+            if node.get('type') == K.PartDecl:
+                return
             identifier = node.get('_id')
             if (isinstance(identifier, dict) and identifier.get('type') == K.String
                     and _ELEMENT_ID_RE.fullmatch(identifier.get('value') or '')):
@@ -311,11 +322,13 @@ class _Validator:
             if '_letKey' not in c:
                 c['_letKey'] = let_key
                 c['_letScope'] = let_scope
+                c['_letBody'] = self._part_scope
                 c['_letOccurrence'] = self._occurrence(c['name'])
                 own.append(c)
             elif c.get('_letCallName'):
                 c['_letKey'] = let_key
                 c['_letScope'] = let_scope
+                c['_letBody'] = self._part_scope
                 c.pop('_letName', None)
                 own.append(c)
             for value in self._effect_values_of(c):
@@ -391,6 +404,163 @@ class _Validator:
 
     def _scope_seed(self):
         return self._program_seed if self._program_seed is not None else 0
+
+    def _register_parts(self, parts):
+        for decl in parts:
+            name = decl['name']
+            if name in self._parts:
+                self._push_diag('S012', decl, f"part '{name}' is declared twice")
+            else:
+                self._parts[name] = decl
+            for item in decl['body']:
+                if item.get('type') == K.VarAssign and item['name'].startswith('_'):
+                    self._push_diag('S012', decl, f"part '{name}': a let name may not start with '_': '{item['name']}'")
+
+    def _resolve_part(self, use, key):
+        def lookup(ident):
+            name = ident['name']
+            decl = self._parts.get(name)
+            if decl is None:
+                names = ', '.join(self._parts) or 'none'
+                self._push_diag('S012', use, f"No part named '{name}'. Parts: {names}")
+                return None
+            if getattr(decl, 'plan_index', 0) > self._statement_index:
+                self._push_diag('S012', use, f"part '{name}' is used before it is declared")
+                return None
+            lets = {item['name'] for item in decl['body'] if item.get('type') == K.VarAssign}
+            for arg in use.get('kwargs', {}):
+                if not arg.startswith('_') and arg not in lets:
+                    self._push_diag('S012', use, f"part '{name}' has no let '{arg}'")
+            return decl
+
+        target = use['target']
+        if target.get('type') == K.Random:
+            if target['fn'] != 'pick':
+                self._push_diag('S012', use, 'use() takes a part name, or pick() of part names')
+                return None
+            for arg in target['args']:
+                if arg.get('type') != K.Ident:
+                    self._push_diag('S012', use, 'use(pick(...)) takes part names')
+                    return None
+                lookup(arg)
+            target = self._resolve_random_at(target, draws.join_key(key, 'part'), self._scope_seed())
+            if target is None:
+                return None
+        if target.get('type') != K.Ident:
+            self._push_diag('S012', use, 'use() takes a part name, or pick() of part names')
+            return None
+        decl = lookup(target)
+        if decl and decl['name'] in self._part_stack:
+            path = ' -> '.join(self._part_stack + [decl['name']])
+            self._push_diag('S012', use, f'part nesting is circular: {path}')
+            return None
+        return decl
+
+    def _declare_part_var(self, item, overrides):
+        # An override replaces the value, not validation of the original let.
+        name = item['name']
+        self._declare_var(item)
+        if name not in overrides:
+            return
+        value = _json_clone(overrides[name])
+        if value.get('type') in (K.Call, K.Chain):
+            previous = self._symbols.get(name) or {}
+            head = self._first_chain_call(previous) or {}
+            key = head.get('_letKey') or self._let_key_of(name, 'effect')
+            scope = '/'.join(self._key_scope)
+            counts = {}
+            own = []
+            for c in self._chain_calls(value):
+                if '_letKey' in c:
+                    continue
+                op = c['name']
+                counts[op] = counts.get(op, 0) + 1
+                c.update(_letKey=key, _letScope=scope, _letBody=self._part_scope,
+                         _letOccurrence=f'{op}_{counts[op]}')
+                own.append(c)
+            self._mark_let_ids(value)
+            self._name_let_elements(own, key, scope)
+        self._symbols[name] = value
+
+    def _expand_use(self, use, chain=None, current=None, allow_starterless=False, write_name=None):
+        kwargs = use.get('kwargs', {})
+        id_node = kwargs.get('_id')
+        if id_node is not None and (id_node.get('type') != K.String
+                                    or not _ELEMENT_ID_RE.fullmatch(id_node.get('value') or '')):
+            self._push_diag('S001', id_node if id_node.get('loc') else use,
+                            "_id: takes a string literal of letters, digits and '_' that starts with a letter")
+        name = self._element_key(self._occurrence('use'), use, use)
+        key = 'use@' + name
+        decl = self._resolve_part(use, key)
+        body = []
+        if decl is None:
+            return body if chain is None else current
+
+        # Draw arguments in the caller's scope before entering the part.
+        own_seed = self._element_seed(kwargs.get('_seed'), use, use)
+        overrides = {}
+        for arg, value in kwargs.items():
+            if arg.startswith('_'):
+                continue
+            resolved = self._substitute(_json_clone(value))
+            if randomize.contains_random(resolved):
+                resolved = self._resolve_random_at(resolved, draws.join_key(key, 'arg:' + arg), self._scope_seed())
+            if resolved is not None:
+                overrides[arg] = resolved
+
+        saved = (self._symbols, self._key_scope, self._program_seed, self._value_scope,
+                 self._occurrences, self._let_declarations, self._part_scope,
+                 self._authored_ids, self._claimed_ids, self._given_names)
+        self._symbols = self._symbols.copy()
+        if own_seed is not None:
+            self._key_scope = ['part:' + decl['name']]
+            self._program_seed = own_seed
+            self._value_scope = None
+        else:
+            self._key_scope = self._key_scope + [key]
+        self._part_scope = '/'.join(self._key_scope)
+        self._occurrences = {}
+        self._let_declarations = {}
+        self._authored_ids, self._claimed_ids, self._given_names = set(), set(), set()
+        self._collect_ids(decl['body'])
+        self._use_path.append((name, id_node is not None))
+        self._part_stack.append(decl['name'])
+        try:
+            for item in decl['body']:
+                if item.get('type') == K.VarAssign:
+                    self._declare_part_var(item, overrides)
+                elif chain is None:
+                    if item.get('type') in (K.MaybeStmt, K.IfStmt) or item.get('write') or item.get('write3d'):
+                        plan = self._compile_stmt(item)
+                        if plan is not None:
+                            body.append(plan)
+                    else:
+                        self._push_diag('S005', use, f"part '{decl['name']}' continues a chain; use it in a chain")
+                elif 'chain' in item and not item.get('write') and not item.get('write3d'):
+                    current = self._process_chain(chain, item['chain'], current, allow_starterless, write_name)
+                else:
+                    self._push_diag('S005', use,
+                                    f"part '{decl['name']}' holds whole chains; use it as a statement, not in a chain")
+        finally:
+            self._part_stack.pop()
+            self._use_path.pop()
+            (self._symbols, self._key_scope, self._program_seed, self._value_scope,
+             self._occurrences, self._let_declarations, self._part_scope,
+             self._authored_ids, self._claimed_ids, self._given_names) = saved
+        return body if chain is None else current
+
+    def _element_seed(self, node, original, invalid_at):
+        if node is None:
+            return None
+        if randomize.contains_random(node):
+            self._push_diag('S013', original, 'A random call cannot set _seed: it must be a literal')
+            return None
+        value = node.get('value')
+        if (node.get('type') != K.Number or isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not 0 <= value <= 0xffffffff or int(value) != value):
+            self._push_diag('S012', invalid_at, '_seed must be a whole number from 0 to 4294967295')
+            return None
+        return int(value)
 
     def _maybe_decision(self, node, maybe_key):
         p = self._substitute(_json_clone(node['probability']))
@@ -485,7 +655,8 @@ class _Validator:
             self._let_id_uses.add(origin)
         # Keep a reference to `args` so a dropped untaken maybe body cannot
         # free its dict and have Python reuse the address for a later step.
-        self._element_id_records[id(args)] = {'id': id_val, 'at': at, 'args': args}
+        scope = '/'.join(name for name, _ in self._use_path)
+        self._element_id_records[id(args)] = {'id': id_val, 'at': at, 'args': args, 'scope': scope}
 
     def _reject_value_id(self, node):
         if isinstance(node, dict) and node.get('_id') is not None:
@@ -516,8 +687,10 @@ class _Validator:
         for step in steps:
             rec = dict(self._element_id_records[id(step['args'])])
             rec['step'] = step
-            by_id.setdefault(rec['id'], []).append(rec)
-        for id_val, records in by_id.items():
+            if rec['scope']:
+                step['idScope'] = rec['scope']
+            by_id.setdefault((rec['scope'], rec['id']), []).append(rec)
+        for (_, id_val), records in by_id.items():
             records.sort(key=lambda r: r['step']['temp'])
             for rec in records[1:]:
                 rec['step']['idDuplicate'] = True
@@ -784,7 +957,7 @@ class _Validator:
                         merged_kw = {}
                     merged_kw.update(call['kwargs'])  # call-site wins
                 merged = {'type': K.Call, 'name': val['name'], 'args': merged_args}
-                for mark in ('_letOccurrence', '_letKey', '_letScope', '_letName', '_letCounted'):
+                for mark in ('_letOccurrence', '_letKey', '_letScope', '_letBody', '_letName', '_letCounted'):
                     if mark in val:
                         merged[mark] = val[mark]
                 merged['_heldByLet'] = True
@@ -881,6 +1054,10 @@ class _Validator:
             raise UnsupportedDsl("break/continue/return are not implemented in the first-cut DSL "
                                  "frontend (reference/02 §4).")
         if t is None and 'chain' in stmt:  # chain-statement wrapper (no `type`)
+            if (len(stmt['chain']) == 1 and stmt['chain'][0].get('type') == K.Use
+                    and not stmt.get('write') and not stmt.get('write3d')):
+                body = self._expand_use(stmt['chain'][0])
+                return {'type': 'Branch', 'cond': True, 'then': body, 'elif': [], 'else': []}
             return self._compile_chain_statement(stmt)
         return None
 
@@ -923,6 +1100,10 @@ class _Validator:
         current = input_
         for original in calls:
             t = original.get('type')
+
+            if t == K.Use:
+                current = self._expand_use(original, chain, current, allow_starterless, write_name)
+                continue
 
             if t == K.MaybeTail:
                 maybe_key = self._occurrence('maybe')
@@ -1143,6 +1324,8 @@ class _Validator:
                     key_name = self._let_key_name(call, id_node, original)
                 else:
                     key_name = call.get('_letOccurrence') or call['name']
+            if kw and '_id' in kw and any(not has_id for _, has_id in self._use_path):
+                self._push_diag('S001', original, 'an _id: inside a part needs an _id: on every use of that part')
             scope = self._draw_scope(call, spec, op_name, key_name, original)
             arg_sources, random_sources = self._resolve_args(
                 chain, spec, call, op_name, original, args, write_name,
@@ -1165,6 +1348,8 @@ class _Validator:
             if not held_by_let:
                 step['occurrence'] = occurrence
                 step['keyName'] = key_name
+                if self._use_path:
+                    step['usePath'] = [name for name, _ in self._use_path]
             if scope['inherits']:
                 self._inherit_seeds(step, spec, call, scope)
             elif scope['element_seed'] is not None:
@@ -1214,27 +1399,17 @@ class _Validator:
         )
         keys = spec.effect.raw.get('drawKeys', {}) if spec.effect else {}
         op = keys.get('op', op_name)
-        element_seed = None
-        if '_seed' in kw:
-            node = kw['_seed']
-            if randomize.contains_random(node):
-                self._push_diag('S013', original if original is not None else node,
-                                'A random call cannot set _seed: it must be a literal')
-            else:
-                value = node.get('value')
-                if (node.get('type') != K.Number
-                        or isinstance(value, bool)
-                        or not isinstance(value, (int, float))
-                        or not math.isfinite(value)
-                        or not 0 <= value <= 0xffffffff
-                        or int(value) != value):
-                    self._push_diag('S012', node, '_seed must be a whole number from 0 to 4294967295')
-                else:
-                    element_seed = int(value)
-                    seed = element_seed
+        node = kw.get('_seed')
+        element_seed = self._element_seed(node, original if original is not None else node, node)
+        if element_seed is not None:
+            seed = element_seed
         restarts_keys = element_seed is not None
         held_by_let = bool((original or {}).get('_heldByLet') or call.get('_heldByLet') or '_letOccurrence' in call)
-        let_key = draws.join_key(call.get('_letScope'), call['_letKey']) if '_letKey' in call else None
+        let_key = None
+        if '_letKey' in call:
+            let_key = draws.join_key(call.get('_letScope'), call['_letKey'])
+            if call.get('_letBody', '') != self._part_scope:
+                let_key = draws.join_key(self._part_scope, 'outer', let_key)
         absolute_key = (
             (not restarts_keys)
             and (let_key is not None or parent_absolute == 'seed' or (held_by_let and parent_absolute == 'let'))
@@ -1712,7 +1887,14 @@ class _Validator:
         if clamped:
             self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
                             + "() (got " + _jsnum(rounded) + ", clamped to " + _jsnum(coerced) + ")")
-        return coerced
+        return self._part_value(node, coerced)
+
+    def _part_value(self, node, value):
+        # Part programs preserve the binding name across local overrides and
+        # shadowing. Ordinary TD plans keep their existing numeric contract.
+        if self._parts and node.get('_varRef') and node.get('type') == K.Number:
+            return {'_varRef': node['_varRef'], 'value': value}
+        return value
 
     def _resolve_numeric_arg(self, d, node, call, args, arg_key):
         if node is None:
@@ -1733,7 +1915,7 @@ class _Validator:
             if clamped != value:
                 self._push_diag("S002", node, "Argument out of range for '" + d.name + "' in " + call['name']
                                 + "() (got " + _jsnum(value) + ", clamped to " + _jsnum(clamped) + ")")
-            args[arg_key] = clamped
+            args[arg_key] = self._part_value(node, clamped)
             return
         if t == K.Func:
             raise UnsupportedDsl("Func numeric params ((state)=>...) are not implemented in the first-cut "

@@ -47,6 +47,14 @@ _CONTROL_FLOW_KEYWORDS = {
 }
 
 
+def _element_identity(step):
+    raw_id = step['args'].get('_id')
+    if not isinstance(raw_id, str) or step.get('idDuplicate'):
+        return None
+    scope = step.get('idScope')
+    return scope + '/' + raw_id if scope else raw_id
+
+
 def element_state_key(identity, op):
     return 'id_' + identity + '@' + op
 
@@ -236,6 +244,8 @@ def _arg_to_uniform(arg):
         return None
     if _is_surface(arg) and _is_colormode_surface_kind(arg['kind']):
         return None
+    if isinstance(arg, dict) and '_varRef' in arg and 'value' in arg:
+        return arg['value']
     return arg
 
 
@@ -628,8 +638,7 @@ class _Expander:
                 continue
 
             node_id = "node_" + str(temp)
-            raw_id = args.get('_id')
-            identity = raw_id if (isinstance(raw_id, str) and not step.get('idDuplicate')) else None
+            identity = _element_identity(step)
             state_key = element_state_key(identity, effect_name) if identity is not None else None
             state_id = state_key if state_key is not None else node_id
             self._state_key = state_key
@@ -1585,8 +1594,7 @@ class _Expander:
             eff = self._reg.get_effect(step['op'])
             if eff is None:
                 continue
-            raw_id = step['args'].get('_id')
-            identity = raw_id if (isinstance(raw_id, str) and not step.get('idDuplicate')) else None
+            identity = _element_identity(step)
             state_key = element_state_key(identity, step['op']) if identity is not None else None
             entries = _cooperating_groups_for_effect(eff) or []
             for entry in entries:

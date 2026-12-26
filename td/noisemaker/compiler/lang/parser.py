@@ -95,6 +95,7 @@ class _Parser:
         self._options = options or {}
         self._strict_subchain_arguments = self._options.get('subchainArguments') == 'strict'
         self._current = 0
+        self._part_let_depth = None
         self._program_search_order = None         # None until `search` parsed
         self._directives = {}
         self._program_shaders = None              # None unless `shaders` pragma present
@@ -110,6 +111,11 @@ class _Parser:
 
     def _advance(self):
         t = self._tokens[self._current]
+        if self._part_let_depth is not None:
+            if t.type in (T.LPAREN, T.LBRACKET, T.LBRACE):
+                self._part_let_depth += 1
+            elif t.type in (T.RPAREN, T.RBRACKET, T.RBRACE):
+                self._part_let_depth -= 1
         self._current += 1
         return t
 
@@ -193,6 +199,7 @@ class _Parser:
 
     def _parse_program(self):
         plans = []
+        parts = []
         vars_ = []
         render = None
         trailing_comments = []
@@ -217,6 +224,19 @@ class _Parser:
                 continue
             if self._is_directive_start('shaders'):
                 self._parse_shaders_directive(plans, vars_, render)
+                continue
+            t = self._peek()
+            if (t.type == T.IDENT and t.lexeme == 'part'
+                    and getattr(self._token_at(self._current + 1), 'type', None) == T.IDENT
+                    and getattr(self._token_at(self._current + 2), 'type', None) == T.LBRACE):
+                self._advance()
+                name = self._advance().lexeme
+                decl = _MetaNode(type=K.PartDecl, name=name, body=self._parse_part_body(),
+                                 loc=ast.loc(t.line, t.col))
+                decl.plan_index = len(plans)
+                if leading_comments:
+                    decl['leadingComments'] = leading_comments
+                parts.append(decl)
                 continue
             if self._peek().type == T.RENDER:
                 if render is not None:
@@ -273,6 +293,8 @@ class _Parser:
         if self._program_shaders is not None:
             program['shaders'] = self._program_shaders
         program.update(self._directives)
+        if parts:
+            program['parts'] = parts
         if vars_:
             program['vars'] = vars_
         if trailing_comments:
@@ -428,7 +450,36 @@ class _Parser:
         self._expect(T.RBRACE, "Expect '}'")
         return body
 
-    def _parse_statement(self):
+    def _parse_part_body(self):
+        self._expect(T.LBRACE, "Expect '{'")
+        body = []
+        while True:
+            comments = self._collect_comments()
+            if self._peek().type == T.RBRACE:
+                break
+            if (self._peek().type == T.DOT or
+                    (self._is_maybe_start(self._current) and self._maybe_body_is_tail(self._current))):
+                stmt = {'type': K.ChainTail, 'chain': self._parse_chain_tail()}
+            else:
+                stmt = self._parse_statement(in_part=True)
+            if comments:
+                stmt['leadingComments'] = comments
+            body.append(stmt)
+            while self._peek().type == T.SEMICOLON:
+                self._advance()
+        self._expect(T.RBRACE, "Expect '}'")
+        return body
+
+    def _part_let_tail_dot(self, index):
+        # A new line can start a tail after a part let, never inside a value.
+        if self._part_let_depth != 0:
+            return False
+        previous = index - 1
+        while previous >= 0 and self._tokens[previous].type == T.COMMENT:
+            previous -= 1
+        return previous >= 0 and self._tokens[index].line > self._tokens[previous].line
+
+    def _parse_statement(self, in_part=False):
         if self._peek().type == T.SEARCH:
             t = self._peek()
             raise self._parser_error_at("P004", "'search' directive is only allowed at the start of the program", t)
@@ -445,7 +496,12 @@ class _Parser:
             if self._peek().type not in _EXPR_START:
                 t = self._peek()
                 raise self._parser_error_at("P001", "Expected expression after '='", t)
-            expr = self._parse_additive()
+            previous = self._part_let_depth
+            self._part_let_depth = 0 if in_part else None
+            try:
+                expr = self._parse_additive()
+            finally:
+                self._part_let_depth = previous
             return {'type': K.VarAssign, 'name': name, 'expr': expr}
 
         if self._is_maybe_start(self._current) and not self._maybe_body_is_tail(self._current):
@@ -576,10 +632,22 @@ class _Parser:
             return self._parse_subchain_call()
         if self._is_maybe_start(self._current):
             return self._parse_maybe_tail()
-        return self._parse_call()
+        return self._parse_chain_call()
+
+    def _parse_chain_call(self):
+        token = self._peek()
+        call = self._parse_call()
+        if call.get('type') != K.Call or call['name'] != 'use':
+            return call
+        if len(call['args']) != 1:
+            raise self._parser_error_at('P007', 'use() takes one part, and its other arguments by name,', token)
+        use = {'type': K.Use, 'target': call['args'][0], 'loc': call['loc']}
+        if 'kwargs' in call:
+            use['kwargs'] = call['kwargs']
+        return use
 
     def _parse_chain(self, context):
-        first_call = self._parse_call()
+        first_call = self._parse_chain_call()
         calls = [first_call]
         while True:
             saved_pos = self._current
@@ -592,7 +660,8 @@ class _Parser:
                     tail['leadingComments'] = leading_comments
                 calls.append(tail)
                 continue
-            if self._peek().type != T.DOT:
+            if (self._peek().type != T.DOT
+                    or (context == 'expression' and self._part_let_tail_dot(self._current))):
                 self._current = saved_pos  # comments belong to next statement
                 break
             self._advance()  # consume '.'
@@ -847,7 +916,7 @@ class _Parser:
         kwargs = {}
         keyword = False
         positional = False
-        allow_mixed = (name_token.lexeme in ("midi", "audio", "read", "read3d")
+        allow_mixed = (name_token.lexeme in ("midi", "audio", "read", "read3d", "use")
                        or name_token.lexeme in RANDOM_FUNCTIONS)
         if self._peek().type != T.RPAREN:
             while True:
@@ -930,7 +999,10 @@ class _Parser:
         if self._peek().type not in _EXPR_START:
             t = self._peek()
             raise self._parser_error_at("P001", "Expected expression after '='", t)
+        at = self._peek()
         obj[key] = self._parse_arg()
+        if key == '_id' and isinstance(obj[key], dict) and not obj[key].get('loc'):
+            obj[key]['loc'] = ast.loc(at.line, at.col)
 
     # --- special-form transforms (reference/01 §4.6 / §7) ---------------
 
@@ -1288,6 +1360,8 @@ class _Parser:
             self._advance()
             path = [token.lexeme]
             while self._peek().type == T.DOT:
+                if self._part_let_tail_dot(self._current):
+                    break
                 nxt = self._token_at(self._current + 1)
                 if nxt is None:
                     break
@@ -1343,6 +1417,8 @@ class _Parser:
         if t is None or t.type != T.DOT:
             return False
         while self._token_at(i) is not None and self._token_at(i).type == T.DOT:
+            if self._part_let_tail_dot(i):
+                return False
             seg_token = self._token_at(i + 1)
             if seg_token is None or seg_token.type not in _MEMBER_TOKENS:
                 return False
