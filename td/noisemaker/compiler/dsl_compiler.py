@@ -65,7 +65,7 @@ def compile_graph(dsl, reg, options=None, **kwargs):
             # Re-parse with the edition's isolated registry so edition-specific op/enum tables apply.
             ast = parse(tokens, active_reg, options=opts)
 
-    validated = validate(ast, active_reg)
+    validated = validate(ast, active_reg, source_registry=reg)
 
     errors = [d for d in validated['diagnostics'] if d.get('severity') == _diag.SEVERITY_ERROR]
     if errors:

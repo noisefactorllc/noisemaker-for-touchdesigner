@@ -273,6 +273,43 @@ class TestMaybeCompiler(unittest.TestCase):
             caught.exception.expand_errors or [],
         )
 
+    def test_seed_checked_before_rejecting_starterless_chain(self):
+        src = 'search synth, filter\nblur(_seed:randInt(1,5)).write(o0)\nrender(o0)\n'
+        diagnostics = self._validate(src)['diagnostics']
+        self.assertEqual([d['code'] for d in diagnostics], ['S013', 'S005', 'S005'])
+        self.assertEqual(diagnostics[0]['location'], {'line': 2, 'column': 1})
+
+    def test_call_after_chain_let_consumes_its_occurrence(self):
+        src = ('search synth, filter\nlet x=noise().blur()\n'
+               'x().invert().write(o0)\nnoise().invert().write(o1)\nrender(o0)\n')
+        result = self._validate(src)
+        self.assertEqual([d['code'] for d in result['diagnostics']], ['S001', 'S005', 'S005'])
+        self.assertEqual(result['plans'][1]['chain'][1]['occurrence'], 'invert_2')
+        self.assertEqual(result['plans'][1]['chain'][1]['keyName'], 'invert_2')
+
+    def test_duplicate_id_diagnostics_point_to_the_string(self):
+        for body, code, line, column in [
+            ('noise().blur(_id:"dup").blur(_id:"dup").write(o0)', 'S010', 2, 34),
+            ('let n=blur(_id:"dup")\nnoise().maybe(0){ .n() }.n().write(o0)', 'S011', 2, 16),
+        ]:
+            with self.subTest(code=code):
+                result = self._validate('search synth, filter\n' + body + '\nrender(o0)\n')
+                self.assertEqual([d['code'] for d in result['diagnostics']], [code])
+                self.assertEqual(result['diagnostics'][0]['location'], {'line': line, 'column': column})
+
+    def test_blend_input_resolves_in_isolated_edition(self):
+        for pragma, inputs in [
+            ('shaders 1.0\n', 'blendTex: cell()'),
+            ('shaders 1.0\n', 'tex: cell()'),
+            ('shaders 1.0\n', 'blendTex: cell(), tex: read(o1)'),
+            ('shaders 1.0\n', 'tex: read(o1), blendTex: cell()'),
+            ('', 'blendTex: cell()'),
+        ]:
+            with self.subTest(pragma=pragma, inputs=inputs):
+                graph = self._compile(f'search synth, mixer\n{pragma}cell().blendMode({inputs}, mix: 3).write(o0)\nrender(o0)\n')
+                blend = graph['passes'][2]
+                self.assertEqual(blend['inputs'], {'inputTex': 'node_0_out', 'tex': 'node_1_out'})
+
     def test_untaken_maybe_validates_body_rolls_back_temps_and_settles_ids(self):
         # Untaken maybe statement drops body and restores temp indices for subsequent plans.
         untaken_stmt = self._validate(

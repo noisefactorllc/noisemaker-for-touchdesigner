@@ -117,13 +117,14 @@ def _calls_have_random(node):
     return False
 
 
-def validate(ast, registry):
-    return _Validator(registry)._run(ast)
+def validate(ast, registry, *, source_registry=None):
+    return _Validator(registry, source_registry)._run(ast)
 
 
 class _Validator:
-    def __init__(self, reg):
+    def __init__(self, reg, source_registry=None):
         self._reg = reg
+        self._source_registry = source_registry
         self._diagnostics = []
         self._symbols = {}
         self._search_order = None
@@ -288,6 +289,19 @@ class _Validator:
         head = (value.get('chain') or [None])[0] if value.get('type') == K.Chain else value
         return bool(isinstance(head, dict) and head.get('type') == K.Call and head.get('name'))
 
+    def _resolve_param_aliases(self, op_name, spec, kw):
+        # An isolated edition can predate the blend input rename. Use the
+        # source definition's aliases without changing either registry.
+        source = self._source_registry
+        if source is not None and source is not self._reg and op_name == 'mixer.blendMode':
+            effect = source.get_effect(op_name)
+            aliases = (effect.raw.get('paramAliases') or {}) if effect else {}
+            names = {arg.name for arg in spec.args}
+            for old, current in aliases.items():
+                if current in kw and old in names and current not in names:
+                    kw[old] = kw.pop(current)
+        return self._reg.resolve_param_aliases(op_name, kw)
+
     def _effect_values_of(self, call):
         op_name = self._op_name_of(call)
         spec = self._reg.get_op(op_name) if op_name else None
@@ -295,7 +309,7 @@ class _Validator:
             return []
         kw = dict(call['kwargs']) if isinstance(call.get('kwargs'), dict) else None
         if kw:
-            self._reg.resolve_param_aliases(op_name, kw)
+            self._resolve_param_aliases(op_name, spec, kw)
         values = []
         pos_args = call.get('args') or []
         for idx, d in enumerate(spec.args):
@@ -987,7 +1001,15 @@ class _Validator:
         if node.get('type') != K.Chain:
             return False
         info = self._get_starter_info(node)
-        return info is not None and info[1] == 0
+        if info is None or info[1] != 0:
+            return False
+        # The missing-write check precedes namespace resolution. The registry
+        # also exposes bare lookup aliases for namespaced starter definitions.
+        head = info[0]
+        if (head.get('namespace') or {}).get('resolved'):
+            return True
+        spec = self._reg.get_op(head['name'])
+        return spec is not None and spec.op_name == head['name']
 
     def _get_starter_info(self, node):
         """(call, index) of the first starter op in the chain, or None."""
@@ -1295,6 +1317,22 @@ class _Validator:
                 current = idxp
                 continue
 
+            args = {}
+            held_by_let = bool(original.get('_heldByLet') or call.get('_heldByLet') or '_letOccurrence' in call)
+            if not held_by_let:
+                occurrence = self._occurrence(call['name'])
+                key_name = self._element_key(occurrence, call, original)
+            kw = call.get('kwargs')
+            if held_by_let:
+                id_node = (kw or {}).get('_id')
+                if '_letKey' in call:
+                    key_name = self._let_key_name(call, id_node, original)
+                else:
+                    key_name = call.get('_letOccurrence') or call['name']
+            if kw and '_id' in kw and any(not has_id for _, has_id in self._use_path):
+                self._push_diag('S001', original, 'an _id: inside a part needs an _id: on every use of that part')
+            scope = self._draw_scope(call, spec, op_name, key_name, original)
+
             is_starter = self._reg.is_starter_op(op_name)
             starterless_root = current is None
             allow_passthrough_root = allow_starterless and op_name in _SURFACE_PASSTHROUGH_CALLS
@@ -1307,26 +1345,11 @@ class _Validator:
             from_input = None if (starter_has_input and self._is_legacy_1x) else current
             authored_inputs = [] if (starter_has_input and not self._is_legacy_1x) else None
 
-            args = {}
-            held_by_let = bool(original.get('_heldByLet') or call.get('_heldByLet') or '_letOccurrence' in call)
-            if not held_by_let:
-                occurrence = self._occurrence(call['name'])
-                key_name = self._element_key(occurrence, call, original)
             # Resolve deprecated param aliases (reference validator.js: S007) before
             # arg processing so an aliased kwarg validates against its current name.
-            kw = call.get('kwargs')
             if kw:
-                for alias_warning in self._reg.resolve_param_aliases(op_name, kw):
+                for alias_warning in self._resolve_param_aliases(op_name, spec, kw):
                     self._push_diag("S007", call, alias_warning)
-            if held_by_let:
-                id_node = (kw or {}).get('_id')
-                if '_letKey' in call:
-                    key_name = self._let_key_name(call, id_node, original)
-                else:
-                    key_name = call.get('_letOccurrence') or call['name']
-            if kw and '_id' in kw and any(not has_id for _, has_id in self._use_path):
-                self._push_diag('S001', original, 'an _id: inside a part needs an _id: on every use of that part')
-            scope = self._draw_scope(call, spec, op_name, key_name, original)
             arg_sources, random_sources = self._resolve_args(
                 chain, spec, call, op_name, original, args, write_name,
                 scope=scope, authored_inputs=authored_inputs,
