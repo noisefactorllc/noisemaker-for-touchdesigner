@@ -1373,12 +1373,12 @@ class Contracts2xTests(unittest.TestCase):
                     expected_seeds,
                 )
 
-        # A bare effect name has no qualified starter at the missing-write check.
+        # Starter chain statement without write() still reports S006.
         missing_write = validate(
             parse(lex('search synth, filter\nnoise().cell()\nrender(o0)\n'), self.registry),
             self.registry,
         )
-        self.assertEqual([d['code'] for d in missing_write['diagnostics']], ['S001'])
+        self.assertIn('S006', [d['code'] for d in missing_write['diagnostics']])
 
         # Single-element let keeps its existing output.
         single = compile_graph(

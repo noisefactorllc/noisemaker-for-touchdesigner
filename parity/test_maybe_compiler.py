@@ -310,6 +310,18 @@ class TestMaybeCompiler(unittest.TestCase):
                 blend = graph['passes'][2]
                 self.assertEqual(blend['inputs'], {'inputTex': 'node_0_out', 'tex': 'node_1_out'})
 
+    def test_renamed_inputs_connect_in_isolated_edition(self):
+        for effect, current, old in [
+            ('alphaMask', 'blendTex', 'tex'),
+            ('lighting', 'heightTex', 'heightMap'),
+        ]:
+            with self.subTest(effect=effect):
+                graph = self._compile(
+                    'search synth, filter, mixer\nshaders 1.0\n'
+                    f'noise().{effect}({current}: cell()).write(o0)\nrender(o0)\n'
+                )
+                self.assertEqual(graph['passes'][2]['inputs'][old], 'node_1_out')
+
     def test_untaken_maybe_validates_body_rolls_back_temps_and_settles_ids(self):
         # Untaken maybe statement drops body and restores temp indices for subsequent plans.
         untaken_stmt = self._validate(

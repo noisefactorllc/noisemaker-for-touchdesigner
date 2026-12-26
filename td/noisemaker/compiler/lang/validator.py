@@ -290,10 +290,10 @@ class _Validator:
         return bool(isinstance(head, dict) and head.get('type') == K.Call and head.get('name'))
 
     def _resolve_param_aliases(self, op_name, spec, kw):
-        # An isolated edition can predate the blend input rename. Use the
+        # An isolated edition can predate an input rename. Use the
         # source definition's aliases without changing either registry.
         source = self._source_registry
-        if source is not None and source is not self._reg and op_name == 'mixer.blendMode':
+        if source is not None and source is not self._reg:
             effect = source.get_effect(op_name)
             aliases = (effect.raw.get('paramAliases') or {}) if effect else {}
             names = {arg.name for arg in spec.args}
@@ -1001,15 +1001,7 @@ class _Validator:
         if node.get('type') != K.Chain:
             return False
         info = self._get_starter_info(node)
-        if info is None or info[1] != 0:
-            return False
-        # The missing-write check precedes namespace resolution. The registry
-        # also exposes bare lookup aliases for namespaced starter definitions.
-        head = info[0]
-        if (head.get('namespace') or {}).get('resolved'):
-            return True
-        spec = self._reg.get_op(head['name'])
-        return spec is not None and spec.op_name == head['name']
+        return info is not None and info[1] == 0
 
     def _get_starter_info(self, node):
         """(call, index) of the first starter op in the chain, or None."""
