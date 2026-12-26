@@ -39,6 +39,12 @@ _LEGACY_MESH_GLOBAL_RE = re.compile(r'^global_mesh\d+_(positions|normals)$')
 _COLORMODE_SURFACE_KINDS = frozenset([
     'temp', 'output', 'source', 'feedback', 'vol', 'geo', 'xyz', 'vel', 'rgba', 'pipeline',
 ])
+_CONTROL_FLOW_KEYWORDS = {
+    'Branch': 'if',
+    'Break': 'break',
+    'Continue': 'continue',
+    'Return': 'return',
+}
 
 
 def element_state_key(identity, op):
@@ -388,6 +394,14 @@ class _Expander:
 
     def _run(self):
         for plan_index, plan in enumerate(self._plans):
+            if not isinstance(plan, dict):
+                self._errors.append('Invalid plan entry: expected an object')
+                continue
+            if not isinstance(plan.get('chain'), list):
+                plan_type = plan.get('type')
+                keyword = _CONTROL_FLOW_KEYWORDS.get(plan_type, str(plan_type))
+                self._errors.append(f"The runtime does not yet execute control flow ('{keyword}')")
+                continue
             self._expand_plan(plan, plan_index)
         self._resolve_volume_handoffs()
         if self._render is not None:

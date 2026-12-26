@@ -149,6 +149,7 @@ class _Validator:
         self._let_names = {}
         self._reported_let_names = set()
         self._let_declarations = {}
+        self._key_scope = []
         self._value_scope = None
         self._draws = False
 
@@ -243,7 +244,7 @@ class _Validator:
         if id_val in self._claimed_ids:
             return own
         self._claimed_ids.add(id_val)
-        names = self._let_names.get(call.get('_letKey')) or set()
+        names = self._let_names.get(draws.join_key(call.get('_letScope'), call.get('_letKey'))) or set()
         name = id_val
         while name in names:
             name += "'"
@@ -304,22 +305,24 @@ class _Validator:
         items = (node.get('chain') or []) if node.get('type') == K.Chain else [node]
         return [c for c in items if isinstance(c, dict) and c.get('type') == K.Call and c.get('name')]
 
-    def _mark_let_elements(self, node, let_key):
+    def _mark_let_elements(self, node, let_key, let_scope=''):
         own = []
         for c in self._chain_calls(node):
             if '_letKey' not in c:
                 c['_letKey'] = let_key
+                c['_letScope'] = let_scope
                 c['_letOccurrence'] = self._occurrence(c['name'])
                 own.append(c)
             elif c.get('_letCallName'):
                 c['_letKey'] = let_key
+                c['_letScope'] = let_scope
                 c.pop('_letName', None)
                 own.append(c)
             for value in self._effect_values_of(c):
                 self._mark_let_value(value)
-        self._name_let_elements(own, let_key)
+        self._name_let_elements(own, let_key, let_scope)
 
-    def _name_let_elements(self, own, let_key):
+    def _name_let_elements(self, own, let_key, let_scope=''):
         names = set()
         for c in own:
             id_node = (c.get('kwargs') or {}).get('_id')
@@ -344,7 +347,7 @@ class _Validator:
                 )
             c['_letName'] = name
             names.add(name)
-        self._let_names[let_key] = names
+        self._let_names[draws.join_key(let_scope, let_key)] = names
 
     def _report_let_name(self, at, name, message):
         loc = at.get('loc') if isinstance(at, dict) else None
@@ -381,10 +384,31 @@ class _Validator:
             self._mark_let_ids(value)
 
     def _let_key_of(self, name, kind):
-        key = (name, kind)
+        key = ('/'.join(self._key_scope), name, kind)
         count = self._let_declarations.get(key, 0) + 1
         self._let_declarations[key] = count
         return f'let:{name}' + (f'#{count}' if count > 1 else '')
+
+    def _scope_seed(self):
+        return self._program_seed if self._program_seed is not None else 0
+
+    def _maybe_decision(self, node, maybe_key):
+        p = self._substitute(_json_clone(node['probability']))
+        if p is not None and randomize.contains_random(p):
+            p = self._resolve_random_at(p, draws.join_key(maybe_key, 'p'), self._scope_seed())
+        if (p is None or p.get('type') != K.Number
+                or isinstance(p.get('value'), bool)
+                or not isinstance(p.get('value'), (int, float))
+                or not (0 <= p['value'] <= 1)):
+            if p is not None:
+                self._push_diag('S012', node, 'maybe(p): the probability must be a number between 0 and 1')
+            return False
+        self._draws = True
+        return draws.chance_from(
+            draws.draw_u32(self._scope_seed(), draws.join_key(*self._key_scope, maybe_key, 'decide')),
+            p['value'],
+            'maybe(p)',
+        )
 
     def _choices_for(self, effect, param):
         candidates = []
@@ -425,11 +449,11 @@ class _Validator:
             )
         return names
 
-    def _resolve_random_at(self, node, key, seed, non_finite_code=None):
+    def _resolve_random_at(self, node, key, seed, non_finite_code=None, absolute=False):
         self._draws = True
         ctx = {
             'seed': seed,
-            'key': key,
+            'key': key if absolute else draws.join_key(*self._key_scope, key),
             'is_shadowed': lambda name: name in self._symbols,
             'choices_for': self._choices_for,
         }
@@ -469,10 +493,23 @@ class _Validator:
 
     def _settle_element_ids(self, plans):
         steps = []
-        for plan in plans:
-            for step in plan.get('chain') or []:
-                if isinstance(step, dict) and id(step.get('args')) in self._element_id_records:
-                    steps.append(step)
+
+        def visit(node):
+            if isinstance(node, list):
+                for item in node:
+                    visit(item)
+                return
+            if not isinstance(node, dict):
+                return
+            if isinstance(node.get('chain'), list):
+                for step in node['chain']:
+                    if isinstance(step, dict) and id(step.get('args')) in self._element_id_records:
+                        steps.append(step)
+            for key in ('then', 'elif', 'else', 'body'):
+                if key in node:
+                    visit(node[key])
+
+        visit(plans)
         by_id = {}
         for step in steps:
             rec = dict(self._element_id_records[id(step['args'])])
@@ -549,10 +586,9 @@ class _Validator:
         if is_effect_let:
             if _calls_have_random(expr):
                 self._push_diag('S013', v, f"Random calls in an effect held by a let are not supported yet: '{name}'")
-            self._mark_let_elements(expr, self._let_key_of(name, 'effect'))
+            self._mark_let_elements(expr, self._let_key_of(name, 'effect'), '/'.join(self._key_scope))
         elif randomize.contains_random(expr):
-            seed = self._program_seed if self._program_seed is not None else 0
-            resolved = self._resolve_random_at(expr, self._let_key_of(name, 'value'), seed)
+            resolved = self._resolve_random_at(expr, self._let_key_of(name, 'value'), self._scope_seed())
             if resolved is None:
                 return
             expr = resolved
@@ -746,7 +782,7 @@ class _Validator:
                         merged_kw = {}
                     merged_kw.update(call['kwargs'])  # call-site wins
                 merged = {'type': K.Call, 'name': val['name'], 'args': merged_args}
-                for mark in ('_letOccurrence', '_letKey', '_letName', '_letCounted'):
+                for mark in ('_letOccurrence', '_letKey', '_letScope', '_letName', '_letCounted'):
                     if mark in val:
                         merged[mark] = val[mark]
                 merged['_heldByLet'] = True
@@ -800,8 +836,42 @@ class _Validator:
 
     # --- statement compilation (reference/02 §4) ------------------------
 
+    def _compile_block(self, body):
+        result = []
+        shadowed = {}
+        for s in (body or []):
+            if s.get('type') == K.VarAssign:
+                name = s['name']
+                if name not in shadowed:
+                    shadowed[name] = (name in self._symbols, self._symbols.get(name))
+                self._declare_var(s)
+                result.append(s)
+                continue
+            compiled = self._compile_stmt(s)
+            if compiled is not None:
+                result.append(compiled)
+        for name, (had_symbol, prev_symbol) in shadowed.items():
+            if had_symbol:
+                self._symbols[name] = prev_symbol
+            else:
+                self._symbols.pop(name, None)
+        return result
+
     def _compile_stmt(self, stmt):
         t = stmt.get('type')
+        if t == K.MaybeStmt:
+            maybe_key = self._occurrence('maybe')
+            taken = self._maybe_decision(stmt, maybe_key)
+            saved_temp = self._temp_index
+            self._key_scope.append(maybe_key)
+            try:
+                body = self._compile_block(stmt.get('body'))
+            finally:
+                self._key_scope.pop()
+            if not taken:
+                self._temp_index = saved_temp
+            return {'type': 'Branch', 'cond': bool(taken), 'then': body if taken else [],
+                    'elif': [], 'else': []}
         if t == K.IfStmt:
             raise UnsupportedDsl("if/elif/else branches are not implemented in the first-cut DSL "
                                  "frontend (reference/02 §4.1).")
@@ -851,6 +921,23 @@ class _Validator:
         current = input_
         for original in calls:
             t = original.get('type')
+
+            if t == K.MaybeTail:
+                maybe_key = self._occurrence('maybe')
+                taken = self._maybe_decision(original, maybe_key)
+                self._key_scope.append(maybe_key)
+                try:
+                    if taken:
+                        current = self._process_chain(chain, original['body'], current, allow_starterless, write_name)
+                    else:
+                        saved_chain_len = len(chain)
+                        saved_temp = self._temp_index
+                        self._process_chain(chain, original['body'], current, allow_starterless, write_name)
+                        del chain[saved_chain_len:]
+                        self._temp_index = saved_temp
+                finally:
+                    self._key_scope.pop()
+                continue
 
             # read() builtin (reference/02 §5.1)
             if t == K.Read:
@@ -1076,8 +1163,10 @@ class _Validator:
             if not held_by_let:
                 step['occurrence'] = occurrence
                 step['keyName'] = key_name
-            if scope[0] is not None:
+            if scope['inherits']:
                 self._inherit_seeds(step, spec, call, scope)
+            elif scope['element_seed'] is not None:
+                step['args']['_seed'] = scope['element_seed']
             if arg_sources is not None:
                 step['argSources'] = arg_sources
             if random_sources is not None:
@@ -1108,13 +1197,22 @@ class _Validator:
 
     # --- argument resolution (reference/02 §6) --------------------------
 
+    @staticmethod
+    def _written_in_let(value):
+        if not isinstance(value, dict):
+            return False
+        head = (value.get('chain') or [None])[0] if value.get('type') == K.Chain else value
+        return bool(isinstance(head, dict) and (head.get('_heldByLet') or '_letOccurrence' in head))
+
     def _draw_scope(self, call, spec, op_name, key, original=None):
         """Seed and stable key of this element and its argument chains."""
         kw = call.get('kwargs') or {}
-        seed, parent = self._value_scope or (self._program_seed, None)
+        seed, parent, parent_absolute, parent_own_seed = (
+            self._value_scope or (self._program_seed, None, False, False)
+        )
         keys = spec.effect.raw.get('drawKeys', {}) if spec.effect else {}
         op = keys.get('op', op_name)
-        element = f'{op}@{key}'
+        element_seed = None
         if '_seed' in kw:
             node = kw['_seed']
             if randomize.contains_random(node):
@@ -1130,20 +1228,47 @@ class _Validator:
                         or int(value) != value):
                     self._push_diag('S012', node, '_seed must be a whole number from 0 to 4294967295')
                 else:
-                    seed = int(value)
-                    element = op
-        elif '_letKey' in call:
-            element = call['_letKey'] + '/' + element
+                    element_seed = int(value)
+                    seed = element_seed
+        restarts_keys = element_seed is not None
+        held_by_let = bool((original or {}).get('_heldByLet') or call.get('_heldByLet') or '_letOccurrence' in call)
+        let_key = draws.join_key(call.get('_letScope'), call['_letKey']) if '_letKey' in call else None
+        absolute_key = (
+            (not restarts_keys)
+            and (let_key is not None or parent_absolute == 'seed' or (held_by_let and parent_absolute == 'let'))
+        )
+        absolute_kind = 'seed' if (restarts_keys or parent_absolute == 'seed') else ('let' if absolute_key else False)
+        if restarts_keys:
+            element = op
+        elif let_key is not None:
+            element = draws.join_key(let_key, f'{op}@{key}')
         elif parent:
             element = parent + '/e:' + op
-        return seed, element, keys.get('params', {})
+        else:
+            element = f'{op}@{key}'
+        element_here = element if let_key is None else draws.join_key(call['_letKey'], f'{op}@{key}')
+        own_seed = restarts_keys or parent_own_seed
+        inherits = (self._program_seed is not None) or own_seed
+        return {
+            'seed': seed,
+            'element_seed': element_seed,
+            'element': element,
+            'element_here': element_here,
+            'params': keys.get('params', {}),
+            'is_absolute': restarts_keys or absolute_key,
+            'absolute_kind': absolute_kind,
+            'own_seed': own_seed,
+            'inherits': inherits,
+        }
 
-    @staticmethod
-    def _inherit_seeds(step, spec, call, scope):
-        seed, element, params = scope
+    def _inherit_seeds(self, step, spec, call, scope):
+        seed = scope['seed']
+        element = scope['element']
+        params = scope['params']
+        is_absolute = scope['is_absolute']
         kw = call.get('kwargs') or {}
-        if '_seed' in kw:
-            step['args']['_seed'] = seed
+        if scope['element_seed'] is not None:
+            step['args']['_seed'] = scope['element_seed']
         for i, d in enumerate(spec.args):
             if d.name != 'seed' and not d.inherits_seed:
                 continue
@@ -1151,7 +1276,14 @@ class _Validator:
                 step.setdefault('authoredSeeds', []).append(d.name)
             elif d.has_min and d.has_max:
                 low, high = sorted((math.ceil(d.min), math.floor(d.max)))
-                draw = draws.draw_u32(seed, f'{element}/{params.get(d.name, d.name)}/inherit')
+                param_key = params.get(d.name, d.name)
+                draw_key = (
+                    draws.join_key(element, param_key, 'inherit')
+                    if is_absolute
+                    else draws.join_key(*self._key_scope, element, param_key, 'inherit')
+                )
+                self._draws = True
+                draw = draws.draw_u32(seed, draw_key)
                 step['args'][d.name] = low + draw % (high - low + 1)
                 step.setdefault('inheritedSeeds', {})[d.name] = True
 
@@ -1180,6 +1312,18 @@ class _Validator:
                 authored_inputs.append(d.name)
             node = self._substitute(raw_node)
             arg_key = d.name
+            if kw is not None and d.name in kw:
+                seen.add(d.name)
+            if (node is not None and node.get('type') == K.Chain
+                    and any(entry.get('type') != K.Call for entry in (node.get('chain') or []))):
+                self._push_diag(
+                    'S001',
+                    node['chain'][0],
+                    f"Chain for argument '{d.name}' in {call['name']}() may contain only effect calls",
+                )
+                args[arg_key] = None
+                i += 1
+                continue
 
             if node is not None and node.get('type') == K.Func and randomize.source_calls_random(node.get('src')):
                 self._push_diag(
@@ -1190,14 +1334,14 @@ class _Validator:
                 node = None
             if node is not None and randomize.contains_random(node):
                 source = node
-                seed, element, params = scope
-                call_seed = seed if seed is not None else 0
-                draw_key = draws.join_key(element, params.get(d.name, d.name))
+                call_seed = scope['seed'] if scope['seed'] is not None else 0
+                draw_key = draws.join_key(scope['element'], scope['params'].get(d.name, d.name))
                 node = self._resolve_random_at(
                     node,
                     draw_key,
                     call_seed,
                     non_finite_code='S016' if d.type == 'int' else None,
+                    absolute=scope['is_absolute'],
                 )
                 if node is not None:
                     if random_sources is None:
@@ -1236,8 +1380,15 @@ class _Validator:
             ty = d.type
             if ty == "surface":
                 previous = self._value_scope
-                seed, element, params = scope
-                self._value_scope = seed, element + '/' + params.get(arg_key, arg_key)
+                in_let = self._written_in_let(node)
+                base_element = scope['element'] if in_let else scope['element_here']
+                value_key = draws.join_key(base_element, scope['params'].get(arg_key, arg_key))
+                value_abs = (
+                    'seed'
+                    if scope['absolute_kind'] == 'seed'
+                    else (scope['absolute_kind'] if in_let else False)
+                )
+                self._value_scope = (scope['seed'], value_key, value_abs, scope['own_seed'])
                 try:
                     self._resolve_surface_arg(chain, d, node, call, args, arg_key, write_name)
                 finally:

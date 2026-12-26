@@ -19,6 +19,8 @@ class NodeKind:
     Program = 'Program'
     VarAssign = 'VarAssign'
     IfStmt = 'IfStmt'
+    MaybeStmt = 'MaybeStmt'
+    MaybeTail = 'MaybeTail'
     Break = 'Break'
     Continue = 'Continue'
     Return = 'Return'

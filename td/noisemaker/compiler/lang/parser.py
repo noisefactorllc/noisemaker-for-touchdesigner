@@ -448,6 +448,15 @@ class _Parser:
             expr = self._parse_additive()
             return {'type': K.VarAssign, 'name': name, 'expr': expr}
 
+        if self._is_maybe_start(self._current) and not self._maybe_body_is_tail(self._current):
+            t = self._advance()  # consume 'maybe'
+            self._expect(T.LPAREN, "Expect '('")
+            probability = self._parse_additive()
+            self._expect(T.RPAREN, "Expect ')'")
+            body = self._parse_block()
+            return {'type': K.MaybeStmt, 'probability': probability, 'body': body,
+                    'loc': ast.loc(t.line, t.col)}
+
         tt = self._peek().type
         if tt == T.IF:
             self._advance()
@@ -494,12 +503,95 @@ class _Parser:
 
     # --- chains (reference/01 §4.1) -------------------------------------
 
+    def _is_maybe_start(self, index):
+        t = self._token_at(index)
+        nxt = self._token_at(index + 1)
+        return (t is not None and t.type == T.IDENT and t.lexeme == 'maybe'
+                and nxt is not None and nxt.type == T.LPAREN)
+
+    def _maybe_body_is_tail(self, index):
+        i = index + 1
+        depth = 0
+        while i < len(self._tokens):
+            tt = self._tokens[i].type
+            if tt == T.LPAREN:
+                depth += 1
+            elif tt == T.RPAREN:
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        i += 1
+        tok = self._token_at(i)
+        if tok is None or tok.type != T.LBRACE:
+            return False
+        i += 1
+        while i < len(self._tokens) and self._tokens[i].type == T.COMMENT:
+            i += 1
+        tok = self._token_at(i)
+        return tok is not None and tok.type == T.DOT
+
+    def _parse_maybe_tail(self):
+        t = self._advance()  # consume 'maybe'
+        self._expect(T.LPAREN, "Expect '('")
+        probability = self._parse_additive()
+        self._expect(T.RPAREN, "Expect ')'")
+        self._expect(T.LBRACE, "Expect '{'")
+        body = self._parse_chain_tail()
+        self._expect(T.RBRACE, "Expect '}'")
+        return {'type': K.MaybeTail, 'probability': probability, 'body': body,
+                'loc': ast.loc(t.line, t.col)}
+
+    def _parse_chain_tail(self):
+        calls = []
+        while True:
+            saved_pos = self._current
+            leading_comments = self._collect_comments()
+            if self._is_maybe_start(self._current) and self._maybe_body_is_tail(self._current):
+                tail = self._parse_maybe_tail()
+                if leading_comments:
+                    tail['leadingComments'] = leading_comments
+                calls.append(tail)
+                continue
+            if self._peek().type != T.DOT:
+                self._current = saved_pos
+                break
+            self._advance()
+            all_comments = list(leading_comments)
+            all_comments.extend(self._collect_comments())
+            element = self._parse_chain_element("statement")
+            if all_comments:
+                element['leadingComments'] = all_comments
+            calls.append(element)
+        return calls
+
+    def _parse_chain_element(self, context):
+        next_type = self._peek().type
+        if next_type == T.WRITE or next_type == T.WRITE3D:
+            if context == "expression":
+                t = self._peek()
+                raise self._parser_error_at("P005", "'.write()' is only allowed in statement context", t)
+            return self._parse_write_call()
+        if next_type == T.SUBCHAIN:
+            return self._parse_subchain_call()
+        if self._is_maybe_start(self._current):
+            return self._parse_maybe_tail()
+        return self._parse_call()
+
     def _parse_chain(self, context):
         first_call = self._parse_call()
         calls = [first_call]
         while True:
             saved_pos = self._current
             leading_comments = self._collect_comments()
+            if (context == "statement"
+                    and self._is_maybe_start(self._current)
+                    and self._maybe_body_is_tail(self._current)):
+                tail = self._parse_maybe_tail()
+                if leading_comments:
+                    tail['leadingComments'] = leading_comments
+                calls.append(tail)
+                continue
             if self._peek().type != T.DOT:
                 self._current = saved_pos  # comments belong to next statement
                 break
@@ -508,26 +600,10 @@ class _Parser:
             all_comments = list(leading_comments)
             all_comments.extend(post_dot)
 
-            next_type = self._peek().type
-            if next_type == T.WRITE or next_type == T.WRITE3D:
-                if context == "expression":
-                    t = self._peek()
-                    raise self._parser_error_at("P005", "'.write()' is only allowed in statement context", t)
-                write_node = self._parse_write_call()
-                if all_comments:
-                    write_node['leadingComments'] = all_comments
-                calls.append(write_node)
-                continue
-            if next_type == T.SUBCHAIN:
-                subchain_node = self._parse_subchain_call()
-                if all_comments:
-                    subchain_node['leadingComments'] = all_comments
-                calls.append(subchain_node)
-                continue
-            call = self._parse_call()
+            element = self._parse_chain_element(context)
             if all_comments:
-                call['leadingComments'] = all_comments
-            calls.append(call)
+                element['leadingComments'] = all_comments
+            calls.append(element)
         return calls
 
     def _parse_optional_write_id(self):
