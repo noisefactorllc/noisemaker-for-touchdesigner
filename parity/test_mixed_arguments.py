@@ -132,6 +132,44 @@ class TestMixedArguments(unittest.TestCase):
         self.assertEqual(solid['uniforms']['color'],
                          [128 / 255, 64 / 255, 32 / 255, 1.0])
 
+    def test_saved_qualified_noise_keeps_mixed_positions(self):
+        # Both lets below are noise draws at seed 7. The trailing 45 has to
+        # reach scaleX in the direct call, in a plain saved let, and in a
+        # saved from(synth, ...) let alike; index binding would leave scaleX
+        # at its default and put 45 on the next spec slot instead.
+        src = 'search synth\nseed 7\n%s\nrender(o0)\n'
+        cases = {
+            'direct': 'noise(simplex, octaves: 4, 45).write(o0)',
+            'saved': 'let n = noise(simplex, octaves: 4, 45)\nn().write(o0)',
+            'saved_qualified':
+                'let n = from(synth, noise(simplex, octaves: 4, 45))\nn().write(o0)',
+        }
+        bindings = {}
+        for label, body in cases.items():
+            graph = compile_graph(src % body, self.registry)
+            noise = [p for p in graph['passes'] if p.get('func') == 'noise'][0]
+            bindings[label] = (noise['uniforms']['scaleX'],
+                               noise['uniforms']['octaves'])
+        self.assertEqual(bindings['direct'], (45.0, 4))
+        self.assertEqual(bindings['saved'], bindings['direct'])
+        self.assertEqual(bindings['saved_qualified'], bindings['direct'])
+
+    def test_saved_qualified_mixed_call_keeps_diagnostics(self):
+        # A same-name let and an excess trailing positional keep their
+        # diagnostics whether the call is inline, saved, or saved-qualified.
+        src = 'search synth\nseed 7\n%s\nrender(o0)\n'
+        bodies = [
+            'solid(#ff0000, 1, 2).write(o0)',
+            'let n = solid(#ff0000, 1, 2)\nn().write(o0)',
+            'let n = from(synth, solid(#ff0000, 1, 2))\nn().write(o0)',
+            'let solid = from(synth, solid(#ff0000, 1, 2))\nsolid().write(o0)',
+        ]
+        for body in bodies:
+            with self.assertRaises(CompileError) as ctx:
+                compile_graph(src % body, self.registry)
+            codes = [d.get('code') for d in (ctx.exception.diagnostics or [])]
+            self.assertIn('S009', codes)
+
     def plan_steps(self, statement):
         src = 'search synth\nseed 7\n' + statement + '\nrender(o0)\n'
         validated = validate(parse(lex(src), self.registry), self.registry)
