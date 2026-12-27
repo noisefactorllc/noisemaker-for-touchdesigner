@@ -798,6 +798,21 @@ class _Expander:
                     and not bound_3d):
                 self._current_input_3d = None
 
+            # 2.x inline starter that owns no particle state and produces no xyz lane still
+            # replaces the upstream chain's surface: a following particle consumer must not
+            # keep sampling the superseded emitter's xyz/vel/rgba state or its pipeline
+            # scope. Texture entries stay registered; only the cursors are dropped.
+            if (not self._legacy_1x and step.get('inlineStarter')
+                    and not self._creates_particle_textures
+                    and not effect_def.output_xyz
+                    and not self._texture_map.get(node_id + '_outXyz')
+                    and _find_cooperating_group_resource(effect_def, 'global_xyz') is None):
+                self._current_input_xyz = None
+                self._current_input_vel = None
+                self._current_input_rgba = None
+                self._current_particle_pipeline_id = None
+                self._particle_owner = None
+
             # cursor update (reference/03 §4.10, 2D)
             current_input = self._texture_map.get(node_id + "_out")
             if effect_def.output_tex is not None and current_input is None:
