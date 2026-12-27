@@ -58,6 +58,25 @@ RECALLED = HEAD + (
     'render(o0)\n'
 )
 
+# A labelled call in a let consumes one occurrence of its op, so the following
+# plain `a()` is the second occurrence and draws 66, not 32.
+LABELLED_FIRST = HEAD + (
+    'let a = noise().noise()\n'
+    'let b = a(_id: "q")\n'
+    'let c = a()\n'
+    'let a = noise\n'
+    'let d = c\n'
+    + TAIL
+)
+
+UNLABELLED_FIRST = HEAD + (
+    'let a = noise().noise()\n'
+    'let c = a()\n'
+    'let a = noise\n'
+    'let d = c\n'
+    + TAIL
+)
+
 
 def _graph(src):
     return compile_graph(src, EffectRegistry.load_from_directory())
@@ -96,8 +115,17 @@ class SavedDeclarationTest(unittest.TestCase):
         graph = _graph(RECALLED)
         self.assertEqual(77, _noise(graph)['uniforms']['seed'])
 
+    def test_labelled_call_consumes_one_occurrence(self):
+        labelled = _noise(_graph(LABELLED_FIRST))
+        self.assertEqual(66, labelled['uniforms']['seed'])
+        unlabelled = _noise(_graph(UNLABELLED_FIRST))
+        self.assertEqual(32, unlabelled['uniforms']['seed'])
+        # Neither let adds an element beyond the one the copy draws.
+        self.assertEqual(['node_0_out'], list(_graph(LABELLED_FIRST)['allocations']))
+        self.assertEqual(['node_0_out'], list(_graph(UNLABELLED_FIRST)['allocations']))
+
     def test_no_pass_consumes_its_own_render_target(self):
-        for src in (DIRECT, COPIED, LABELED):
+        for src in (DIRECT, COPIED, LABELED, LABELLED_FIRST, UNLABELLED_FIRST):
             for passed in _graph(src)['passes']:
                 own = passed['nodeId'] + '_out'
                 self.assertNotIn(own, (passed['inputs'] or {}).values(), passed)
