@@ -693,6 +693,7 @@ class _Expander:
 
             # 2.x inline starter input binding: bind upstream texture to first unset matching input.
             inline_bound_inputs = {}
+            bound_3d = False
             if not self._legacy_1x and step.get('inlineStarter') and step.get('from') is not None:
                 prev_node_id = "node_" + str(step['from'])
                 upstream_2d = self._texture_map.get(prev_node_id + "_out") or current_input
@@ -700,7 +701,6 @@ class _Expander:
                 upstream_geo = self._texture_map.get(prev_node_id + "_outGeo") or self._current_input_geo
                 authored_set = set(step.get('authoredInputs') or [])
                 bound_2d = False
-                bound_3d = False
                 bound_geo = False
                 if isinstance(effect_def.globals, dict):
                     for gname, gdef in effect_def.globals.items():
@@ -787,6 +787,16 @@ class _Expander:
                                 for name in inline_bound_inputs)
                 if not bound_geo:
                     self._current_input_geo = None
+
+            # 2.x inline starter that produced no volume of its own (no bound volume input, no
+            # outputTex3d, no mapped _out3d) leaves the upstream 3D cursor stale; clear it right
+            # before the cursor update so a following render3d() reads its own volume. Volume
+            # producers (bound lane or outputTex3d) are preserved. Geometry has its own fix above.
+            if (not self._legacy_1x and step.get('inlineStarter')
+                    and effect_def.output_tex3d is None
+                    and (node_id + "_out3d") not in self._texture_map
+                    and not bound_3d):
+                self._current_input_3d = None
 
             # cursor update (reference/03 §4.10, 2D)
             current_input = self._texture_map.get(node_id + "_out")
