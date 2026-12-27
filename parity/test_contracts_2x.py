@@ -248,6 +248,17 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(r_max_exact['plans'][0]['chain'][0]['args']['loopOffset'], 16777215)
         self.assertEqual([], r_max_exact['diagnostics'])
 
+        # Adjacent signed half-step ties straddle the exact-int limit. js_round ties
+        # toward +infinity, so -16777215.5 becomes -16777215 (legal), while
+        # 16777215.5 becomes 16777216 and must report S016 before any clamp.
+        r_neg_half = compile_noise('loopOffset: -16777215.5')
+        self.assertEqual(r_neg_half['plans'][0]['chain'][0]['args']['loopOffset'], -16777215)
+        self.assertEqual([], r_neg_half['diagnostics'])
+
+        r_pos_half = compile_noise('loopOffset: +16777215.5')
+        self.assertEqual(r_pos_half['plans'][0]['chain'][0]['args']['loopOffset'], 300)
+        self.assertEqual([d['code'] for d in r_pos_half['diagnostics']], ['S016'])
+
         # A bound at |value| >= 2^24 clamps the value out of the exact f32
         # integer range, so the coercion refuses after clamping.
         for min_val, max_val, value in ((discrete_int.EXACT_INT_LIMIT, None, 0),
