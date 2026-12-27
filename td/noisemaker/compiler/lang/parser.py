@@ -917,20 +917,12 @@ class _Parser:
         kwargs = {}
         keyword = False
         positional = False
-        allow_mixed = (name_token.lexeme in ("midi", "audio", "read", "read3d", "use")
-                       or name_token.lexeme in RANDOM_FUNCTIONS)
         if self._peek().type != T.RPAREN:
             while True:
                 if self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
-                    if positional and not allow_mixed:
-                        t = self._peek()
-                        raise self._parser_error_at("P007", "Cannot mix positional and keyword arguments", t)
                     keyword = True
                     self._parse_kwarg(kwargs)
                 else:
-                    if keyword and not allow_mixed:
-                        t = self._peek()
-                        raise self._parser_error_at("P007", "Cannot mix positional and keyword arguments", t)
                     positional = True
                     args.append(self._parse_arg())
                 if self._peek().type != T.COMMA:
@@ -944,6 +936,11 @@ class _Parser:
                 'loc': ast.loc(name_token.line, name_token.col)}
         if keyword:
             call['kwargs'] = kwargs
+        if keyword and positional:
+            # Mixed form: the validator advances one positional cursor in
+            # declaration order instead of indexing positionals by parameter
+            # position (validator.js bindArguments).
+            call['_mixedArgs'] = True
 
         # Special-form transforms (reference/01 §4.2, in this order).
         nm = name_token.lexeme
@@ -1048,6 +1045,11 @@ class _Parser:
             replacement['loc'] = target_call['loc']
         if target_call.get('kwargs') is not None:
             replacement['kwargs'] = dict(target_call['kwargs'])
+        if target_call.get('_mixedArgs'):
+            # from() rebuilds the call, so the mixed-form mark of the target
+            # call has to be carried over explicitly (engine S002 on alpha at
+            # 2:19 for from(synth, solid(#ff0000, color: #804020))).
+            replacement['_mixedArgs'] = True
         replacement['namespace'] = {
             'name': namespace_name,
             'path': [namespace_name],
@@ -1071,14 +1073,24 @@ class _Parser:
                         name_token,
                         suffix=". Valid: type, min, max, speed, offset, seed",
                     )
+        resolved = {}
+        cursor = 0
+        for param_name in order:
+            if kwargs is not None and param_name in kwargs:
+                resolved[param_name] = kwargs[param_name]
+            elif cursor < len(call['args']):
+                resolved[param_name] = call['args'][cursor]
+                cursor += 1
+            else:
+                resolved[param_name] = None
         return {
             'type': K.Oscillator,
-            'oscType': self._resolve_param(call, order[0], 0, ast.member_of("oscKind", "sine")),
-            'min': self._resolve_param(call, order[1], 1, ast.number(0)),
-            'max': self._resolve_param(call, order[2], 2, ast.number(1)),
-            'speed': self._resolve_param(call, order[3], 3, ast.number(1)),
-            'offset': self._resolve_param(call, order[4], 4, ast.number(0)),
-            'seed': self._resolve_param(call, order[5], 5, ast.number(1)),
+            'oscType': resolved['type'] if resolved['type'] is not None else ast.member_of("oscKind", "sine"),
+            'min': resolved['min'] if resolved['min'] is not None else ast.number(0),
+            'max': resolved['max'] if resolved['max'] is not None else ast.number(1),
+            'speed': resolved['speed'] if resolved['speed'] is not None else ast.number(1),
+            'offset': resolved['offset'] if resolved['offset'] is not None else ast.number(0),
+            'seed': resolved['seed'] if resolved['seed'] is not None else ast.number(1),
             'loc': ast.loc(name_token.line, name_token.col),
         }
 

@@ -984,6 +984,11 @@ class _Validator:
                         merged_kw = {}
                     merged_kw.update(call['kwargs'])  # call-site wins
                 merged = {'type': K.Call, 'name': val['name'], 'args': merged_args}
+                # Merged positionals bind by index unless one of the two parts
+                # was written mixed; then the counter rule applies (engine
+                # positionalsByIndex vs bindArguments).
+                if val.get('_mixedArgs') or call.get('_mixedArgs'):
+                    merged['_mixedArgs'] = True
                 for mark in ('_letOccurrence', '_letKey', '_letScope', '_letBody', '_letName', '_letCounted'):
                     if mark in val:
                         merged[mark] = val[mark]
@@ -1504,13 +1509,28 @@ class _Validator:
         random_sources = None
 
         i = 0
+        # Mixed calls (positional and keyword in one call) read the next unused
+        # positional for each parameter no keyword fills; a call written with one
+        # kind only keeps the parameter index (validator.js bindArguments).
+        mixed = bool(call.get('_mixedArgs')) and kw is not None
+        cursor = 0
         while i < len(spec_args):
             d = spec_args[i]
             if kw is not None and d.name in kw:
                 raw_node = kw[d.name]
+                from_kw = True
+            elif mixed:
+                from_kw = False
+                if cursor < len(call['args']):
+                    raw_node = call['args'][cursor]
+                    cursor += 1
+                else:
+                    raw_node = None
             elif i < len(call['args']):
+                from_kw = False
                 raw_node = call['args'][i]
             else:
+                from_kw = False
                 raw_node = None
             if (authored_inputs is not None and raw_node is not None
                     and d.type in ('surface', 'volume', 'geometry')):
@@ -1553,13 +1573,16 @@ class _Validator:
                         random_sources = {}
                     random_sources[arg_key] = source
 
-            # color-splat special case (reference/02 §6)
-            if (kw is None and node is not None and node.get('type') == K.Color and d.type != "color"
-                    and d.name == "r" and i + 2 < len(spec_args)
+            # color-splat special case (reference/02 §6). A positional hex
+            # colour fills r, g, b with a single positional; a keyword on one
+            # of those parts already wrote it, so the splat skips that part.
+            if ((kw is None or mixed) and not from_kw and node is not None
+                    and node.get('type') == K.Color
+                    and d.type != "color" and d.name == "r" and i + 2 < len(spec_args)
                     and spec_args[i + 1].name == "g" and spec_args[i + 2].name == "b"):
-                args["r"] = node['value'][0]
-                args[spec_args[i + 1].name] = node['value'][1]
-                args[spec_args[i + 2].name] = node['value'][2]
+                for offset, part in enumerate(("r", "g", "b")):
+                    if kw is None or part not in kw:
+                        args[part] = node['value'][offset]
                 i += 3
                 continue
             if kw is not None and d.name in kw:
@@ -1642,8 +1665,12 @@ class _Validator:
                 self._push_diag("S013", original, "A random call cannot set _skip")
             args["_skip"] = (skip_node.get('type') == K.Boolean and skip_node.get('value') is True)
             seen.add("_skip")
-        if len(call['args']) > len(spec_args):
-            self._push_diag("S009", call['args'][len(spec_args)],
+        # S009 reports positionals left over after binding, not merely "more
+        # than parameters": a mixed call may leave strays even when the count
+        # fits (solid(#ff0000, 0, alpha: 0) -- the colour splat takes one).
+        consumed = cursor if mixed else len(spec_args)
+        if len(call['args']) > consumed:
+            self._push_diag("S009", call['args'][consumed],
                             f"Too many positional arguments for {call['name']}(): '{call['name']}' takes {len(spec_args)}")
         # unknown-kwarg sweep (reference/02 §6.14)
         if kw is not None:
