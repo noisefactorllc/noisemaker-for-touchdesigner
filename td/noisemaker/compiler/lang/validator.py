@@ -889,9 +889,14 @@ class _Validator:
                 self._push_diag('S001', node, 'Automation cycle detected: ' + cycle_key)
             return {'type': K.Number, 'value': 0, '_automationInvalid': True}
         if t == K.Ident and node['name'] in self._symbols:
-            result = self._substitute(
-                _json_clone(self._symbols[node['name']]), resolving + [node['name']]
-            )
+            clone = _json_clone(self._symbols[node['name']])
+            # `_letCallName` is the engine's nonenumerable marker for a call
+            # site that merged into a stored call. A copy of the let is not a
+            # call site: keeping it would make _mark_let_elements re-key the
+            # copied element (and its inline arguments) as new draws.
+            for call in self._chain_calls(clone):
+                call.pop('_letCallName', None)
+            result = self._substitute(clone, resolving + [node['name']])
             if result is not None:
                 self._set_var_ref(result, node['name'])
             return result
