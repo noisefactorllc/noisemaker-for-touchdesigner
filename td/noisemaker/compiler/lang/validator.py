@@ -1599,15 +1599,15 @@ class _Validator:
                 finally:
                     self._value_scope = previous
             elif (node is not None and node.get('type') == K.Call
-                  and len(node.get('args') or []) == (2 if node.get('name') == 'vec2' else 4)
-                  and ((ty == "vec2" and node.get('name') == 'vec2')
-                       or (ty == "color" and node.get('name') == 'vec4'
-                           and isinstance(d.default, list) and len(d.default) == 4))):
-                # vec2(x, y) on a vec2 parameter, and vec4(x, y, z, w) on a
-                # vec4 parameter. The loader registers vec4 parameters as
-                # `color`; their default keeps its four components. Any
-                # other form, including a wrong component count, takes
-                # the branches below.
+                  and node.get('name') == 'vec2'
+                  and len(node.get('args') or []) == 2
+                  and ty == "vec2"):
+                # vec2(x, y) on a vec2 parameter. The loader registers vec4
+                # parameters as `color`, so colors (whatever their default
+                # length) resolve through _resolve_color_arg below, which owns
+                # the per-component S002 rules (reference validator.js
+                # 2820-2844). Any other form, including a wrong component
+                # count, takes the branches below.
                 self._resolve_vec_components_arg(d, node, call, args, arg_key)
             elif ty == "color":
                 self._resolve_color_arg(d, node, call, args, arg_key)
@@ -1724,6 +1724,39 @@ class _Validator:
         if node is not None and node.get('type') == K.Color:
             args[arg_key] = list(node['value'])
             return
+        # Positional vec3()/vec4() of matching arity is a color value,
+        # whatever the length of the parameter's own default (a 3-component
+        # default like solid()'s grey must still take vec4 and vice versa).
+        # A non-number component (including true) becomes 0 with its own S002;
+        # only a non-finite NUMBER invalidates the whole color, which then
+        # falls back to the parameter default (reference validator.js 2820-2844).
+        # A Number node with no usable value (e.g. a `let` bound to 1/0, whose
+        # JSON clone drops the non-finite value) counts as non-finite, so the
+        # message reads "(got null, requires a finite number)" like the engine.
+        if node is not None and node.get('type') == K.Call and node.get('name') in ('vec3', 'vec4'):
+            arity = 3 if node['name'] == 'vec3' else 4
+            components = node.get('args') or []
+            if len(components) == arity:
+                value = []
+                non_finite = False
+                for a in components:
+                    if a.get('type') == K.Number:
+                        v = a.get('value')
+                        if (isinstance(v, (int, float)) and not isinstance(v, bool)
+                                and math.isfinite(v)):
+                            value.append(v)
+                        else:
+                            self._push_diag(
+                                "S002", a, "Argument out of range for '" + d.name + "' in "
+                                + call['name'] + "() (got " + _jsnum(v)
+                                + ", requires a finite number)")
+                            non_finite = True
+                    else:
+                        self._push_diag("S002", a, "Argument out of range for '" + d.name
+                                        + "' in " + call['name'] + "()")
+                        value.append(0)
+                args[arg_key] = self._default_arg(d) if non_finite else value
+                return
         if node is not None and node.get('type') == K.Ident and node.get('name') not in _STATE_VALUES:
             self._push_diag("S003", node)
         elif node is not None and node.get('type'):
