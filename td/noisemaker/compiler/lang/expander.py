@@ -778,6 +778,16 @@ class _Expander:
             self._expand_passes(effect_def, step, node_id, define_suffix, defines, plan, pipe,
                                 scoped_param_map, step_pos, current_input, chain_scope_id)
 
+            # 2.x inline starter with no geometry of its own (no bound geometry input, no
+            # outputGeo) leaves the upstream geo cursor stale; clear it so later ops resolve
+            # 'inputGeo' to their default sampler. 2D/3D cursors stay untouched.
+            if not self._legacy_1x and step.get('inlineStarter') and effect_def.output_geo is None:
+                globals_ = effect_def.globals if isinstance(effect_def.globals, dict) else {}
+                bound_geo = any(globals_.get(name, {}).get('type') == 'geometry'
+                                for name in inline_bound_inputs)
+                if not bound_geo:
+                    self._current_input_geo = None
+
             # cursor update (reference/03 §4.10, 2D)
             current_input = self._texture_map.get(node_id + "_out")
             if effect_def.output_tex is not None and current_input is None:

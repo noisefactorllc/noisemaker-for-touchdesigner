@@ -1,0 +1,67 @@
+"""2.x: an inline solid drops stale geometry so the next op samples the default sampler."""
+
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'td'))
+
+from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
+
+SOLID_SOURCE = (
+    'search synth, synth3d, render\n'
+    'noise3d(volumeSize: x16).solid().renderLandscape3d().write(o0)\n'
+    'render(o0)\n'
+)
+
+DIRECT_SOURCE = (
+    'search synth, synth3d, render\n'
+    'noise3d(volumeSize: x16).renderLandscape3d().write(o0)\n'
+    'render(o0)\n'
+)
+
+VOLUME_CACHE = 'node_0_volumeCache'
+VOLUME_GEO = 'node_0_geoBuffer'
+
+
+class InlineGeometryResetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reg = EffectRegistry.load_from_directory()
+        cls.solid_graph = compile_graph(SOLID_SOURCE, cls.reg)
+        cls.direct_graph = compile_graph(DIRECT_SOURCE, cls.reg)
+
+    @staticmethod
+    def _only(graph, func):
+        found = [p for p in graph['passes'] if p.get('func') == func]
+        if len(found) != 1:
+            raise AssertionError('expected one %r pass, got %d' % (func, len(found)))
+        return found[0]
+
+    def test_volume_producer_still_emits_geometry(self):
+        noise3d = self._only(self.solid_graph, 'noise3d')
+        self.assertEqual(noise3d['outputs'],
+                         {'color': VOLUME_CACHE, 'geoOut': VOLUME_GEO})
+        self.assertIn(VOLUME_GEO, self.solid_graph['textures'])
+
+    def test_inline_solid_neither_binds_nor_emits_geometry(self):
+        solid = self._only(self.solid_graph, 'solid')
+        self.assertEqual(solid['inputs'], {})
+        self.assertEqual(solid['outputs'], {'color': 'node_1_out'})
+
+    def test_render_after_inline_solid_reads_default_geometry_sampler(self):
+        render = self._only(self.solid_graph, 'renderLandscape3d')
+        self.assertEqual(render['inputs']['analyticalGeo'], 'inputGeo')
+        self.assertNotIn(VOLUME_GEO, render['inputs'].values())
+        self.assertEqual(render['outputs']['geoOut'], 'node_2_screenGeoBuffer')
+
+    def test_direct_volume_input_reaches_the_render(self):
+        render = self._only(self.direct_graph, 'renderLandscape3d')
+        self.assertEqual(render['inputs'],
+                         {'volumeCache': VOLUME_CACHE, 'analyticalGeo': VOLUME_GEO})
+
+
+if __name__ == '__main__':
+    unittest.main()
