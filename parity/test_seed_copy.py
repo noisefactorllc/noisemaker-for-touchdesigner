@@ -41,15 +41,32 @@ def _noise_seeds(tail):
     return [seed for func, seed in _passes(src) if func == 'noise']
 
 
+def _blend_source(tail):
+    return ('search synth, mixer\n'
+            'seed 7\n'
+            'let a = blendMode(blendTex: noise())\n'
+            'let b = a()\n'
+            'let c = b\n'
+            + tail +
+            'render(o0)\n')
+
+
 def _blend_noise_seeds(tail):
-    src = ('search synth, mixer\n'
-           'seed 7\n'
-           'let a = blendMode(blendTex: noise())\n'
-           'let b = a()\n'
-           'let c = b\n'
-           + tail +
-           'render(o0)\n')
-    return [seed for func, seed in _passes(src) if func == 'noise']
+    return [seed for func, seed in _passes(_blend_source(tail)) if func == 'noise']
+
+
+def _blendtex_bindings(graph):
+    """Resolve each blendMode's blendTex input to its producer pass by output key."""
+    producers = {p['outputs'].get('fragColor'): p for p in graph['passes']}
+    bindings = []
+    for p in graph['passes']:
+        if p['func'] != 'blendMode':
+            continue
+        key = p['inputs'].get('tex')
+        producer = producers.get(key, {})
+        bindings.append((key, producer.get('func'),
+                         producer.get('uniforms', {}).get('seed')))
+    return bindings
 
 
 class SeedCopyTest(unittest.TestCase):
@@ -70,10 +87,22 @@ class SeedCopyTest(unittest.TestCase):
                          [22, 50, 61])
 
     def test_second_b_repeats_without_a_new_draw(self):
-        # A second `b` repeats 61 without a new draw, so the stored
-        # blendMode still sits at 50 and the chain closes on 61.
-        self.assertEqual(_blend_noise_seeds('noise().b().b().noise().write(o0)\n'),
-                         [22, 50, 50, 61])
+        # A second `b` repeats 50 without a new draw: both blendTex
+        # lookups land on the same stored producer, and only the closing
+        # noise draws again (61). Neither blendMode pass is inspected for
+        # a seed; each blendTex key is resolved to its producer pass.
+        tail = 'noise().b().b().noise().write(o0)\n'
+        self.assertEqual(_blend_noise_seeds(tail), [22, 50, 50, 61])
+        graph = compile_graph(_blend_source(tail), _registry())
+        bindings = _blendtex_bindings(graph)
+        self.assertEqual(len(bindings), 2)
+        for key, func, seed in bindings:
+            self.assertEqual(func, 'noise')
+            self.assertEqual(seed, 50)
+        # Both blendTex inputs point at a stored producer, not the outer
+        # or closing noise; the repeat copies the stored argument again.
+        self.assertEqual(bindings[0][0], 'node_1_out')
+        self.assertEqual(bindings[1][0], 'node_3_out')
         self.assertEqual(_blend_noise_seeds('noise().b().noise().write(o0)\n'),
                          [22, 50, 61])
 
