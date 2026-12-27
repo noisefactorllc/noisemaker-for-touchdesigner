@@ -1769,14 +1769,40 @@ class _Validator:
 
             # array literal (reference/02 §6)
             if node is not None and node.get('type') == K.ArrayLiteral:
+                # A non-finite NUMBER element is rejected the same way vecN()
+                # rejects one: an S002 per bad element naming the value, and
+                # the parameter's own default for the whole array. This covers
+                # every array parameter, not just vec3/vec4 (a vec2 or color
+                # array is checked at each position). A non-number element
+                # keeps its old single "must be a number" error and is not
+                # counted again here; a null-cloned element (a `let` bound to
+                # 1/0, whose JSON clone drops the value) stays untouched so
+                # the null-expansion contract still sees it.
                 value = []
+                non_finite = False
                 for el in node['elements']:
                     if el.get('type') == K.Number:
-                        value.append(el['value'])
+                        v = el.get('value')
+                        if isinstance(v, (int, float)) and not isinstance(v, bool):
+                            if math.isfinite(v):
+                                value.append(v)
+                            else:
+                                self._push_diag(
+                                    "S002", el, "Argument out of range for '" + d.name + "' in "
+                                    + call['name'] + "() (got " + _jsnum(v)
+                                    + ", requires a finite number)")
+                                non_finite = True
+                                value.append(0)
+                        else:
+                            value.append(v)
                     else:
                         self._push_diag("S002", el, "Array element must be a number for '" + d.name
                                         + "' in " + call['name'] + "()")
                         value.append(0)
+                if non_finite:
+                    args[arg_key] = self._default_arg(d)
+                    i += 1
+                    continue
                 args[arg_key] = value
                 if arg_sources is None:
                     arg_sources = {}
@@ -1912,15 +1938,33 @@ class _Validator:
 
     # 6.2 color (vec2/vec4 component form handled by _resolve_vec_components_arg)
     def _resolve_vec_components_arg(self, d, node, call, args, arg_key):
+        # `vec2(x, y)` on a vec2 parameter is a component array like any other:
+        # every position is checked, so a non-finite NUMBER in either slot is
+        # an S002 naming that value and the whole parameter takes its own
+        # default. A non-number component keeps its single "Argument out of
+        # range" S002 and is not counted again here; a Number whose value the
+        # JSON clone dropped (a `let` bound to 1/0) passes through untouched
+        # so the null-expansion contract still sees it.
         value = []
+        non_finite = False
         for a in node['args']:
             if a.get('type') == K.Number:
-                value.append(a['value'])
+                v = a.get('value')
+                if (isinstance(v, (int, float)) and not isinstance(v, bool)
+                        and not math.isfinite(v)):
+                    self._push_diag(
+                        "S002", a, "Argument out of range for '" + d.name + "' in "
+                        + call['name'] + "() (got " + _jsnum(v)
+                        + ", requires a finite number)")
+                    non_finite = True
+                    value.append(0)
+                else:
+                    value.append(v)
             else:
                 self._push_diag("S002", a, "Argument out of range for '" + d.name + "' in "
                                 + call['name'] + "()")
                 value.append(0)
-        args[arg_key] = value
+        args[arg_key] = self._default_arg(d) if non_finite else value
 
     def _resolve_color_arg(self, d, node, call, args, arg_key):
         if node is not None and node.get('type') == K.String:
