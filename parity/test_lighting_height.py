@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""2.x: lighting keeps an explicit heightTex independent of its color sampler.
+
+`noise().lighting(heightTex: read(o1))` must bind the lighting pass's heightMap
+input to the texture written to o1, while inputTex keeps sampling the chain that
+feeds the lighting step. Omitting heightTex leaves both inputs on that chain.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
+
+from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
+
+
+class LightingHeightTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.registry = EffectRegistry.load_from_directory()
+
+    def _compile(self, height_arg):
+        src = (
+            'search synth, filter\n'
+            'noise().write(o1)\n'
+            'noise().write(o2)\n'
+            'noise().lighting(' + height_arg + ').write(o0)\n'
+            'render(o0)\n'
+        )
+        return compile_graph(src, self.registry)
+
+    @staticmethod
+    def _lighting_pass(graph):
+        found = [p for p in graph['passes'] if p.get('effectKey') == 'filter.lighting']
+        assert len(found) == 1, 'expected one lighting pass, got %d' % len(found)
+        return found[0], next(i for i, p in enumerate(graph['passes']) if p is found[0])
+
+    def test_height_map_binds_o1_while_input_tex_stays_on_the_chain(self):
+        graph = self._compile('heightTex: read(o1)')
+        lit, index = self._lighting_pass(graph)
+        inputs = lit['inputs']
+        self.assertEqual(inputs['heightMap'], 'global_o1')
+        self.assertTrue(inputs['inputTex'].startswith('node_'), inputs['inputTex'])
+        self.assertNotEqual(inputs['heightMap'], inputs['inputTex'])
+        # inputTex is the pass that immediately precedes lighting on the main chain.
+        self.assertEqual(inputs['inputTex'], graph['passes'][index - 1]['outputs']['fragColor'])
+        blits = {p['outputs'].get('color'): i for i, p in enumerate(graph['passes'])
+                 if p.get('passType') == 'blit'}
+        self.assertLess(blits['global_o1'], index)
+        self.assertLess(index, blits['global_o0'])
+
+    def test_height_switches_to_o2_without_moving_the_color_sampler(self):
+        lit_o1, _ = self._lighting_pass(self._compile('heightTex: read(o1)'))
+        lit_o2, _ = self._lighting_pass(self._compile('heightTex: read(o2)'))
+        self.assertEqual(lit_o1['inputs']['heightMap'], 'global_o1')
+        self.assertEqual(lit_o2['inputs']['heightMap'], 'global_o2')
+        # Only the height input moves; the color sampler is identical either way.
+        self.assertEqual(lit_o1['inputs']['inputTex'], lit_o2['inputs']['inputTex'])
+        self.assertNotEqual(lit_o1['inputs']['heightMap'], lit_o2['inputs']['heightMap'])
+
+    def test_omitted_height_tex_self_samples_the_chain(self):
+        lit, _ = self._lighting_pass(self._compile(''))
+        inputs = lit['inputs']
+        self.assertEqual(inputs['heightMap'], inputs['inputTex'])
+        self.assertTrue(inputs['inputTex'].startswith('node_'), inputs['inputTex'])
+        self.assertNotEqual(inputs['heightMap'], 'global_o1')
+
+    def test_lighting_pass_declares_height_map_from_height_tex_global(self):
+        effect = self.registry.get_effect('filter.lighting')
+        self.assertTrue(any(p['inputs'].get('heightMap') == 'heightTex' for p in effect.passes))
+
+
+if __name__ == '__main__':
+    unittest.main()
