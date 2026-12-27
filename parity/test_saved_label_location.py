@@ -57,11 +57,22 @@ class SavedLabelLocationTests(unittest.TestCase):
         self.assertEqual(self._diags(CAPTURED),
                          [('S011', {'line': 3, 'column': 20})])
         # 3:20 is the opening quote of the declared literal in `let a`, so the
-        # diagnostic points at the engine, not at the reusing call site.
+        # diagnostic identifies the written label, not the engine and not the
+        # reusing call site.
         line = CAPTURED.splitlines()[2]
         self.assertEqual(line[19:22], '"k"')
-        for use_line in (5, 6):
-            self.assertNotEqual(use_line, 3)
+
+    def test_blank_line_before_declaration_moves_s011_down_one_line(self):
+        shifted = CAPTURED.replace('let a =', '\nlet a =', 1)
+        self.assertEqual(self._diags(shifted),
+                         [('S011', {'line': 4, 'column': 20})])
+        self.assertEqual(shifted.splitlines()[3][19:22], '"k"')
+
+    def test_prefix_spaces_shift_the_offending_column(self):
+        indented = CAPTURED.replace('let a =', '  let a =', 1)
+        self.assertEqual(self._diags(indented),
+                         [('S011', {'line': 3, 'column': 22})])
+        self.assertEqual(indented.splitlines()[2][21:24], '"k"')
 
     def test_direct_reuse_matches_the_captured_location(self):
         self.assertEqual(self._diags(DIRECT),
