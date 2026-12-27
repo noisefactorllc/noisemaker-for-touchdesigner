@@ -933,15 +933,82 @@ class _Validator:
             return {'type': K.Chain, 'chain': new_chain}
         if t == K.Call:
             mapped = dict(node)
-            mapped['args'] = [self._substitute(a, resolving) for a in node['args']]
+            choice_marks = self._choice_marks(node)
+            mapped['args'] = [
+                (a if idx in choice_marks else self._substitute(a, resolving))
+                for idx, a in enumerate(node['args'])
+            ]
             if node.get('kwargs') is not None:
                 mapped['kwargs'] = {
-                    k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
+                    k: (val if k in choice_marks else self._substitute(val, resolving))
+                    for k, val in node['kwargs'].items()
                 }
             if resolving:
                 mapped['_heldByLet'] = True
             return self._resolve_call(mapped)
         return node
+
+    def _lookup_op_spec(self, call):
+        name = (call or {}).get('name')
+        if not isinstance(name, str):
+            return None
+        ns = call.get('namespace')
+        search_order = ns['searchOrder'] if (ns is not None and ns.get('searchOrder')) else self._search_order
+        candidates = []
+        if ns is not None and ns.get('resolved') is not None:
+            candidates.append(ns['resolved'] + "." + name)
+        for nsx in search_order or []:
+            candidates.append(nsx + "." + name)
+        for cand in candidates:
+            spec = self._reg.get_op(cand)
+            if spec is not None:
+                return spec
+        return None
+
+    def _choice_marks(self, call):
+        """Argument slots of `call` whose bare identifier names a param choice.
+
+        The engine resolves a name like `repeat` against the parameter's own
+        `choices` before any same-named `let` is inlined, so a choice name is
+        never substituted. Marks map kwarg names to themselves and positional
+        slots to their index in `call['args']`. Only names present in the
+        registry's choice map for that parameter are held back; everything else
+        substitutes as usual.
+        """
+        # Look the call up by the name it was written with, not by what a let
+        # resolves it to: the engine only marks a call written with the
+        # effect's own name, so `let q = scroll(0.5)` then `q(wrap: repeat)`
+        # reads the let, not scroll's `repeat` choice.
+        spec = self._lookup_op_spec(call)
+        if spec is None:
+            return {}
+        # Bind argument slots exactly as _resolve_args does: a keyword fills its
+        # own parameter, a mixed call hands positionals to the next parameter no
+        # keyword filled, and a single-kind call keeps the parameter index.
+        positional = call.get('args') or []
+        kw = call.get('kwargs')
+        mixed = bool(call.get('_mixedArgs')) and kw is not None
+        marks = {}
+        cursor = 0
+        for i, d in enumerate(spec.args):
+            if kw is not None and d.name in kw:
+                slot, arg = d.name, kw[d.name]
+            elif mixed:
+                if cursor >= len(positional):
+                    continue
+                slot, arg = cursor, positional[cursor]
+                cursor += 1
+            elif i < len(positional):
+                slot, arg = i, positional[i]
+            else:
+                continue
+            # The positional key is the slot the cursor reached, which is not
+            # the parameter index in a mixed call once a keyword has skipped
+            # ahead; the two only coincide for single-kind calls.
+            if d.choices and isinstance(arg, dict) and arg.get('type') == K.Ident \
+                    and arg.get('name') in d.choices:
+                marks[slot] = arg['name']
+        return marks
 
     @staticmethod
     def _set_var_ref(n, name):
@@ -957,6 +1024,11 @@ class _Validator:
                 out = {'type': K.Call, 'name': val['name'], 'args': call['args']}
                 if call.get('kwargs') is not None:
                     out['kwargs'] = call['kwargs']
+                # The alias stands for this effect but its own call was written
+                # with the effect's name, so its arguments bind by the mixed
+                # rule the effect itself uses; the alias call site keeps it.
+                if val.get('_mixedArgs') or call.get('_mixedArgs'):
+                    out['_mixedArgs'] = True
                 if call.get('namespace') is not None:
                     out['namespace'] = call['namespace']
                 if call.get('_heldByLet'):
@@ -1497,6 +1569,31 @@ class _Validator:
                 step['args'][d.name] = low + draw % (high - low + 1)
                 step.setdefault('inheritedSeeds', {})[d.name] = True
 
+    @staticmethod
+    def _choice_literal(d, raw_node):
+        """A bare identifier naming one of the parameter's own choices stays a choice.
+
+        The engine resolves a choice name before let substitution, so
+        `scroll(wrap: repeat)` selects the effect's `repeat` choice even when
+        `let repeat = ...` is in scope. Return a literal node for that name so
+        the type-specific resolvers see a constant; None means "use the
+        ordinary substitution path".
+        """
+        if not isinstance(raw_node, dict) or raw_node.get('type') != K.Ident:
+            return None
+        choices = d.choices
+        if not choices:
+            return None
+        name = raw_node.get('name')
+        if name not in choices:
+            return None
+        value = choices[name]
+        if isinstance(value, bool):
+            return {'type': K.Boolean, 'value': value}
+        if isinstance(value, str):
+            return {'type': K.String, 'value': value}
+        return {'type': K.Number, 'value': value}
+
     def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, scope, authored_inputs=None):
         kw = call.get('kwargs')
         seen = set()
@@ -1535,7 +1632,9 @@ class _Validator:
             if (authored_inputs is not None and raw_node is not None
                     and d.type in ('surface', 'volume', 'geometry')):
                 authored_inputs.append(d.name)
-            node = self._substitute(raw_node)
+            node = self._choice_literal(d, raw_node)
+            if node is None:
+                node = self._substitute(raw_node)
             arg_key = d.name
             if kw is not None and d.name in kw:
                 seen.add(d.name)
