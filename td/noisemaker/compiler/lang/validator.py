@@ -68,6 +68,15 @@ _AUTOMATION_FIELDS = {
     K.Midi: ('channel', 'mode', 'min', 'max', 'sensitivity', 'name', 'id', 'cc', 'nrpn', 'zone', 'members'),
     K.Audio: ('band', 'min', 'max', 'channel', 'name', 'id'),
 }
+# Enum slots of the automation descriptors whose bare identifier is resolved
+# against the standard enum of that head ahead of `symbols` (reference/02
+# §2.5, §6.11-6.13). Every other field is an ordinary numeric/string control
+# and keeps ordinary let substitution.
+_AUTOMATION_ENUM_FIELDS = {
+    K.Oscillator: {'oscType': 'oscKind'},
+    K.Midi: {'mode': 'midiMode', 'zone': 'midiZone'},
+    K.Audio: {'band': 'audioBand'},
+}
 _MAX_AUTOMATION_DEPTH = 8
 _UNDEF = object()
 _ALLOWED_STRING_PARAMS = frozenset([
@@ -923,14 +932,16 @@ class _Validator:
             return mapped
         if t in _AUTOMATION_FIELDS:
             mapped = dict(node)
+            enum_fields = _AUTOMATION_ENUM_FIELDS.get(t, {})
             for field_name in _AUTOMATION_FIELDS[t]:
                 if field_name in node:
                     field = node[field_name]
-                    if (field_name == 'oscType' and self._is_bare_osc_kind(field)):
-                        # The osc() type slot resolves a std oscKind name ahead
-                        # of the symbol table (1936d7e3), so keep the bare Ident
+                    enum_head = enum_fields.get(field_name)
+                    if enum_head is not None and self._is_bare_std_enum_member(field, enum_head):
+                        # An enum slot resolves a std member name ahead of the
+                        # symbol table (1936d7e3), so keep the bare Ident
                         # intact for _compile_automation_descriptor -- the same
-                        # path qualified `oscKind.tri` already takes.
+                        # path a qualified `oscKind.tri` already takes.
                         mapped[field_name] = field
                     else:
                         mapped[field_name] = self._substitute(field, resolving)
@@ -1671,19 +1682,19 @@ class _Validator:
         return {'type': K.Number, 'value': value}
 
     @staticmethod
-    def _is_bare_osc_kind(raw_node):
-        """True for a bare identifier naming a standard oscKind member.
+    def _is_bare_std_enum_member(raw_node, enum_head):
+        """True for a bare identifier naming a member of `enum_head`.
 
-        The osc() `type` slot resolves a bare Ident through
-        resolveEnum(['oscKind', name]) (reference/02 §6.11) with the std enum
-        consulted before `symbols`, so `tri`/`square`/`noise2d` name the kind
+        An enum slot of an automation descriptor resolves a bare Ident through
+        resolveEnum([enum_head, name]) (reference/02 §6.11-6.13) with the std
+        enum consulted before `symbols`, so `tri`/`raw`/`upper` name the member
         even when `let tri = ...` is in scope. Restricted to standard member
         names: a custom let keeps the ordinary substitution path.
         """
         if not isinstance(raw_node, dict) or raw_node.get('type') != K.Ident:
             return False
-        std_osc_kind = enums.try_get_head('oscKind')
-        return isinstance(std_osc_kind, dict) and raw_node.get('name') in std_osc_kind
+        std_head = enums.try_get_head(enum_head)
+        return isinstance(std_head, dict) and raw_node.get('name') in std_head
 
     def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, scope, authored_inputs=None):
         kw = call.get('kwargs')
