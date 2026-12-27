@@ -342,6 +342,28 @@ class Contracts2xTests(unittest.TestCase):
         self.assertEqual(step['inheritedSeeds'], {'matrixSeed': True})
         self.assertEqual(step['args']['matrixSeed'], 210)
 
+    def test_emitter_identity_through_particle_modifier_in_deck_exports(self):
+        # Emitter state key follows the emitter's _id through the modifier chain, and
+        # the downstream chain seed derives from that identity.
+        results = {}
+        for emit in ('pointsEmit()', 'pointsEmit(_id: "emit")'):
+            src = ('search synth, points, render\nseed 7\nnoise().' + emit +
+                   '.life().pointsRender().write(o0)\nrender(o0)')
+            results[emit] = compile_graph(src, self.registry)
+        plain, labelled = results['pointsEmit()'], results['pointsEmit(_id: "emit")']
+        for graph in (plain, labelled):
+            self.assertEqual(len(graph['passes']), 14)
+            self.assertEqual(graph['passes'][0]['uniforms']['seed'], 8)
+        self.assertEqual(plain['passes'][1]['uniforms']['seed'], 93)
+        self.assertEqual(labelled['passes'][1]['uniforms']['seed'], 39)
+        self.assertIn('global_xyz_node_1', plain['textures'])
+        self.assertIn('global_xyz_id_emit@render.pointsEmit', labelled['textures'])
+        self.assertEqual(labelled['elementKeys']['emit']['key'], 'id_emit@render.pointsEmit')
+        # life() data stays chain-scoped: emitter identity never leaks into it.
+        for graph in (plain, labelled):
+            life_keys = sorted(k for k in graph['textures'] if k.startswith('global_life_data'))
+            self.assertEqual(life_keys, ['global_life_data_chain_0'])
+
     def test_seeded_surface_chains_follow_the_parent_draw_key(self):
         for statement, seeds in [
                 ('noise().blendMode(blendTex: noise())', [8, 93]),
