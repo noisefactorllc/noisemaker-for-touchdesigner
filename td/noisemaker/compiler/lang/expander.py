@@ -1077,8 +1077,13 @@ class _Expander:
             if is_surface_val:
                 colormode_uniform = self._global_colormode_uniform(effect_def, arg_name)
                 if colormode_uniform is not None:
+                    # Surfaces arrive both named ({kind:'output',name:'o0'},
+                    # {kind:'pipeline',name:'inputTex'}) and unnamed ({kind:'temp',index:N} for an
+                    # inline `remap(zone0Tex: noise())` texture chain, validator
+                    # _resolve_surface_arg). Only a named 'none' surface is inactive; an unnamed
+                    # temp/index surface is a real producer, so read 'name' defensively.
                     is_none = (arg_name not in self._inline_bound_inputs) and (
-                        arg == "none" or (_is_surface(arg) and arg['name'] == "none")
+                        arg == "none" or (_is_surface(arg) and arg.get('name') == "none")
                     )
                     active_val = 0 if is_none else 1
                     self._step_color_mode_uniforms[colormode_uniform] = active_val
