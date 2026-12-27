@@ -961,6 +961,14 @@ class _Validator:
                     out['namespace'] = call['namespace']
                 if call.get('_heldByLet'):
                     out['_heldByLet'] = True
+                # When the replacement let names an effect (`let a = noise`),
+                # the call site's held marks still describe where this element
+                # was written: keep its occurrence, let key/scope and label, so
+                # the element draws at its call site rather than as a fresh one.
+                for mark in ('_letOccurrence', '_letKey', '_letScope', '_letBody',
+                             '_letName', '_letCounted'):
+                    if mark in call:
+                        out[mark] = call[mark]
                 if call.get('loc') is not None:
                     out['loc'] = call['loc']
                 return out
