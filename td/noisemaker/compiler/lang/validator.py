@@ -158,6 +158,10 @@ class _Validator:
         self._use_path = []
         self._part_scope = ''
         self._statement_index = 0
+        # Identities (id()) of stored let values whose call is being expanded
+        # right now. A saved texture that reaches itself again is a cycle: the
+        # effect-call guard refuses it at the call site instead of recursing.
+        self._active_saved = []
 
     def _run(self, ast):
         render = ast['render']['name'] if ast.get('render') else None
@@ -1200,6 +1204,42 @@ class _Validator:
 
     # --- chain flattening (reference/02 §5) -----------------------------
 
+    def _with_active_saved(self, saved_mark, fn):
+        """Run `fn` while `saved_mark` counts as an active saved expansion.
+
+        A saved texture that renders its own argument list (e.g. `let c =
+        blendMode(blendTex: noise().c())`) re-enters itself here; the guards
+        below see that reentry by identity.
+        """
+        if saved_mark is None:
+            return fn()
+        self._active_saved.append(saved_mark)
+        try:
+            return fn()
+        finally:
+            self._active_saved.pop()
+
+    def _saved_cycle_ref(self, node):
+        """First call in a raw argument node that re-reads an active saved texture."""
+        if isinstance(node, list):
+            for item in node:
+                hit = self._saved_cycle_ref(item)
+                if hit is not None:
+                    return hit
+            return None
+        if not isinstance(node, dict):
+            return None
+        if node.get('type') == K.Call:
+            for key in ('_letCallName', 'name'):
+                saved = self._symbols.get(node.get(key))
+                if isinstance(saved, dict) and id(saved) in self._active_saved:
+                    return node
+        for key in ('chain', 'args', 'kwargs', 'surface', 'body'):
+            hit = self._saved_cycle_ref(node.get(key))
+            if hit is not None:
+                return hit
+        return None
+
     def _process_chain(self, chain, calls, input_, allow_starterless, write_name):
         current = input_
         for original in calls:
@@ -1365,7 +1405,19 @@ class _Validator:
                 continue
 
             # effect call (reference/02 §5.2)
+            # A let whose stored call is already being expanded here would
+            # inline itself forever (`let c = blendMode(blendTex:
+            # noise().c())`): that call can only read the blend it feeds, so
+            # refuse it at the call site. Identity of the stored value, not the
+            # name, so earlier captures and sibling uses stay legal.
+            saved = self._symbols.get(original.get('name'))
+            saved_mark = id(saved) if isinstance(saved, dict) else None
             call = self._resolve_call(dict(original))
+            if saved_mark is not None and saved_mark in self._active_saved:
+                # Report at the call site (the merged call keeps its loc and
+                # names the effect it feeds), then refuse it.
+                self._push_diag("S005", call)
+                continue
 
             ns = call.get('namespace')
             search_order = ns['searchOrder'] if (ns is not None and ns.get('searchOrder')) else self._search_order
@@ -1432,9 +1484,12 @@ class _Validator:
             if kw:
                 for alias_warning in self._resolve_param_aliases(op_name, spec, kw):
                     self._push_diag("S007", call, alias_warning)
-            arg_sources, random_sources = self._resolve_args(
-                chain, spec, call, op_name, original, args, write_name,
-                scope=scope, authored_inputs=authored_inputs,
+            arg_sources, random_sources = self._with_active_saved(
+                saved_mark,
+                lambda: self._resolve_args(
+                    chain, spec, call, op_name, original, args, write_name,
+                    scope=scope, authored_inputs=authored_inputs,
+                ),
             )
 
             idx = self._temp_index
@@ -1645,6 +1700,18 @@ class _Validator:
             if (authored_inputs is not None and raw_node is not None
                     and d.type in ('surface', 'volume', 'geometry')):
                 authored_inputs.append(d.name)
+            cycle = (self._saved_cycle_ref(raw_node)
+                     if raw_node is not None and raw_node.get('type') != K.Call else None)
+            if cycle is not None:
+                # `blendTex: noise().c()` inside the blend `c` stores: the
+                # argument can only read the blend being drawn. Report it as
+                # the effect the site resolves to, at this call site.
+                self._push_diag("S005", self._resolve_call(dict(cycle)))
+                args[d.name] = None
+                if kw is not None and d.name in kw:
+                    seen.add(d.name)
+                i += 1
+                continue
             node = self._choice_literal(d, raw_node)
             if node is None:
                 node = self._substitute(raw_node)

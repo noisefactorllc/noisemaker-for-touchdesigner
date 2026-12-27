@@ -65,6 +65,23 @@ NESTED = HEAD + (
 )
 
 
+# A let whose own argument reaches it through a chain input:
+# `noise().c()` inside the blend that `c` stores feeds that blend itself.
+NESTED_SELF_CALL = HEAD + (
+    'let c = blendMode(blendTex: noise().c())\n'
+    'noise().c().write(o0)\n'
+    'render(o0)\n'
+)
+
+# Mutual capture: `a` reads `b`, `b` reads `a`, and `a` is drawn.
+MUTUAL = HEAD + (
+    'let a = blendMode(blendTex: noise().b())\n'
+    'let b = blendMode(blendTex: noise().a())\n'
+    'noise().a().write(o0)\n'
+    'render(o0)\n'
+)
+
+
 def _graph(src):
     return compile_graph(src, EffectRegistry.load_from_directory())
 
@@ -99,6 +116,22 @@ class RecursiveTextureCallTest(unittest.TestCase):
         self.assertEqual(3, errors[0]['line'])
         self.assertEqual(29, errors[0]['column'])
         self.assertEqual('blendMode', errors[0]['identifier'])
+        self.assertIn('Illegal chain structure', errors[0]['message'])
+
+    def test_nested_active_self_call_is_refused_with_s005(self):
+        # `noise().c()` inside the blend that `c` stores feeds that blend, so
+        # the nested call re-reads the very expansion being drawn.
+        errors = _errors(NESTED_SELF_CALL)
+        self.assertEqual(['S005'], [d['code'] for d in errors])
+        self.assertEqual(3, errors[0]['line'])
+        self.assertEqual('blendMode', errors[0]['identifier'])
+        self.assertIn('Illegal chain structure', errors[0]['message'])
+
+    def test_mutual_saved_calls_are_refused_with_s005(self):
+        # `a` reads `b`, `b` reads `a`: the cycle is caught at the call site
+        # and the earlier-capture path stays untouched.
+        errors = _errors(MUTUAL)
+        self.assertEqual(['S005'], [d['code'] for d in errors])
         self.assertIn('Illegal chain structure', errors[0]['message'])
 
     def test_unused_self_call_still_compiles(self):
