@@ -15,6 +15,9 @@ sys.path.insert(0, os.path.join(REPO, 'td'))
 
 from noisemaker.compiler.dsl_compiler import CompileError, compile_graph  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
+from noisemaker.compiler.lang.lexer import lex  # noqa: E402
+from noisemaker.compiler.lang.parser import parse  # noqa: E402
+from noisemaker.compiler.lang.validator import validate  # noqa: E402
 
 
 def program(statement):
@@ -128,6 +131,64 @@ class TestMixedArguments(unittest.TestCase):
         solid = [p for p in graph['passes'] if p.get('func') == 'solid'][0]
         self.assertEqual(solid['uniforms']['color'],
                          [128 / 255, 64 / 255, 32 / 255, 1.0])
+
+    def plan_steps(self, statement):
+        src = 'search synth\nseed 7\n' + statement + '\nrender(o0)\n'
+        validated = validate(parse(lex(src), self.registry), self.registry)
+        return validated['plans'][0]['chain']
+
+    def test_mixed_seed_slot_counts_only_unfilled_slots(self):
+        # scaleY and scaleX are named, so the four
+        # positionals fill type, octaves, seed, wrap in spec order: seed is 12,
+        # not 8. `simplex` is not a numeric slot value, so the call also
+        # reports S003; validate() still binds the slots under test.
+        steps = self.plan_steps(
+            'noise(scaleY: simplex, scaleX: simplex, 4, simplex, 12, 4).write(o0)')
+        noise = steps[0]
+        self.assertEqual(noise['op'], 'synth.noise')
+        self.assertEqual(noise['args']['seed'], 12)
+        self.assertEqual(noise['args']['type'], 4)
+        self.assertEqual(noise['args']['wrap'], True)
+        self.assertEqual(noise['authoredSeeds'], ['seed'])
+        self.assertNotIn('inheritedSeeds', noise)
+
+    def test_mixed_without_seed_slot_still_inherits_program_seed(self):
+        # Control: the same mixed shape with the seed slot left empty, so the
+        # program seed 7 is inherited (noise draws 8). The unmixed forms keep
+        # their index binding: 12 at index 3 is scaleY, not seed.
+        steps = self.plan_steps('noise(scaleY: 20, scaleX: 30, 4, 4).write(o0)')
+        noise = steps[0]
+        self.assertEqual(noise['args']['seed'], 8)
+        self.assertEqual(noise['args']['octaves'], 4)
+        self.assertEqual(noise['args']['scaleY'], 20)
+        self.assertEqual(noise['args']['scaleX'], 30)
+        self.assertNotIn('authoredSeeds', noise)
+        self.assertEqual(noise['inheritedSeeds'], {'seed': True})
+
+        unmixed = self.plan_steps('noise(4, 4, 12, 4).write(o0)')
+        noise = unmixed[0]
+        self.assertEqual(noise['args']['scaleX'], 12)
+        self.assertEqual(noise['args']['seed'], 8)
+        self.assertEqual(noise['inheritedSeeds'], {'seed': True})
+
+        authored = self.plan_steps('noise(4, 4, 4, 4, 12).write(o0)')
+        noise = authored[0]
+        self.assertEqual(noise['args']['seed'], 12)
+        self.assertEqual(noise['authoredSeeds'], ['seed'])
+
+    def test_mixed_seed_slot_reaches_uniforms(self):
+        # End to end: the authored seed 12 is the pass seed, and the control
+        # without a seed slot renders the inherited 8.
+        seeded = 'search synth\nseed 7\n%s\nrender(o0)\n'
+        authored = compile_graph(
+            seeded % 'noise(scaleY: 20, scaleX: 30, simplex, 4, 12, 4).write(o0)',
+            self.registry)
+        pass_ = [p for p in authored['passes'] if p.get('func') == 'noise'][0]
+        self.assertEqual(pass_['uniforms']['seed'], 12)
+        control = compile_graph(
+            seeded % 'noise(scaleY: 20, scaleX: 30, 4, 4).write(o0)', self.registry)
+        pass_ = [p for p in control['passes'] if p.get('func') == 'noise'][0]
+        self.assertEqual(pass_['uniforms']['seed'], 8)
 
 
 if __name__ == '__main__':

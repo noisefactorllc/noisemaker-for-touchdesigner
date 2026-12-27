@@ -1549,12 +1549,25 @@ class _Validator:
         params = scope['params']
         is_absolute = scope['is_absolute']
         kw = call.get('kwargs') or {}
+        positionals = len(call.get('args') or [])
+        # A mixed call binds each positional to the next parameter that no
+        # keyword fills (validator.js bindArguments), so the authored set is
+        # the first N names of that unfilled order, not the first N parameters
+        # by index. A call written with one kind only keeps the index rule.
+        positional_slots = None
+        if call.get('_mixedArgs'):
+            unfilled = [d.name for d in spec.args if d.name not in kw]
+            positional_slots = set(unfilled[:positionals])
         if scope['element_seed'] is not None:
             step['args']['_seed'] = scope['element_seed']
         for i, d in enumerate(spec.args):
             if d.name != 'seed' and not d.inherits_seed:
                 continue
-            if d.name in kw or i < len(call['args']):
+            if positional_slots is None:
+                authored = d.name in kw or i < positionals
+            else:
+                authored = d.name in kw or d.name in positional_slots
+            if authored:
                 step.setdefault('authoredSeeds', []).append(d.name)
             elif d.has_min and d.has_max:
                 low, high = sorted((math.ceil(d.min), math.floor(d.max)))
