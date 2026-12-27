@@ -925,7 +925,15 @@ class _Validator:
             mapped = dict(node)
             for field_name in _AUTOMATION_FIELDS[t]:
                 if field_name in node:
-                    mapped[field_name] = self._substitute(node[field_name], resolving)
+                    field = node[field_name]
+                    if (field_name == 'oscType' and self._is_bare_osc_kind(field)):
+                        # The osc() type slot resolves a std oscKind name ahead
+                        # of the symbol table (1936d7e3), so keep the bare Ident
+                        # intact for _compile_automation_descriptor -- the same
+                        # path qualified `oscKind.tri` already takes.
+                        mapped[field_name] = field
+                    else:
+                        mapped[field_name] = self._substitute(field, resolving)
             return mapped
         if t == K.Chain:
             new_chain = []
@@ -1661,6 +1669,21 @@ class _Validator:
         if isinstance(value, str):
             return {'type': K.String, 'value': value}
         return {'type': K.Number, 'value': value}
+
+    @staticmethod
+    def _is_bare_osc_kind(raw_node):
+        """True for a bare identifier naming a standard oscKind member.
+
+        The osc() `type` slot resolves a bare Ident through
+        resolveEnum(['oscKind', name]) (reference/02 §6.11) with the std enum
+        consulted before `symbols`, so `tri`/`square`/`noise2d` name the kind
+        even when `let tri = ...` is in scope. Restricted to standard member
+        names: a custom let keeps the ordinary substitution path.
+        """
+        if not isinstance(raw_node, dict) or raw_node.get('type') != K.Ident:
+            return False
+        std_osc_kind = enums.try_get_head('oscKind')
+        return isinstance(std_osc_kind, dict) and raw_node.get('name') in std_osc_kind
 
     def _resolve_args(self, chain, spec, call, op_name, original, args, write_name, scope, authored_inputs=None):
         kw = call.get('kwargs')

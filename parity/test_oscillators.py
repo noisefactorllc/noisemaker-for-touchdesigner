@@ -91,6 +91,88 @@ class OscKindValidationTests(unittest.TestCase):
         self.assertEqual(1, descriptor["seed"])
 
 
+class BareOscKindShadowTests(unittest.TestCase):
+    """A standard bare osc kind name wins over a same-name `let` (1936d7e3).
+
+    `tri`/`square`/`noise2d` are std oscKind names, so `osc(type: tri)` must
+    produce the same descriptor as `osc(type: oscKind.tri)` even with
+    `let tri = 0.5` in scope: no S002, no fallback to kind 0. This is the
+    authorized exception to the symbols-first enum precedence (reference/02
+    §2.5 H3) for the osc `type` slot only; every other argument still
+    substitutes through `symbols`, which the unrelated `gain` let checks.
+    Custom lets whose name is not a standard member keep reaching the symbol
+    table, as before.
+    """
+
+    def compile_with_lets(self, kind, expression):
+        source = (
+            "search synth\n"
+            "let %s = 0.5\n"
+            "let gain = 0.25\n"
+            "noise(scaleX: %s).write(o0)\n"
+            "render(o0)" % (kind, expression)
+        )
+        result = validate(parse(lex(source), REGISTRY), REGISTRY)
+        codes = [diag.get("code") for diag in result["diagnostics"]]
+        return codes, result["plans"][0]["chain"][0]["args"]["scaleX"]
+
+    def assert_kind(self, kind, number):
+        qualified_codes, qualified = self.compile_with_lets(
+            kind, "osc(type: oscKind.%s, offset: gain)" % kind)
+        self.assertEqual([], qualified_codes)
+        self.assertEqual(number, qualified["oscType"])
+        self.assertEqual(0.25, qualified["offset"])
+
+        bare_codes, bare = self.compile_with_lets(
+            kind, "osc(type: %s, offset: gain)" % kind)
+        self.assertEqual([], bare_codes)
+        self.assertEqual(number, bare["oscType"])
+        self.assertEqual(qualified["oscType"], bare["oscType"])
+        # The same-name let must still bind everywhere except the kind slot.
+        self.assertEqual(0.25, bare["offset"])
+
+    def test_bare_tri_matches_qualified_tri(self):
+        self.assert_kind("tri", 1)
+
+    def test_bare_square_matches_qualified_square(self):
+        self.assert_kind("square", 4)
+
+    def test_bare_noise2d_matches_qualified_noise2d(self):
+        self.assert_kind("noise2d", 6)
+
+    def test_custom_let_name_still_resolves_through_symbols(self):
+        # Not an oscKind member, so this is an ordinary variable: the fix must
+        # not widen into a general "bare Ident beats let" rule.
+        source = (
+            "search synth\n"
+            "let myKind = 3\n"
+            "noise(scaleX: osc(type: myKind)).write(o0)\n"
+            "render(o0)"
+        )
+        result = validate(parse(lex(source), REGISTRY), REGISTRY)
+        self.assertEqual([], [diag.get("code") for diag in result["diagnostics"]])
+        self.assertEqual(3, result["plans"][0]["chain"][0]["args"]["scaleX"]["oscType"])
+
+    def test_shadowing_let_never_reaches_the_kind_slot(self):
+        # The authorized precedence for the type slot, pinned explicitly: a
+        # let bound to a number or to a different kind is not consulted there,
+        # and no diagnostic is raised (1936d7e3). Both spellings agree with the
+        # qualified form, so the precedent is visible rather than silent.
+        for binding in ("3", "oscKind.square", "0.5"):
+            with self.subTest(binding=binding):
+                source = (
+                    "search synth\n"
+                    "let tri = %s\n"
+                    "noise(scaleX: osc(type: tri)).write(o0)\n"
+                    "render(o0)" % binding
+                )
+                result = validate(parse(lex(source), REGISTRY), REGISTRY)
+                self.assertEqual([], [diag.get("code")
+                                      for diag in result["diagnostics"]])
+                self.assertEqual(
+                    1, result["plans"][0]["chain"][0]["args"]["scaleX"]["oscType"])
+
+
 class OscillatorPinTests(unittest.TestCase):
     """Kinds 0-5 keep their pinned outputs (recorded from the implementation
     before noise2d support was added, upstream test_oscillators.js)."""
