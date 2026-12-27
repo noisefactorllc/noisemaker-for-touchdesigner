@@ -48,6 +48,21 @@ class PerlinDefaultsTests(unittest.TestCase):
         self.assertEqual(partial['octaves'], 5)
         self.assertEqual(partial['scale'], self.scale)
 
+    def test_labelled_scale_leaves_octaves_at_the_registry_default(self):
+        labelled = _perlin_graph(self.registry, 'perlin(_id: "hero", scale: 80)')
+        self.assertNotEqual(80, self.scale)
+        self.assertEqual(labelled['scale'], 80)
+        self.assertEqual(labelled['octaves'], self.octaves)
+
+    def test_fractional_octaves_round_to_three_while_scale_is_omitted(self):
+        rounded = _perlin_graph(self.registry, 'perlin(_id: "hero", octaves: 2.5)')
+        three = _perlin_graph(self.registry, 'perlin(_id: "hero", octaves: 3)')
+        two = _perlin_graph(self.registry, 'perlin(_id: "hero", octaves: 2)')
+        self.assertEqual(rounded['scale'], self.scale)
+        self.assertEqual(rounded['octaves'], 3)
+        self.assertEqual(rounded, three)
+        self.assertNotEqual(rounded['octaves'], two['octaves'])
+
 
 if __name__ == '__main__':
     unittest.main()
