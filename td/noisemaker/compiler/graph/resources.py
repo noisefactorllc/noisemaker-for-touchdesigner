@@ -7,13 +7,11 @@ order of pass.outputs values) happens BEFORE input release (pass.inputs values) 
 the free-slot search picks the FIRST freeList entry with availableAfter < i; only 'global_' ids
 are excluded (infinite-lived). Fully deterministic, no float math.
 
-One deliberate divergence from reference/04 §1.2: a slot is reused only when it was also
-released before the allocating texture's first touch (lifetime start). reference/04 §1.2 compares
-against the current pass alone, so a texture first read before it is first written (a feedback
-history surface such as `node_1__selfTex`) can be handed a slot still holding another texture's
-same-frame output; `parity/test_feedback_surface_isolation.py` pins the no-alias invariant. On a
-graph with no read-before-write texture the extra test is always true, so those allocation maps
-are unchanged.
+Free-slot reuse follows reference/04 §1.2 and canonical shaders/src/runtime/resources.js:212
+exactly: a slot is reusable iff its `availableAfter` (the previous holder's last-use pass) is
+strictly less than the current pass index `i`. An extra comparison against the allocating
+texture's lifetime start is NOT applied; that divergence shifted canonical `phys_N` assignments
+and broke routed-graph parity on fixture `-7d-cA` (node_12__selfTex phys_1 -> phys_2).
 """
 
 
@@ -94,11 +92,10 @@ def allocate_resources(passes):
                 continue
             if tex_id in allocations:
                 continue
-            # A texture read before it is first written (cross-frame feedback history) is live
-            # from lifetime start, so a slot released after that start is still occupied then.
+            # Canonical reuse test: the slot was released strictly before this pass.
             free_idx = -1
             for k in range(len(free_list)):
-                if free_list[k][1] < i and free_list[k][1] < lifetime[tex_id][0]:
+                if free_list[k][1] < i:
                     free_idx = k
                     break
             if free_idx != -1:
@@ -108,10 +105,10 @@ def allocate_resources(passes):
                 allocations[tex_id] = 'phys_%d' % physical_count
                 physical_count += 1
 
-        # Release every last use once, including outputs with no subsequent reader.
-        touched = dict.fromkeys(aliases.get(t, t) for t in _textures(pass_, 'inputs'))
-        touched.update(dict.fromkeys(outputs))
-        for tex_id in touched:
+        # Release input last uses only (reference/04 §1.2 Step 2). Pass outputs are NOT
+        # released here: a slot becomes reusable only once a later pass stops reading it,
+        # which keeps a pass from writing a slot it still samples.
+        for tex_id in dict.fromkeys(aliases.get(t, t) for t in _textures(pass_, 'inputs')):
             if tex_id in allocations and lifetime[tex_id][1] == i:
                 free_list.append([allocations[tex_id], i])
     return allocations
