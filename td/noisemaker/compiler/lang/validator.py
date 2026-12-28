@@ -59,6 +59,20 @@ class UnsupportedDsl(Exception):
 
 
 _STATE_SURFACES = frozenset(['time', 'frame', 'mouse', 'resolution', 'seed', 'a'])
+
+# Compiler-/backend-owned texture names. A 3D target built from a bare
+# identifier reaches the expander as a literal surface name (reference/03 §5
+# `resolveGlobalSurfaceRef` leaves non o/vol/geo/xyz/vel/rgba 0-7 strings
+# alone), so any of these would misbind a feedback or internal texture.
+_RESERVED_3D_SURFACE_NAMES = frozenset([
+    'feedback', 'selfTex', 'inputTex', 'inputTex3d', 'inputGeo', 'inputXyz',
+    'inputVel', 'inputRgba', 'outputTex', 'outputTex3d', 'outputXyz',
+    'outputVel', 'outputRgba', 'output', 'source', 'read', 'write', 'write3d',
+    'read3d', 'pipeline', 'compute', 'null', 'undefined',
+])
+# Prefixes whose `prefix + digit` lexemes are surface references; a non 0-7
+# variant (`vol8`, `o9`, `xyz12`) is out of range, never a literal name.
+_SURFACE_REF_PREFIXES = ('vol', 'geo', 'xyz', 'vel', 'rgba', 'mesh', 'o', 's')
 _STATE_VALUES = frozenset([
     'time', 'frame', 'mouse', 'resolution', 'seed', 'a', 'u1', 'u2', 'u3', 'u4',
     's1', 's2', 'b1', 'b2', 'a1', 'a2', 'deltaTime',
@@ -1370,6 +1384,14 @@ class _Validator:
                 chain.append(self._step('_write3d', wr3_args, current, wr3_idx,
                                         builtin=True, comments=original.get('leadingComments')))
                 current = wr3_idx
+                continue
+
+            # read3d() without a geometry reference is not a valid starter;
+            # without this guard the Read3D node falls through to the effect
+            # call branch, which crashes on a node that has no 'name'.
+            if t == K.Read3D:
+                self._push_diag("S001", original,
+                                "read3d() requires tex3d and geo references")
                 continue
 
             # subchain / DSL loop bracket (reference/02 §5.1)
@@ -2703,11 +2725,43 @@ class _Validator:
         name = _Validator._surface_name(n)
         if name is None:
             return None
+        if _Validator._is_reserved_3d_name(name, default_kind):
+            return None
         if default_kind == "vol":
             kind = "vol" if (n.get('type') == ref_kind) else "tex3d"
         else:
             kind = "geo"
         return {'kind': kind, 'name': name}
+
+    @staticmethod
+    def _is_reserved_3d_name(name, lane):
+        """Reject names that must not become a raw (non-VolRef) 3D target.
+
+        reference/03 §5 `resolveGlobalSurfaceRef` only rewrites
+        o/vol/geo/xyz/vel/rgba 0-7 (plus `none`/`global_*`); any other string
+        stays literal, and reference/02 §5.1 builds `{kind:'tex3d', name}` for a
+        non-VolRef tex3d. A literal that collides with a compiler-owned surface
+        (`feedback`, `selfTex`, `inputTex3d`, an out-of-range `vol8`, a 2D
+        `o0`, a state surface, ...) would silently rebind a feedback/global
+        texture, so those names are rejected instead of bound. An ordinary
+        identifier (`myVol`) is NOT reserved: reference/02 §5.1 leaves it
+        `kind:'tex3d'` and reference/03 §4.1 uses `tex3d.name` directly.
+        """
+        if name == "none":
+            return False
+        if _Validator._matches_pattern(name, lane):
+            return False
+        if name in _STATE_SURFACES or name in _RESERVED_3D_SURFACE_NAMES:
+            return True
+        if name.startswith("global_"):
+            return True
+        if (name.startswith("temp") and len(name) > 4 and name[4:].isdigit()):
+            return True
+        for prefix in _SURFACE_REF_PREFIXES:
+            if (name.startswith(prefix) and len(name) > len(prefix)
+                    and name[len(prefix)].isdigit()):
+                return True
+        return False
 
     @staticmethod
     def _matches_pattern(name, prefix):
