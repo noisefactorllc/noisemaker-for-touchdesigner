@@ -195,6 +195,84 @@ class MissingReadArgumentTest(unittest.TestCase):
                             for m in messages))
 
 
+class InRangeSurfaceRefMatrixTest(unittest.TestCase):
+    """Every in-range `o`/`s` reference is accepted by `read()`."""
+
+    def test_read_accepts_o0_through_o7(self):
+        for n in range(8):
+            with self.subTest(n=n):
+                program = parse_source('search synth\nread(o%d).write(o7)' % n)
+                self.assertEqual({'type': 'OutputRef', 'name': 'o%d' % n},
+                                 program['plans'][0]['chain'][0]['surface'])
+
+    def test_read_accepts_s0_through_s7(self):
+        for n in range(8):
+            with self.subTest(n=n):
+                program = parse_source('search synth\nread(s%d).write(o7)' % n)
+                self.assertEqual({'type': 'SourceRef', 'name': 's%d' % n},
+                                 program['plans'][0]['chain'][0]['surface'])
+
+    def test_read_none_is_an_identifier_surface(self):
+        program = parse_source('search synth\nread(none).write(o7)')
+        self.assertEqual({'type': 'Ident', 'name': 'none'},
+                         program['plans'][0]['chain'][0]['surface'])
+
+    def test_read_plain_identifier_is_left_to_the_validator(self):
+        self.assertIsNone(parse_error('search synth\nread(foo).write(o7)'))
+        program = parse_source('search synth\nread(foo).write(o7)')
+        self.assertEqual({'type': 'Ident', 'name': 'foo'},
+                         program['plans'][0]['chain'][0]['surface'])
+
+    def test_read_s8_is_a_source_ref_not_a_range_error(self):
+        # Only `oN` output refs are range-checked by the lexer; `s8` lexes as
+        # SOURCE_REF and the range check never runs for it.
+        toks = lex('read(s8)')
+        self.assertEqual(TokenType.SOURCE_REF, toks[2].type)
+        self.assertEqual('s8', toks[2].lexeme)
+        self.assertIsNone(parse_error('search synth\nread(s8).write(o7)'))
+
+    def test_write_rejects_source_and_plain_identifier_targets(self):
+        for target in ('s0', 's7', 'foo'):
+            with self.subTest(target=target):
+                src = 'search synth\nsolid().write(%s)' % target
+                self.assertEqual(('P005', 2, 15), parse_error(src))
+                self.assertIn('explicit surface reference', error_message(src))
+
+
+class RenderTargetP005Test(unittest.TestCase):
+    """`render(...)` takes an output ref only; anything else is `P005`."""
+
+    def test_render_o0_and_o7_are_output_refs(self):
+        for n in (0, 7):
+            with self.subTest(n=n):
+                self.assertEqual({'type': 'OutputRef', 'name': 'o%d' % n},
+                                 parse_source('search synth\nrender(o%d)' % n)['render'])
+
+    def test_render_plain_identifier_is_p005(self):
+        self.assertEqual(('P005', 2, 8),
+                         parse_error('search synth\nrender(foo)'))
+
+    def test_render_source_ref_is_p005(self):
+        for target in ('s0', 's7', 'none'):
+            with self.subTest(target=target):
+                src = 'search synth\nrender(%s)' % target
+                self.assertEqual(('P005', 2, 8), parse_error(src))
+                self.assertEqual('Expected output reference in render()',
+                                 error_message(src))
+
+    def test_render_out_of_range_ref_is_l004_before_the_parser(self):
+        self.assertEqual(('L004', 2, 8),
+                         parse_error('search synth\nrender(o8)'))
+
+    def test_second_render_is_trailing_input_not_a_duplicate(self):
+        # reference/01 §3.1d: the render arm breaks the program loop, so the
+        # parser never reaches the `Duplicate render()` P005 arm at
+        # parser.py:247 and the second keyword surfaces as trailing input.
+        src = 'search synth\nsolid().write(o0)\nrender(o0)\nrender(o1)'
+        self.assertEqual(('P001', 4, 1), parse_error(src))
+        self.assertTrue(error_message(src).startswith('Expected end of input'))
+
+
 class OutOfRangeOutputRefL004Test(unittest.TestCase):
 
     def test_write_o8_is_l004_at_the_reference(self):
@@ -211,6 +289,27 @@ class OutOfRangeOutputRefL004Test(unittest.TestCase):
     def test_o9_is_also_l004(self):
         self.assertEqual('L004',
                          parse_error('search synth\nsolid().write(o9)')[0])
+
+    def test_zero_padded_o00_is_l004(self):
+        src = 'search synth\nsolid().write(o00)'
+        self.assertEqual(('L004', 2, 15), parse_error(src))
+        self.assertIn("'o00' is out of range; expected o0-o7", error_message(src))
+
+    def test_zero_padded_o07_is_l004(self):
+        self.assertEqual('L004',
+                         parse_error('search synth\nrender(o07)')[0])
+
+    def test_o10_is_l004(self):
+        self.assertEqual('L004',
+                         parse_error('search synth\nread(o10).write(o0)')[0])
+
+    def test_l004_reports_the_lexer_stage_and_reference_span(self):
+        src = 'search synth\nsolid().write(o8)'
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse_source(src)
+        self.assertEqual('lexer', ctx.exception.diagnostic['stage'])
+        self.assertEqual({'start': 27, 'end': 29},
+                         ctx.exception.diagnostic['span'])
 
     def test_in_range_output_ref_is_not_l004(self):
         toks = lex('write(o7)')
