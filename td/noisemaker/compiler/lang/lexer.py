@@ -67,6 +67,50 @@ def _is_hex(c):
     return ('0' <= c <= '9') or ('a' <= c <= 'f') or ('A' <= c <= 'F')
 
 
+def _scan_exponent(src, k, n):
+    """Scan an exponent starting at `src[k]` ('e' or 'E').
+
+    Returns `(end, ok)`. `end` is the exclusive end of the exponent digits, or —
+    when `ok` is False — the end of the malformed tail, so the diagnostic can
+    name the whole literal (`1e+`, `1e3e4`). An exponent needs at least one
+    digit and may not be followed by a second exponent marker.
+    """
+    m = k + 1
+    if m < n and (src[m] == '+' or src[m] == '-'):
+        m += 1
+    if m >= n or not _is_digit(src[m]):
+        return m, False
+    while m < n and _is_digit(src[m]):
+        m += 1
+    if m < n and (src[m] == 'e' or src[m] == 'E'):
+        m += 1
+        if m < n and (src[m] == '+' or src[m] == '-'):
+            m += 1
+        while m < n and _is_digit(src[m]):
+            m += 1
+        return m, False
+    return m, True
+
+
+def _scan_number(src, i, n):
+    """Scan a numeric literal (digits, optional `.`+digits, optional exponent).
+
+    `src[i]` is a digit, or a `.` with a digit after it. Returns `(end, ok)`;
+    `ok` is False for a malformed exponent, in which case `end` covers the
+    malformed tail.
+    """
+    k = i
+    while k < n and _is_digit(src[k]):
+        k += 1
+    if k + 1 < n and src[k] == '.' and _is_digit(src[k + 1]):
+        k += 1
+        while k < n and _is_digit(src[k]):
+            k += 1
+    if k < n and (src[k] == 'e' or src[k] == 'E'):
+        return _scan_exponent(src, k, n)
+    return k, True
+
+
 def lex(src):
     """Tokenize `src` into a list[Token] ending in one EOF token (reference/01 §1)."""
     tokens = []
@@ -288,9 +332,9 @@ def lex(src):
 
         # 13. leading-dot number .D
         if ch == '.' and _is_digit(at(i + 1)):
-            j = i + 1
-            while j < n and _is_digit(src[j]):
-                j += 1
+            j, ok = _scan_number(src, i, n)
+            if not ok:
+                fail('L005', f"Malformed number literal '{src[i:j]}' at line {start_line} col {start_col}", i, j)
             tokens.append(Token(T.NUMBER, src[i:j], start_line, start_col))
             col += j - i
             i = j
@@ -346,13 +390,9 @@ def lex(src):
 
         # 17. number D...
         if _is_digit(ch):
-            j = i
-            while j < n and _is_digit(src[j]):
-                j += 1
-            if at(j) == '.' and _is_digit(at(j + 1)):
-                j += 1
-                while j < n and _is_digit(src[j]):
-                    j += 1
+            j, ok = _scan_number(src, i, n)
+            if not ok:
+                fail('L005', f"Malformed number literal '{src[i:j]}' at line {start_line} col {start_col}", i, j)
             tokens.append(Token(T.NUMBER, src[i:j], start_line, start_col))
             col += j - i
             i = j

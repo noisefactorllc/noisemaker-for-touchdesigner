@@ -1316,6 +1316,22 @@ class _Parser:
         tt = token.type
         if tt == T.NUMBER:
             self._advance()
+            nxt = self._peek()
+            if (nxt is not None and nxt.type == T.NUMBER
+                    and nxt.lexeme.startswith('.') and nxt.line == token.line
+                    and nxt.col == token.col + len(token.lexeme)):
+                # `1.2.3` lexes as NUMBER '1.2' + NUMBER '.3' (the reference grammar's
+                # NUMBER cannot absorb a second '.'); reject the glued run as one
+                # malformed literal, reported at its first fragment.
+                literal = token.lexeme
+                while (nxt is not None and nxt.type == T.NUMBER
+                       and nxt.lexeme.startswith('.')
+                       and nxt.col == token.col + len(literal)):
+                    literal += nxt.lexeme
+                    self._advance()
+                    nxt = self._peek()
+                raise self._parser_error_at(
+                    "P001", "Malformed number literal '%s'" % literal, token)
             return ast.number(_parse_float_js(token.lexeme), ast.loc(token.line, token.col))
         if tt == T.STRING:
             self._advance()
@@ -1467,5 +1483,9 @@ def _hex_pair(pair):
 
 
 def _parse_float_js(lexeme):
-    """JS parseFloat on a lexeme with no sign/exponent — plain float()."""
+    """JS parseFloat on a number lexeme (`12`, `3.5`, `.5`, `1e-3`, `2.5e+2`).
+
+    The lexer emits at most one `.` and, at most, one well-formed exponent, so a
+    plain `float()` matches `parseFloat` for every lexeme the lexer produces.
+    """
     return float(lexeme)

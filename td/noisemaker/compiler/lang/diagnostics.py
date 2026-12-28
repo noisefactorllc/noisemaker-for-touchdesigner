@@ -19,6 +19,7 @@ _TABLE = {
     'L002': ("Unterminated string literal", SEVERITY_ERROR, STAGE_LEXER),
     'L003': ("Unterminated comment", SEVERITY_ERROR, STAGE_LEXER),
     'L004': ("Output surface reference out of range", SEVERITY_ERROR, STAGE_LEXER),
+    'L005': ("Malformed number literal", SEVERITY_ERROR, STAGE_LEXER),
     'P001': ("Unexpected token", SEVERITY_ERROR, STAGE_PARSER),
     'P002': ("Expected closing parenthesis", SEVERITY_ERROR, STAGE_PARSER),
     'P003': ("Invalid automation arguments", SEVERITY_ERROR, STAGE_PARSER),

@@ -724,6 +724,8 @@ illegal chain structure, S006 starter chain missing write(), S007 deprecated par
 alias (Warning), S008 deprecated effect (Warning), R001 runtime error.
 > NOTE: the diagnostics table in `language.rst` lists **S005 twice** and has no S009;
 > S004 appears after S005 (out of numeric order). Likely a doc typo. See §10.
+> NOTE: `L005` "Malformed number literal" is additive in this port (reference/01 §1.4
+> rule 17); the reference lexer only has L001/L002.
 
 **Compiler/pipeline error codes** (`compiler.rst`/`pipeline.rst §11`): `ERR_SYNTAX`,
 `ERR_UNKNOWN_IDENT`, `ERR_ARG_TYPE`, `ERR_SCHEMA`, `ERR_DUP_PASS_NAME`,

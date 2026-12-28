@@ -570,6 +570,7 @@ Mirror of volume with `/^geo[0-7]$/`, `GeoRef`, `kind:'geo'`.
 |------|----------|----------|------------------------------------------|
 | L001 | lexer    | error    | Unexpected character                     |
 | L002 | lexer    | error    | Unterminated string literal              |
+| L005 | lexer    | error    | Malformed number literal (additive; see reference/01 §1.4 rule 17) |
 | P001 | parser   | error    | Unexpected token                         |
 | P002 | parser   | error    | Expected closing parenthesis             |
 | S001 | semantic | error    | Unknown identifier                       |

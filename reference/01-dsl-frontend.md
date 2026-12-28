@@ -82,13 +82,14 @@ surface refs before identifiers).
 10. **`mesh` ref**: `m e s h` + digit at `i..i+4` → `MESH_REF`.
 11. **Hex color** `#`: consume `[0-9a-fA-F]`. Emit `HEX` ONLY if total length (including `#`) is exactly 4, 7, or 9 (i.e. 3/6/8 hex digits). Otherwise the `#` rule does *not* match and falls through (which then hits the catch-all `throw` at the bottom, since `#` matches no later rule).
 12. **Arrow function** `()` `=>`: char `(` and `src[i+1]===')'`. Skip spaces/tabs, require `=` `>`. Then skip spaces/tabs and capture the body expression by scanning with paren depth tracking: increment on `(`, decrement on `)` (break if depth 0 at `)`), and at depth 0 break on `,` `;` `\n` `}`. Emit `FUNC` with lexeme = trimmed expression source (no `()=>`). `col += j-i`.
-13. **Leading-dot number** `.D`: `.` followed by digit. Consume digits → `NUMBER` with lexeme like `.5`.
+13. **Leading-dot number** `.D`: `.` followed by digit. Consume digits → `NUMBER` with lexeme like `.5`. An exponent may follow (same rule as 17): `.5e1`, `.5e-2`. A glued malformed exponent (`.5e`, `.5e+`) → `L005` at the literal's first character.
 14. **Single-char punctuation** (each emits its type, `i++`, `col++`):
     `.`→`DOT`, `(`→`LPAREN`, `)`→`RPAREN`, `{`→`LBRACE`, `}`→`RBRACE`, `[`→`LBRACKET`, `]`→`RBRACKET`, `,`→`COMMA`, `:`→`COLON`, `=`→`EQUAL`, `;`→`SEMICOLON`, `+`→`PLUS`, `-`→`MINUS`, `*`→`STAR`, `/`→`SLASH`.
     (`.` is reached only after the `.D` number rule, so `.` always means member/dot here.)
 15. **Triple-quoted string** `"""…"""`: scanned before single quotes. Tracks newlines (`line++`). Unterminated → `throw SyntaxError("Unterminated triple-quoted string …")`. Emit `STRING` with content between the triple quotes (delimiters stripped). Multi-line col fixup: `col = lastLine.length + 4`.
 16. **Single/double quoted string** `"…"` or `'…'`: consume to matching quote; backslash escapes consume 2 chars (`\\` + next). A `\n` before close or EOF → `throw SyntaxError("Unterminated string literal …")`. Emit `STRING` with content (quotes stripped). **The escape sequences are NOT decoded** — `\n` stays as the two characters backslash+n in the lexeme; the parser/validator must decide. (Triple-quoted strings do NOT process escapes at all.)
-17. **Number** `D…`: digits, optionally `.` + digits (requires a digit after `.`). Emit `NUMBER`. Lexeme like `12`, `3.5`. No exponent, no hex, no leading `+/-` (sign handled by parser unary).
+17. **Number** `D…`: digits, optionally `.` + digits (requires a digit after `.`). Emit `NUMBER`. Lexeme like `12`, `3.5`. No hex, no leading `+/-` (sign handled by parser unary).
+    **Exponent (additive, this port):** after the digits/fraction an exponent `[eE] [+-]? digits` is accepted as part of the SAME lexeme — `1e-3`, `2.5e+2`, `1E+3`, `0e0`. A well-formed exponent always lexes whole. A glued malformed one — no digits (`1e`, `1e+`, `1e-`), or a second exponent marker (`1e3e4`, `1e3E+4`) — raises `L005` ("Malformed number literal") at the literal's first character (line/col of the leading digit or `.`), never truncating to the mantissa. A second `.` is NOT absorbed here: `1.2.3` still lexes `NUMBER '1.2'` + `NUMBER '.3'` (reference grammar) and the parser rejects the glued run as `P001`. The reference lexer has no exponent, so this is a documented divergence; `parity/compiler/check_lex.py` diffs token-for-token, and no corpus/program file uses an exponent.
 18. **Identifier/keyword**: `[A-Za-z_]` then `[A-Za-z0-9_]*`. If lexeme in `RESERVED_KEYWORDS` → keyword token; else `IDENT`.
 19. **Anything else** → `throw SyntaxError("Unexpected character 'C' at line L col C")`.
 
@@ -287,7 +288,7 @@ function parseAdditive() {
 
 ### 4.5 `parsePrimary()` — node construction per token
 
-- `NUMBER` → `{type:'Number', value: parseFloat(lexeme)}`. (JS `parseFloat`; lexeme has no sign/exponent.)
+- `NUMBER` → `{type:'Number', value: parseFloat(lexeme)}`. (JS `parseFloat`; the port's lexeme may carry a well-formed exponent — `1e-3`, `2.5e+2` — which `parseFloat`/`float()` read identically, but never a sign and never a malformed exponent: those are rejected at lex time as `L005`.)
 - `STRING` → `{type:'String', value: lexeme}` (raw, un-unescaped content).
 - `HEX` → `{type:'Color', value:[r/255,g/255,b/255,a]}`. See §5.
 - `LBRACKET` → ArrayLiteral: consume `[`; comma-separated `parseArg()` elements until `]`; `throw "Expected ']' …"` if missing. Returns `{type:'ArrayLiteral', elements, loc:{line,col}}`. Used as alt vecN input.
