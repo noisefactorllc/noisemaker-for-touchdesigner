@@ -98,7 +98,8 @@ _BLEND_FACTOR_MAP = {
     'ONE_MINUS_SRC_ALPHA': 'omsa',
 }
 
-_NM_INPUTS_RE = re.compile(r'^//\s*NM_INPUTS:\s*(.*)$', re.M)
+# re.M's `^`/`$` only see LF, so the line start allows any break (LF, CRLF, lone CR).
+_NM_INPUTS_RE = re.compile(r'(?:^|(?<=[\r\n]))//[ \t]*NM_INPUTS:[ \t]*([^\r\n]*)')
 
 
 def _safe_name(s):
@@ -1327,13 +1328,19 @@ def _strip_comments_for_scan(source):
     while i < len(source):
         if source.startswith('//', i):
             i += 2
-            while i < len(source) and source[i] != '\n':
+            # A lone CR (old-Mac line ending) ends a // comment exactly like LF does.
+            while i < len(source) and source[i] not in '\r\n':
                 i += 1
             out.append(' ')
         elif source.startswith('/*', i):
             i += 2
             while i < len(source) and not source.startswith('*/', i):
-                if source[i] == '\n':
+                # Each retained break is normalized to LF so CRLF and lone CR keep the same layout.
+                if source[i] == '\r':
+                    out.append('\n')
+                    if i + 1 < len(source) and source[i + 1] == '\n':
+                        i += 1
+                elif source[i] == '\n':
                     out.append('\n')
                 i += 1
             i = min(i + 2, len(source))

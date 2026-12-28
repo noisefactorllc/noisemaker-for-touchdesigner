@@ -10,7 +10,7 @@ INCLUDE_DIGEST_PREFIX = b'nm-include-v1\x00'
 _SHARED_TARGET_RE = re.compile(r'^shared/([A-Za-z0-9_-]+\.glsl)$')
 _INCLUDE_DIRECTIVE_RE = re.compile(r'^#\s*include(?![A-Za-z0-9_])')
 _INCLUDE_QUOTED_RE = re.compile(r'^#\s*include\s+"([^"\r\n]+)"[ \t\r]*$')
-_VERSION_RE = re.compile(r'(?:^|\n)[ \t]*#\s*version(?![A-Za-z0-9_])')
+_VERSION_RE = re.compile(r'(?:^|\r\n|\r|\n)[ \t]*#\s*version(?![A-Za-z0-9_])')
 
 BUILTINS = {
     'shared/hash.glsl': (
@@ -106,6 +106,21 @@ def _default_resolver(target, shared_root=None):
     return BUILTINS.get(target)
 
 
+def _line_break_at(source, start):
+    """Index of the next LF or lone CR at/after `start`, or -1. A CRLF is reported at its CR."""
+    for index in range(start, len(source)):
+        if source[index] in ('\r', '\n'):
+            return index
+    return -1
+
+
+def _after_line_break(source, index):
+    """Index just past the line break at `index`, consuming a CRLF pair as one break."""
+    if source[index] == '\r' and index + 1 < len(source) and source[index + 1] == '\n':
+        return index + 2
+    return index + 1
+
+
 def _expand_impl(source, resolver, stack, seen, deps, depth):
     if depth > MAX_INCLUDE_DEPTH:
         raise ShaderIncludeError("maximum #include nesting depth exceeded")
@@ -124,7 +139,7 @@ def _expand_impl(source, resolver, stack, seen, deps, depth):
                 in_block_comment = False
                 i += 2
             else:
-                if c == '\n':
+                if c in ('\r', '\n'):
                     at_line_start = True
                 i += 1
         elif c == '/' and d == '*':
@@ -132,19 +147,22 @@ def _expand_impl(source, resolver, stack, seen, deps, depth):
             at_line_start = False
             i += 2
         elif c == '/' and d == '/':
-            nl = source.find('\n', i + 2)
+            nl = _line_break_at(source, i + 2)
             if nl >= 0:
                 at_line_start = True
-                i = nl + 1
+                i = _after_line_break(source, nl)
             else:
                 i = n
         elif c == '\n':
             at_line_start = True
             i += 1
-        elif c in (' ', '\t', '\r'):
+        elif c == '\r':
+            at_line_start = True
+            i += 1
+        elif c in (' ', '\t'):
             i += 1
         elif c == '#' and at_line_start:
-            nl = source.find('\n', i)
+            nl = _line_break_at(source, i)
             directive_end = nl if nl >= 0 else n
             raw_directive = source[i:directive_end]
             if _INCLUDE_DIRECTIVE_RE.match(raw_directive):
@@ -177,10 +195,10 @@ def _expand_impl(source, resolver, stack, seen, deps, depth):
                 out.append(expanded)
                 if expanded and not expanded.endswith('\n') and nl >= 0:
                     out.append('\n')
-                chunk_start = (nl + 1) if nl >= 0 else n
+                chunk_start = _after_line_break(source, nl) if nl >= 0 else n
                 if nl >= 0:
                     at_line_start = True
-                    i = nl + 1
+                    i = _after_line_break(source, nl)
                 else:
                     i = n
             else:
