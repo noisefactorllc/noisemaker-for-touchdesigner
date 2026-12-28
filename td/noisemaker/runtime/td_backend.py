@@ -750,7 +750,7 @@ class TDBackend:
                 legacy_1x=self._legacy_1x)
         merged = dict(engine_uniforms(self.width, self.height, self.time))
         merged.update(self._submission_uniforms(p, resolved_uniforms))
-        declared = uniform_binder.declared_uniform_names(frag)
+        declared = _declared_uniform_names(frag)
         bound = {k: v for k, v in merged.items() if k in declared}
         uniform_binder.bind_uniforms(g, bound)
         # Remember the FULL declared binding so set_time() can re-bind with the new engine `time`
@@ -767,7 +767,7 @@ class TDBackend:
         # the program carries a uniformLayout — pack the FULL flat uniforms (zone config etc., which
         # are NOT declared scalars in the frag) into the array via the layout, bind via the Arrays
         # page. Packs from `merged` (engine ∪ pass uniforms), not the declared-filtered `bound`.
-        arrays = uniform_binder.declared_array_uniforms(frag)
+        arrays = _declared_array_uniforms(frag)
         layout = self._effect_uniform_layout(p.namespace, p.func) if arrays else None
         if arrays and layout:
             packed = uniform_binder.pack_uniforms_with_layout(merged, layout)
@@ -1059,7 +1059,7 @@ class TDBackend:
             # Match the WebGL effect pass, including coincident triangle depths.
             mat.par.cullface = 'backfaces'
             mat.par.depthfunc = 'less'
-        declared = uniform_binder.declared_uniform_names(vsrc + '\n' + fsrc)
+        declared = _declared_uniform_names(vsrc + '\n' + fsrc)
         # Reference 0ed489ec's perspective viewMode needs the engine-global `resolution` (aspect
         # correction) — no prior deposit shader declared an engine global, so this merge (already
         # standard for every other GLSL TOP pass, see engine_uniforms() call above) was never
@@ -1349,6 +1349,23 @@ def _strip_comments_for_scan(source):
             out.append(source[i])
             i += 1
     return ''.join(out)
+
+
+def _declared_uniform_names(frag_text):
+    """Vectors-page uniform names, scanned with comments removed first.
+
+    `declared_uniform_names` is a plain regex, so a commented-out declaration (e.g. the
+    `// uniform float foo;` fallback note some shaders carry) would be bound and burn a Vectors
+    slot. The regexes are line-oriented enough that stripping first cannot lose a live decl: a
+    real `uniform` cannot straddle a `//` comment, and block comments become whitespace with their
+    line breaks retained.
+    """
+    return uniform_binder.declared_uniform_names(_strip_comments_for_scan(frag_text))
+
+
+def _declared_array_uniforms(frag_text):
+    """Arrays-page uniform declarations (`uniform vec4 name[N];`), comments removed first."""
+    return uniform_binder.declared_array_uniforms(_strip_comments_for_scan(frag_text))
 
 
 def _bool_define_keys(frag_text):
