@@ -46,6 +46,20 @@ def _nullish(value, fallback):
     return fallback if value is None else value
 
 
+def _float_or_inf(value):
+    """`float(value)` that maps an int too large for a double to +/-Infinity
+    instead of raising OverflowError.
+
+    A JSON size of `10**400` is an int with no finite double; JS `Number()`
+    saturates it to +/-Infinity rather than failing, so the guards downstream
+    treat it as non-finite instead of the resolver crashing on it.
+    """
+    try:
+        return float(value)
+    except OverflowError:
+        return float('-inf') if value < 0 else float('inf')
+
+
 def _js_number(value):
     """JS `Number(value)` — the numeric coercion `resolveDimension`'s nonnumeric
     guard and floor apply to every value it computes with. Objects (Func
@@ -56,7 +70,7 @@ def _js_number(value):
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     if isinstance(value, (int, float)):
-        return float(value)
+        return _float_or_inf(value)
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -90,6 +104,40 @@ def _js_pow(base, exp):
         return float('inf')
 
 
+def _safe_pixels(value, screen_size):
+    """Coerce a computed size to `int >= 1`. A non-finite (NaN/Inf) result or a
+    non-numeric/NaN screen axis falls back to the screen size (never 0, never raises)."""
+    try:
+        number = _float_or_inf(value)
+    except (TypeError, ValueError):
+        number = float('nan')
+    if not math.isfinite(number):
+        try:
+            fallback = _float_or_inf(screen_size)
+        except (TypeError, ValueError):
+            fallback = float('nan')
+        number = fallback if math.isfinite(fallback) else 1.0
+    if not math.isfinite(number):
+        number = 1.0
+    return max(1, int(math.floor(number)))
+
+
+def safe_pixels(value, screen_size):
+    """Public alias of `_safe_pixels`: a resolved size reduced to finite `int >= 1`.
+
+    `resolve_dimension` returns a non-finite value on purpose for
+    `{screenDivide}` (0 divisor -> +/-Infinity, 0/0 -> NaN, matching the
+    reference). Backends must not hand that to `int()` (OverflowError /
+    ValueError), so they route allocation sizes through here.
+    """
+    return _safe_pixels(value, screen_size)
+
+
+def resolve_pixels(spec, screen_size, uniforms=None):
+    """`resolve_dimension` reduced to a finite `int >= 1` ready for allocation."""
+    return safe_pixels(resolve_dimension(spec, screen_size, uniforms), screen_size)
+
+
 def resolve_dimension(spec, screen_size, uniforms=None):
     """Resolve a Dim spec to a concrete int pixel size. `screen_size` is the axis
     size (width for width, height for height). `uniforms` supplies `{param}` lookups."""
@@ -97,16 +145,20 @@ def resolve_dimension(spec, screen_size, uniforms=None):
 
     # 1. number -> max(1, floor)
     if isinstance(spec, (int, float)) and not isinstance(spec, bool):
-        return max(1, int(math.floor(spec)))
+        return _safe_pixels(spec, screen_size)
 
     # 2/3. strings
     if isinstance(spec, str):
         if spec in ('screen', 'auto'):
-            return int(screen_size)
+            return _safe_pixels(screen_size, screen_size)
         if spec.endswith('%'):
-            return max(1, int(math.floor(screen_size * float(spec[:-1]) / 100.0)))
+            try:
+                percent = float(spec[:-1])
+            except ValueError:
+                percent = float('nan')
+            return _safe_pixels(_js_number(screen_size) * percent / 100.0, screen_size)
         # unknown string -> fall through to screen
-        return int(screen_size)
+        return _safe_pixels(screen_size, screen_size)
 
     # 4. object
     if isinstance(spec, dict):
@@ -139,7 +191,7 @@ def resolve_dimension(spec, screen_size, uniforms=None):
                         value = _js_pow(value, spec['power'])
             final_val = _js_number(value)
             if not math.isfinite(final_val):
-                return max(1, int(screen_size))
+                return _safe_pixels(screen_size, screen_size)
             return max(1, int(math.floor(final_val)))
 
         if spec.get('screenDivide') is not None:
@@ -152,17 +204,19 @@ def resolve_dimension(spec, screen_size, uniforms=None):
             return _js_max(1, _js_round(_js_div(screen_size, divisor)))  # NOTE: round, not floor
 
         if spec.get('scale') is not None:
-            computed = int(math.floor(screen_size * spec['scale']))
+            # A non-numeric / non-finite scale (NaN, Infinity, authored string)
+            # falls back to the screen axis instead of raising on floor().
+            computed = _safe_pixels(_js_number(screen_size) * _js_number(spec['scale']), screen_size)
             clamp = spec.get('clamp')
             if clamp:
                 if clamp.get('min') is not None:
-                    computed = max(computed, int(clamp['min']))
+                    computed = max(computed, _safe_pixels(clamp['min'], computed))
                 if clamp.get('max') is not None:
-                    computed = min(computed, int(clamp['max']))
+                    computed = min(computed, _safe_pixels(clamp['max'], computed))
             return max(1, computed)
 
     # 5. fallback
-    return int(screen_size)
+    return _safe_pixels(screen_size, 1)
 
 
 def is_dynamic_dimension(spec):

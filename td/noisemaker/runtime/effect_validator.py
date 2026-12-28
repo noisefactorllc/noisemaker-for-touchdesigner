@@ -149,7 +149,12 @@ def _is_obj(value):
 def _is_finite_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # A JSON int beyond the double range (e.g. 10**400) has no finite Float64
+        # counterpart, so it is not a usable size; reject it instead of raising.
+        return False
 
 
 def _is_integer(value):

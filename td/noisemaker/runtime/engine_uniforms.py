@@ -10,17 +10,34 @@ clock. For deterministic parity renders the pipeline pins it to a fixed value (e
 TouchDesigner has no built-in time uniform, so we supply our own with the reference's exact
 semantics rather than `absTime.seconds`.
 """
+import math
+
+
+def _finite_axis(value):
+    """A size as a float, with a non-finite (NaN/Infinity) axis mapped to 0.
+
+    A 0 axis already has defined uniform semantics (aspect 1.0, reciprocal 0.0);
+    NaN/Infinity would instead propagate into every shader that reads
+    `resolution` / `invFullResolution`, so they take the same safe path."""
+    try:
+        number = float(value)
+    except OverflowError:
+        # An int beyond the double range saturates to Infinity (JS Number()), never raises.
+        number = float('-inf') if value < 0 else float('inf')
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
 def engine_uniforms(width, height, time, *, frame=0, delta_time=0.0,
                     tile_offset=None, full_resolution=None, render_scale=1.0):
     """Build the engine-global uniform dict for one frame (reference/04 §10.1)."""
-    w = float(width)
-    h = float(height)
+    w = _finite_axis(width)
+    h = _finite_axis(height)
     aspect_value = w / h if h else 1.0
 
     if full_resolution is not None:
-        fr = [float(full_resolution[0]), float(full_resolution[1])]
+        fr = [_finite_axis(full_resolution[0]), _finite_axis(full_resolution[1])]
         full_aspect = fr[0] / fr[1] if fr[1] else aspect_value
     else:
         fr = [w, h]

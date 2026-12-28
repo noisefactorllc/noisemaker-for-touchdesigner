@@ -633,7 +633,7 @@ class TDBackend:
             return None
         merged = dict(getattr(self, '_graph_uniforms', {}))
         merged.update(uniforms or {})
-        vs = int(_dim.resolve_dimension(spec.width, self.width, merged))
+        vs = _dim.resolve_pixels(spec.width, self.width, merged)
         return _volume_fold(vs)
 
     def _reads_volume_unfoldably(self, p, graph):
@@ -977,8 +977,8 @@ class TDBackend:
         trail_id = p.outputs.get('fragColor') or next(iter(p.outputs.values()), None)
         spec = graph.spec_for(trail_id)
         if spec is not None:
-            tw = int(_dim.resolve_dimension(spec.width, self.width, resolved_uniforms))
-            th = int(_dim.resolve_dimension(spec.height, self.height, resolved_uniforms))
+            tw = _dim.resolve_pixels(spec.width, self.width, resolved_uniforms)
+            th = _dim.resolve_pixels(spec.height, self.height, resolved_uniforms)
             fmt = FORMAT_MAP.get(spec.fmt, 'rgba16float')
         else:
             tw, th, fmt = self.width, self.height, 'rgba16float'
@@ -1183,8 +1183,8 @@ class TDBackend:
             # Pass the pass's uniforms so dynamic dims resolve to the ACTUAL value, not the spec
             # default: ns_velocity is {screenDivide: zoom_chain_1} — without uniforms it falls back
             # to default 4 (64x64 instead of screen/zoom), running the whole sim at the wrong grid.
-            w = _dim.resolve_dimension(spec.width, self.width, uniforms)
-            h = _dim.resolve_dimension(spec.height, self.height, uniforms)
+            w = _dim.resolve_pixels(spec.width, self.width, uniforms)
+            h = _dim.resolve_pixels(spec.height, self.height, uniforms)
             if format_override is None:
                 fmt = FORMAT_MAP.get(spec.fmt, 'rgba16float')
         if fold is not None:
@@ -1250,9 +1250,19 @@ def _volume_fold(vs):
     (the largest divisor of vs with vs*m <= cap) and lays the `vs/m` bands side by side:
     (x + (z / m)*vs, y + (z % m)*vs). One extra marker column makes the folded size distinct, so a
     reading shader recognises a folded input from its textureSize alone."""
+    if not isinstance(vs, int) or isinstance(vs, bool) or vs < 2:
+        return None                      # non-integer / zero / negative atlas size: nothing to fold
     if vs * vs <= _COOK_RESOLUTION_CAP:
         return None
-    slices = max(d for d in range(1, vs + 1) if vs % d == 0 and vs * d <= _COOK_RESOLUTION_CAP)
+    # A divisor larger than cap//vs can never satisfy vs*d <= cap, so the search
+    # is bounded by the cap instead of scanning up to vs (vs may be enormous or
+    # an unbounded JSON int, which made the old O(vs) scan hang).
+    limit = min(vs, _COOK_RESOLUTION_CAP // vs)
+    for slices in range(limit, 1, -1):
+        if vs % slices == 0:
+            break
+    else:
+        return None                      # no divisor fits the cap: leave the atlas unfolded
     bands = vs // slices
     if vs * bands + 1 > _COOK_RESOLUTION_CAP:
         return None
