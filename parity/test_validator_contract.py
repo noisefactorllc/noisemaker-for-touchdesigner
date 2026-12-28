@@ -86,13 +86,13 @@ class ValidatorContractTests(unittest.TestCase):
     def test_namespace_registration_rejects_surface_reference_names(self):
         registry = EffectRegistry()
         original = list(registry.namespaces)
-        for name in ("o1", "o7paint", "s1", "vol0", "geo2", "xyz3", "vel4", "rgba5", "mesh6"):
+        for name in ("o1", "s1", "vol0", "geo2", "xyz3", "vel4", "rgba5", "mesh6"):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(ValueError, "surface reference"):
                     registry.register_namespace(name)
                 self.assertFalse(registry.is_valid_namespace(name))
         self.assertEqual(original, registry.namespaces)
-        for name in ("ocean", "volumeLab", "rgbaPaint", "meshWork", "synth", "render"):
+        for name in ("ocean", "volumeLab", "rgbaPaint", "meshWork", "o7paint", "synth", "render"):
             with self.subTest(valid_name=name):
                 registry.register_namespace(name)
                 registry.register_namespace(name)

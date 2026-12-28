@@ -73,13 +73,13 @@ surface refs before identifiers).
 1. **Whitespace**: ` `, `\t`, `\r` → skip, `col++`. `\n` → `line++`, `col=1`.
 2. **Line comment** `//…`: scan to `\n` (exclusive). Emit `COMMENT` with full lexeme including `//`. `col += len`.
 3. **Block comment** `/*…*/`: scan to `*/`. Tracks `endLine`/`endCol` across newlines. Unterminated → `throw SyntaxError("Unterminated comment at line L col C")`. Emit `COMMENT` with full lexeme including delimiters. Final `col = endCol + 2`.
-4. **Output/Source ref**: char is `o` or `s` AND `src[i+1]` is a digit. Greedily consume following digits. `o`→`OUTPUT_REF`, `s`→`SOURCE_REF`. Lexeme e.g. `o0`, `s3`. An `OUTPUT_REF` must fall in `o0`..`o7` unless preceded by a `DOT` token (member segment access, e.g. `foo.o8`); out-of-range references throw `SyntaxError`.
-5. **`vol` ref**: `v o l` + digit at `i..i+3` → `VOL_REF`, consume digits from `i+3`.
-6. **`geo` ref**: `g e o` + digit → `GEO_REF`.
-7. **`xyz` ref**: `x y z` + digit → `XYZ_REF` (agent position surface).
-8. **`vel` ref**: `v e l` + digit → `VEL_REF` (agent velocity surface). NOTE: rule 5 (`vol`) is tested before rule 8 (`vel`); `v` disambiguated by 3rd char.
-9. **`rgba` ref**: `r g b a` + digit at `i..i+4` → `RGBA_REF`.
-10. **`mesh` ref**: `m e s h` + digit at `i..i+4` → `MESH_REF`.
+4. **Output/Source ref**: char is `o` or `s` AND `src[i+1]` is a digit. Greedily consume following digits, then require the next character NOT be an identifier character `[A-Za-z0-9_]` — otherwise the rule does not match and the run falls through to rule 18 (`o0_foo`, `o0a`, `s1_copy` are `IDENT`). `o`→`OUTPUT_REF`, `s`→`SOURCE_REF`. Lexeme e.g. `o0`, `s3`. An `OUTPUT_REF` must fall in `o0`..`o7` unless preceded by a `DOT` token (member segment access, e.g. `foo.o8`); out-of-range references throw `SyntaxError`.
+5. **`vol` ref**: `v o l` + digit at `i..i+3` → `VOL_REF`, consume digits from `i+3` (same identifier-boundary test as rule 4).
+6. **`geo` ref**: `g e o` + digit → `GEO_REF` (same boundary test).
+7. **`xyz` ref**: `x y z` + digit → `XYZ_REF` (agent position surface; same boundary test).
+8. **`vel` ref**: `v e l` + digit → `VEL_REF` (agent velocity surface; same boundary test). NOTE: rule 5 (`vol`) is tested before rule 8 (`vel`); `v` disambiguated by 3rd char.
+9. **`rgba` ref**: `r g b a` + digit at `i..i+4` → `RGBA_REF` (same boundary test).
+10. **`mesh` ref**: `m e s h` + digit at `i..i+4` → `MESH_REF` (same boundary test).
 11. **Hex color** `#`: consume `[0-9a-fA-F]`. Emit `HEX` ONLY if total length (including `#`) is exactly 4, 7, or 9 (i.e. 3/6/8 hex digits). Otherwise the `#` rule does *not* match and falls through (which then hits the catch-all `throw` at the bottom, since `#` matches no later rule).
 12. **Arrow function** `()` `=>`: char `(` and `src[i+1]===')'`. Skip spaces/tabs, require `=` `>`. Then skip spaces/tabs and capture the body expression by scanning with paren depth tracking: increment on `(`, decrement on `)` (break if depth 0 at `)`), and at depth 0 break on `,` `;` `\n` `}`. Emit `FUNC` with lexeme = trimmed expression source (no `()=>`). `col += j-i`.
 13. **Leading-dot number** `.D`: `.` followed by digit. Consume digits → `NUMBER` with lexeme like `.5`. An exponent may follow (same rule as 17): `.5e1`, `.5e-2`. A glued malformed exponent (`.5e`, `.5e+`) → `L005` at the literal's first character.
@@ -95,7 +95,7 @@ surface refs before identifiers).
 
 PARITY HAZARDS (lexer):
 - `isLetter` is ASCII-only (`a-z`,`A-Z`); `isDigit` is `0-9`. No Unicode letters. Identifiers cannot contain non-ASCII.
-- Surface-prefix rules (4–10) rely on bare character compares at fixed offsets, e.g. `xyz5` lexes as `XYZ_REF` but `xyzzy` (no digit at index 3) falls through to the identifier rule and becomes `IDENT "xyzzy"`. A C# port must replicate "prefix-letters + immediate digit" exactly, including that `volume`/`velocity`/`geometry`/`meshes`/`rgbaX` only tokenize specially when a digit immediately follows the prefix.
+- Surface-prefix rules (4–10) rely on bare character compares at fixed offsets, e.g. `xyz5` lexes as `XYZ_REF` but `xyzzy` (no digit at index 3) falls through to the identifier rule and becomes `IDENT "xyzzy"`. The digit run must also be terminated by a non-identifier character, so `xyz5_pos`, `o0a`, `vol0_tmp`, `mesh0_hi` are `IDENT` and not a ref plus a trailing name. A C# port must replicate "prefix-letters + immediate digit + boundary" exactly, including that `volume`/`velocity`/`geometry`/`meshes`/`rgbaX` only tokenize specially when a digit immediately follows the prefix.
 - HEX lengths are gated to {3,6,8} hex digits; 4 or 5 digit hex falls through to error.
 
 ---
