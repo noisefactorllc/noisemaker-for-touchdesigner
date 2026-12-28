@@ -9,8 +9,9 @@ PARITY-CRITICAL details replicated exactly:
     4 prefix chars + digit), hex {3,6,8} only, arrow FUNC, leading-dot number, single-char
     punctuation, triple-quote string, single/double string (escapes NOT decoded), number,
     identifier/keyword, else throw.
-  - HEX gated to total length 4/7/9 (i.e. 3/6/8 hex digits); otherwise '#' falls through
-    to the final throw.
+  - HEX gated to total length 4/7/9 (i.e. 3/6/8 hex digits) and the run may not be
+    followed by an identifier character (`[A-Za-z0-9_]`); otherwise '#' falls through
+    to the final throw (`#123g`, `#123_` are L001, never HEX + IDENT).
   - String escapes are NOT decoded: lexeme is the raw inter-delimiter text.
 """
 
@@ -298,7 +299,9 @@ def lex(src):
             while j < n and _is_hex(src[j]):
                 j += 1
             length = j - i
-            if length == 4 or length == 7 or length == 9:
+            # ... and the run may not be followed by an identifier character
+            # (`#123g`, `#123_` are not HEX; the '#' falls through to L001).
+            if (length == 4 or length == 7 or length == 9) and not _is_ident_char(at(j)):
                 tokens.append(Token(T.HEX, src[i:j], start_line, start_col))
                 col += length
                 i = j

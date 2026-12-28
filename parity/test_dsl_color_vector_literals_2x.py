@@ -191,14 +191,15 @@ class HexMalformedTests(unittest.TestCase):
                 with self.assertRaises(DslSyntaxError):
                     parse(lex('search synth\nlet a = %s\n' % literal), registry())
 
-    def test_trailing_garbage_after_a_valid_hex_stays_separate_tokens(self):
-        # The gate is on the token's own length; the letter after the run is a
-        # new token, so `#abcdefg` is HEX + IDENT and fails in the parser.
-        self.assertEqual(tokens('#abcdefg'), [
-            ('HEX', '#abcdef', 1, 1),
-            ('IDENT', 'g', 1, 8),
-            ('EOF', '', 1, 9),
-        ])
+    def test_trailing_garbage_after_a_valid_hex_raises_l001(self):
+        # Canonical rule: a HEX run may not be followed by an identifier
+        # character, so `#abcdefg` is not HEX + IDENT — the '#' falls through
+        # to L001 at the literal start (see parity/test_hex_color_literals_2x.py).
+        with self.assertRaises(DslSyntaxError) as caught:
+            lex('#abcdefg')
+        self.assertEqual(caught.exception.diagnostic['code'], 'L001')
+        self.assertEqual(caught.exception.message,
+                         "Unexpected character '#' at line 1 col 1")
 
 
 class VectorLiteralTests(unittest.TestCase):
