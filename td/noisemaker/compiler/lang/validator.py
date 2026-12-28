@@ -1950,6 +1950,24 @@ class _Validator:
         else:
             surf = self._to_surface(node)
 
+        if surf is None and node is not None and node.get('type') == K.Read:
+            inner = node.get('surface')
+            if (inner is not None and inner.get('type') == K.Ident
+                    and inner['name'] not in self._symbols
+                    and inner['name'] not in self._pending_lets):
+                # read(name) where name is not a surface, state value or let:
+                # never fall through to the parameter default, which would
+                # silently bind an unrelated surface. A later `let` already
+                # got its S003 from _report_reads_before_let.
+                loc = node.get('loc') if isinstance(node.get('loc'), dict) else {}
+                self._push_diag("S003", {'type': K.Ident, 'name': inner['name'],
+                                         'loc': {'line': loc.get('line'),
+                                                 'column': loc.get('column', loc.get('col'))}},
+                                "Undefined variable '" + inner['name'] + "' for '"
+                                + d.name + "' in " + call['name'] + "()")
+                args[arg_key] = None
+                return
+
         if surf is None:
             if invalid_starter_chain:
                 args[arg_key] = None
