@@ -87,7 +87,10 @@ def lex(src):
     def fail(code, message, start, end):
         error_line = 1
         column = 1
-        for ch_ in src[:start]:
+        prefix = src[:start]
+        if prefix.startswith('\ufeff'):
+            prefix = prefix[1:]
+        for ch_ in prefix:
             if ch_ == '\n':
                 error_line += 1
                 column = 1
@@ -111,6 +114,11 @@ def lex(src):
         if ch == ' ' or ch == '\t' or ch == '\r':
             i += 1
             col += 1
+            continue
+        # A leading UTF-8 BOM is dropped before position tracking starts, so the first
+        # real token stays at 1:1 (only at offset 0; anywhere else it is still L001).
+        if ch == '\ufeff' and i == 0:
+            i += 1
             continue
         if ch == '\n':
             i += 1
