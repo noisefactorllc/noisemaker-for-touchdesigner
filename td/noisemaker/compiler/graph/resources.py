@@ -6,6 +6,14 @@ of RenderGraph.allocations. PARITY-CRITICAL (reference/04 §1.3): output allocat
 order of pass.outputs values) happens BEFORE input release (pass.inputs values) within a pass;
 the free-slot search picks the FIRST freeList entry with availableAfter < i; only 'global_' ids
 are excluded (infinite-lived). Fully deterministic, no float math.
+
+One deliberate divergence from reference/04 §1.2: a slot is reused only when it was also
+released before the allocating texture's first touch (lifetime start). reference/04 §1.2 compares
+against the current pass alone, so a texture first read before it is first written (a feedback
+history surface such as `node_1__selfTex`) can be handed a slot still holding another texture's
+same-frame output; `parity/test_feedback_surface_isolation.py` pins the no-alias invariant. On a
+graph with no read-before-write texture the extra test is always true, so those allocation maps
+are unchanged.
 """
 
 
@@ -86,9 +94,11 @@ def allocate_resources(passes):
                 continue
             if tex_id in allocations:
                 continue
+            # A texture read before it is first written (cross-frame feedback history) is live
+            # from lifetime start, so a slot released after that start is still occupied then.
             free_idx = -1
             for k in range(len(free_list)):
-                if free_list[k][1] < i:
+                if free_list[k][1] < i and free_list[k][1] < lifetime[tex_id][0]:
                     free_idx = k
                     break
             if free_idx != -1:
