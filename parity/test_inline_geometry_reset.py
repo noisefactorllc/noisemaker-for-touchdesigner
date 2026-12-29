@@ -62,6 +62,36 @@ class InlineGeometryResetTests(unittest.TestCase):
         self.assertEqual(render['inputs'],
                          {'volumeCache': VOLUME_CACHE, 'analyticalGeo': VOLUME_GEO})
 
+    def test_two_inline_starters_in_a_row_reset_geometry_each_time(self):
+        graph = compile_graph(
+            'search synth, synth3d, render\n'
+            'noise3d(volumeSize: x16).solid().solid().renderLandscape3d().write(o0)\n'
+            'render(o0)\n',
+            self.reg,
+        )
+        render = self._only(graph, 'renderLandscape3d')
+        self.assertEqual(render['inputs']['analyticalGeo'], 'inputGeo')
+        self.assertEqual(render['inputs']['volumeCache'], 'inputTex3d')
+
+    def test_blank_or_none_output_geo_names_no_texture(self):
+        # A mis-declared outputGeo ("", "none", whitespace) must behave like an absent
+        # declaration: the cursor is reset and no unresolvable texture id is emitted.
+        base = EffectRegistry.load_from_directory()
+        for declared in ('', 'none', '   '):
+            with self.subTest(outputGeo=declared):
+                definition = dict(base.get_effect('solid').raw)
+                definition['outputGeo'] = declared
+                reg = EffectRegistry.load_from_directory()
+                reg.register(definition)
+                graph = compile_graph(SOLID_SOURCE, reg)
+                solid = self._only(graph, 'solid')
+                self.assertNotIn('geoOut', solid['outputs'])
+                render = self._only(graph, 'renderLandscape3d')
+                self.assertEqual(render['inputs']['analyticalGeo'], 'inputGeo')
+                for value in graph['textures']:
+                    self.assertFalse(value.endswith('_') or value.endswith('_none'), value)
+                self.assertIn('node_0_geoBuffer', graph['textures'])
+
 
 if __name__ == '__main__':
     unittest.main()

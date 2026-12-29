@@ -787,10 +787,16 @@ class _Expander:
             self._expand_passes(effect_def, step, node_id, define_suffix, defines, plan, pipe,
                                 scoped_param_map, step_pos, current_input, chain_scope_id)
 
+            # A blank or 'none' outputGeo names no resource: neither a geometry producer for
+            # the reset gate below nor a resolvable texture for the geo cursor update.
+            geo_decl = effect_def.output_geo
+            if isinstance(geo_decl, str) and (not geo_decl.strip() or geo_decl.strip() == "none"):
+                geo_decl = None
+
             # 2.x inline starter with no geometry of its own (no bound geometry input, no
             # outputGeo) leaves the upstream geo cursor stale; clear it so later ops resolve
             # 'inputGeo' to their default sampler. 2D/3D cursors stay untouched.
-            if not self._legacy_1x and step.get('inlineStarter') and effect_def.output_geo is None:
+            if not self._legacy_1x and step.get('inlineStarter') and geo_decl is None:
                 globals_ = effect_def.globals if isinstance(effect_def.globals, dict) else {}
                 bound_geo = any(globals_.get(name, {}).get('type') == 'geometry'
                                 for name in inline_bound_inputs)
@@ -858,8 +864,8 @@ class _Expander:
                             if internal_tex.startswith("global_") else state_id + "_" + internal_tex)
                     self._texture_map[node_id + "_out3d"] = vtid
                     self._current_input_3d = vtid
-            if effect_def.output_geo is not None:
-                geo_tex = effect_def.output_geo
+            if geo_decl is not None:
+                geo_tex = geo_decl
                 if geo_tex == "inputGeo":
                     if self._current_input_geo is not None:
                         self._texture_map[node_id + "_outGeo"] = self._current_input_geo
