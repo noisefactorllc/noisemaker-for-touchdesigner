@@ -180,6 +180,81 @@ class SemicolonSeparatorTests(unittest.TestCase):
             compile_graph("search synth\nnoise(0.5);\n.write(o0)\n", registry())
 
 
+def _without_loc(node):
+    """Structural projection: drop `loc` so only shape/values are compared."""
+    if isinstance(node, dict):
+        return {k: _without_loc(v) for k, v in node.items() if k != "loc"}
+    if isinstance(node, list):
+        return [_without_loc(v) for v in node]
+    return node
+
+
+class CanonicalContractLiteralsTests(DslErrorCase):
+    """The four failure / two success literals quoted verbatim in the contract."""
+
+    CANONICAL = "search synth\nnoise().write(o0)\nrender(o0)\n"
+
+    def test_empty_forms_exact_literals(self):
+        # (source, reported line, reported col) - column is the EOF position,
+        # i.e. one past the last consumed character (§3.1 step 4).
+        cases = [
+            ("", 1, 1),
+            ("   \n\t ", 2, 3),                      # 1 blank line, 2 spaces, tab
+            ("// only comment\n/* block */", 2, 12),  # block comment ends col 12
+            (";;;", 1, 4),
+        ]
+        for src, line, col in cases:
+            with self.subTest(src=src):
+                self.assertDslError(src, "P004", line, col, MISSING_SEARCH)
+
+    def test_empty_forms_have_no_plans_when_search_present(self):
+        # Guards the failure assertions above against a parser that instead
+        # silently returns an empty program: only the missing directive is
+        # being rejected, not the (legal) empty body.
+        for src in ("   \n\t ", "// only comment\n/* block */", ";;;"):
+            with self.subTest(src=src):
+                ast = parse(lex("search synth\n" + src), registry())
+                self.assertEqual(ast["plans"], [])
+                self.assertIsNone(ast["render"])
+
+    def test_repeated_and_trailing_semicolons_match_newline_ast(self):
+        base = parse(lex(self.CANONICAL), registry())
+        src = "search synth\nnoise().write(o0);;;\nrender(o0);"
+        got = parse(lex(src), registry())
+        # Non-vacuity: the assertion below must compare a real program.
+        self.assertEqual(len(base["plans"]), 1)
+        self.assertEqual(base["render"], {"type": "OutputRef", "name": "o0"})
+        self.assertEqual(got, base)
+
+    def test_single_line_spaced_semicolons_match_newline_ast(self):
+        base = parse(lex(self.CANONICAL), registry())
+        src = "search synth; noise().write(o0); render(o0)"
+        got = parse(lex(src), registry())
+        self.assertEqual(len(got["plans"]), 1)
+        self.assertEqual(got["render"], {"type": "OutputRef", "name": "o0"})
+        # Same statement on one line shifts columns, so compare without `loc`.
+        # `loc` is pinned separately by the SpanTests above.
+        self.assertEqual(_without_loc(got), _without_loc(base))
+
+    def test_crlf_program_matches_lf_ast(self):
+        lf = self.CANONICAL
+        crlf = lf.replace("\n", "\r\n")
+        self.assertIn("\r\n", crlf)
+        got, base = parse(lex(crlf), registry()), parse(lex(lf), registry())
+        self.assertEqual(len(got["plans"]), 1)
+        self.assertEqual(got["render"], {"type": "OutputRef", "name": "o0"})
+        # Line/column are preserved exactly: '\r' is a blank, not a token.
+        self.assertEqual(got, base)
+
+    def test_crlf_with_semicolon_separators_matches_lf(self):
+        lf = "search synth;noise(0.5).write(o0);;;render(o0);\n"
+        crlf = lf.replace("\n", "\r\n")
+        got, base = parse(lex(crlf), registry()), parse(lex(lf), registry())
+        self.assertEqual(len(got["plans"]), 1)
+        self.assertEqual(got, base)
+        self.assertEqual([t[0] for t in tokens(crlf) if t[1] == "\r"], [])
+
+
 class SemicolonInStringTests(unittest.TestCase):
     """Item 3: `;` inside string literals is literal text."""
 
