@@ -359,6 +359,9 @@ class _Expander:
         self._written_volumes = {}    # exported volume -> source sizing uniform
         self._read_volumes = {}       # reader sizing scope -> volume and preceding writer
         self._exported_textures = {}  # exported atlas -> source texture
+        # Exported atlases whose spec was captured from the source at copy time: their
+        # dimensions are frozen, a later rewrite of the source must not re-size them.
+        self._copied_texture_specs = set()
         # Per-plan / per-step state for per-instance scoping (reference cf95f49c + 2.x expander.js)
         self._global_texture_users = {}
         self._seen_effects = set()
@@ -459,6 +462,10 @@ class _Expander:
             if tex_id in visited:
                 return self._texture_specs.get(tex_id)
             visited.add(tex_id)
+            # A copy captured its source spec at copy time; a later rewrite of that
+            # source must not re-size (or drop) the copied atlas.
+            if tex_id in self._copied_texture_specs:
+                return self._texture_specs.get(tex_id)
             source = self._exported_textures.get(tex_id)
             if not source or source == tex_id:
                 return self._texture_specs.get(tex_id)
@@ -566,6 +573,7 @@ class _Expander:
                     self._exported_textures[target_vol] = self._current_input_3d
                     if self._texture_specs.get(self._current_input_3d) is not None:
                         self._texture_specs[target_vol] = dict(self._texture_specs[self._current_input_3d])
+                        self._copied_texture_specs.add(target_vol)
                     if 'volumeSize' in pipe:
                         self._written_volumes[target_vol] = {'param': self._current_volume_size_param,
                                                              'value': pipe['volumeSize']}
@@ -578,6 +586,7 @@ class _Expander:
                     self._exported_textures[target_geo] = self._current_input_geo
                     if self._texture_specs.get(self._current_input_geo) is not None:
                         self._texture_specs[target_geo] = dict(self._texture_specs[self._current_input_geo])
+                        self._copied_texture_specs.add(target_geo)
                     if self._current_input_geo != target_geo:
                         self._passes.append(self._new_blit(node_id_w3 + "_write3d_geo_blit",
                                                            self._current_input_geo, target_geo, node_id_w3, temp))
