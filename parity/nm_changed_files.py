@@ -13,6 +13,7 @@ it filters. The module knows about two kinds of selection:
 """
 import glob
 import os
+import re
 
 SHADER_ROOT = 'td/noisemaker/shaders/'
 SHADER_SUFFIXES = ('.frag', '.vert')
@@ -54,6 +55,11 @@ def find_relevant_test_modules(changed_files):
         with open(test_file, 'r', encoding='utf-8') as fh:
             content = fh.read()
         for changed in changed_files:
+            # An empty entry is the empty string, and the empty string is a
+            # substring of every file: it would select every module. A blank
+            # line in NM_CHANGED_FILES names no path, so it selects none.
+            if not changed.strip():
+                continue
             if changed.startswith(SHADER_ROOT) and changed.endswith(SHADER_SUFFIXES):
                 continue
             base = os.path.basename(changed)
@@ -99,9 +105,15 @@ def select_gate_programs(changed_files):
             selected.add(c)  # a changed .dsl program runs on itself
         if c.startswith('td/noisemaker/effects/') and c.endswith('.json'):
             stem = os.path.splitext(os.path.basename(c))[0]
+            if not stem:
+                continue
+            # Match the effect's call site, not a substring of another effect's
+            # name: `sine` must not select a program that only calls
+            # `tetraCosine`, and `roll` must not select one that calls `scroll`.
+            call = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(stem) + r'\(')
             for f in corpus:
                 with open(f, encoding='utf-8') as fh:
                     src = fh.read()
-                if ('.' + stem + '(') in src or (stem + '(') in src:
+                if call.search(src):
                     selected.add(f)
     return sorted(selected)
