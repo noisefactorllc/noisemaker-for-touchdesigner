@@ -848,15 +848,25 @@ class _Parser:
         id_val = None
         iterations_val = None
         kwargs = {}
+        # `parseSubchainCall` collects comments around ':' and ',', so a COMMENT
+        # inside the argument list is a separator, not a token the loops see.
+        self._skip_comments()
         if self._peek().type != T.RPAREN:
             if self._peek().type == T.STRING:
                 name_val = self._advance().lexeme  # positional name
                 kwargs['name'] = name_val
-            elif self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
-                while self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
+                self._skip_comments()
+                # No trailing comma after a positional name: `subchain("n",)`
+                # must fall through to the ')' expectation below (P002).
+            elif self._kwarg_head_at(self._current) is not None:
+                while self._kwarg_head_at(self._current) is not None:
+                    colon_at = self._kwarg_head_at(self._current)
                     key_token = self._advance()
                     key = key_token.lexeme
+                    while self._current < colon_at:
+                        self._advance()  # comments between key and ':'
                     self._advance()  # consume ':'
+                    self._skip_comments()
                     # DSL LOOPS (hlsl additive): `iterations:` takes a NUMBER; name/id stay STRING.
                     if key == "iterations":
                         if self._peek().type != T.NUMBER:
@@ -882,9 +892,11 @@ class _Parser:
                             name_val = val
                         elif key == "id":
                             id_val = val
+                    self._skip_comments()
                     if self._peek().type == T.COMMA:
                         self._advance()
-                    elif self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
+                        self._skip_comments()
+                    elif self._kwarg_head_at(self._current) is not None:
                         p = self._peek()
                         p_line = getattr(p, 'line', None) if not isinstance(p, dict) else p.get('line')
                         p_col = getattr(p, 'col', None) if not isinstance(p, dict) else p.get('col', p.get('column'))
@@ -924,6 +936,27 @@ class _Parser:
         """True if token at idx is the ':' of an `IDENT :` kwarg head."""
         t = self._token_at(idx)
         return t is not None and t.type == T.COLON
+
+    def _skip_comments(self):
+        """Consume COMMENT tokens, mirroring a `collectComments()` call."""
+        while self._peek() is not None and self._peek().type == T.COMMENT:
+            self._advance()
+
+    def _kwarg_head_at(self, idx):
+        """Index of the ':' closing an `IDENT COMMENT* :` kwarg head, else None."""
+        t = self._token_at(idx)
+        if t is None or t.type != T.IDENT:
+            return None
+        probe = idx + 1
+        while True:
+            nxt = self._token_at(probe)
+            if nxt is None:
+                return None
+            if nxt.type == T.COLON:
+                return probe
+            if nxt.type != T.COMMENT:
+                return None
+            probe += 1
 
     # --- calls (reference/01 §4.2) --------------------------------------
 
