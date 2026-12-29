@@ -1954,7 +1954,12 @@ class _Validator:
         starter = self._get_starter_info(node) if node is not None else None
 
         if node is not None and node.get('type') == K.Read and node.get('surface') is not None:
-            surf = self._to_surface(node['surface'])
+            target = node['surface']
+            if target.get('type') == K.Ident and target['name'] in self._symbols:
+                # A `let` shadows a state surface of the same name (reference/02
+                # §2.5: symbols win over state), so resolve it to the binding.
+                target = self._substitute(target)
+            surf = self._to_surface(target)
         inline = surf if surf is not None else self._call_to_surface(node)
         if inline is not None:
             surf = inline
@@ -1974,9 +1979,9 @@ class _Validator:
 
         if surf is None and node is not None and node.get('type') == K.Read:
             inner = node.get('surface')
-            if (inner is not None and inner.get('type') == K.Ident
-                    and inner['name'] not in self._symbols
-                    and inner['name'] not in self._pending_lets):
+            ident = inner if inner is not None and inner.get('type') == K.Ident else None
+            if (ident is not None and ident['name'] not in self._symbols
+                    and ident['name'] not in self._pending_lets):
                 # read(name) where name is not a surface, state value or let:
                 # never fall through to the parameter default, which would
                 # silently bind an unrelated surface. A later `let` already
@@ -1987,6 +1992,22 @@ class _Validator:
                                                  'column': loc.get('column', loc.get('col'))}},
                                 "Undefined variable '" + inner['name'] + "' for '"
                                 + d.name + "' in " + call['name'] + "()")
+                args[arg_key] = None
+                return
+            # read(<non-Ident>), or a let-bound value that is not a surface:
+            # report it rather than falling through to the parameter default,
+            # which would silently bind an unrelated surface. A later `let`
+            # already got its S003 from _report_reads_before_let and keeps the
+            # pre-existing fall-through.
+            if ident is None or ident['name'] not in self._pending_lets:
+                node_loc = node.get('loc') if isinstance(node.get('loc'), dict) else {}
+                bad = dict(inner) if isinstance(inner, dict) else {'type': K.Read}
+                if node_loc:
+                    bad['loc'] = {'line': node_loc.get('line'),
+                                  'column': node_loc.get('column', node_loc.get('col'))}
+                self._push_diag("S001", bad, "Invalid surface reference for '" + d.name
+                                + "' in " + call['name'] + "(): read() requires a surface"
+                                " reference")
                 args[arg_key] = None
                 return
 

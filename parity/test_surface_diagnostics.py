@@ -79,6 +79,38 @@ class SurfaceDiagnosticsTest(unittest.TestCase):
             pass
         self.assertIsNone(graph)
 
+    def test_read_of_a_non_identifier_is_an_s001_error(self):
+        src = 'noise().blendMode(blendTex: read(123)).write(o0)\nrender(o0)\n'
+        self.assertEqual(self.codes(src), ['S001'])
+        with self.assertRaises(Exception) as caught:
+            self.compile(src)
+        diag = caught.exception.diagnostics[0]
+        self.assertEqual(diag['code'], 'S001')
+        self.assertEqual(diag['identifier'], '123')
+        self.assertIn('Invalid surface reference', diag['message'])
+        self.assertEqual(diag['location'], {'line': 2, 'column': 29})
+
+    def test_read_of_a_let_bound_surface_resolves_to_that_surface(self):
+        src = ('let a = o1\n'
+               'noise().blendMode(blendTex: read(a)).write(o0)\n'
+               'noise(seed: 3).write(o1)\nrender(o0)\n')
+        self.assertEqual(self.codes(src), [])
+        graph = self.compile(src)
+        blend = [p for p in graph['passes'] if p.get('func') == 'blendMode']
+        self.assertEqual(len(blend), 1)
+        self.assertEqual(blend[0]['inputs']['tex'], 'global_o1')
+        self.assertNotIn('global_a', repr(graph))
+
+    def test_read_of_a_let_bound_non_surface_is_an_s001_error(self):
+        src = ('let a = 5\n'
+               'noise().blendMode(blendTex: read(a)).write(o0)\nrender(o0)\n')
+        self.assertEqual(self.codes(src), ['S001'])
+        with self.assertRaises(Exception) as caught:
+            self.compile(src)
+        diag = caught.exception.diagnostics[0]
+        self.assertEqual(diag['code'], 'S001')
+        self.assertEqual(diag['identifier'], 'a')
+
     def test_valid_feedback_read_of_written_surface_compiles_clean(self):
         graph = self.compile('noise().feedback().write(o0)\nrender(o0)\n')
         self.assertEqual(self.codes('noise().feedback().write(o0)\nrender(o0)\n'), [])
