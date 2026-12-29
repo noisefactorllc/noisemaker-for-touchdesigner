@@ -222,9 +222,13 @@ class _Parser:
                     raise self._parser_error_at("P004", "'search' directive must appear before other statements", t)
                 self._parse_search_directive()
                 continue
-            if self._peek().lexeme in ('seed', 'gamut', 'migration') and self._is_directive_start(self._peek().lexeme):
-                self._parse_program_directive(has_body_statements())
-                continue
+            if self._peek().lexeme in ('seed', 'gamut', 'migration'):
+                name = self._peek().lexeme
+                # `migration` is a directive only when the token after it (and
+                # after any comments) is neither '(' nor '.'.
+                if self._is_directive_start(name, skip_comments=(name == 'migration')):
+                    self._parse_program_directive(has_body_statements())
+                    continue
             if self._is_directive_start('shaders'):
                 self._parse_shaders_directive(has_body_statements())
                 continue
@@ -312,6 +316,9 @@ class _Parser:
             raise self._parser_error_at(code, f"'{name}' directive must appear before other statements", token)
         if not self._program_search_order:
             raise self._parser_error_at(code, f"'{name}' directive must follow the search directive", token)
+        if name == 'migration':
+            # Comments may separate `migration` from its revision.
+            self._collect_comments()
         value = self._peek()
         if name == 'gamut':
             if value.type != T.IDENT or value.lexeme != 'p3':
@@ -329,11 +336,15 @@ class _Parser:
         while self._peek().type == T.SEMICOLON:
             self._advance()
 
-    def _is_directive_start(self, name):
+    def _is_directive_start(self, name, skip_comments=False):
         t = self._peek()
         if t is None or t.type != T.IDENT or t.lexeme != name:
             return False
-        nxt = self._token_at(self._current + 1)
+        idx = self._current + 1
+        if skip_comments:
+            while getattr(self._token_at(idx), 'type', None) == T.COMMENT:
+                idx += 1
+        nxt = self._token_at(idx)
         nxt_type = nxt.type if nxt is not None else None
         return nxt_type not in (T.LPAREN, T.DOT)
 
@@ -485,7 +496,7 @@ class _Parser:
             t = self._peek()
             raise self._parser_error_at("P004", "'search' directive is only allowed at the start of the program", t)
         for name, code in (('seed', 'P011'), ('gamut', 'P012'), ('migration', 'P013')):
-            if self._is_directive_start(name):
+            if self._is_directive_start(name, skip_comments=(name == 'migration')):
                 raise self._parser_error_at(code, f"'{name}' directive must appear before other statements", self._peek())
         if self._is_directive_start('shaders'):
             t = self._peek()
