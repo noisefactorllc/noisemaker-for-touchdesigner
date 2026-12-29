@@ -26,6 +26,11 @@ Port adaptations (documented deviations, everything else message-identical):
 - `resolveStdEnum` walks this port's std enum tree (`enums.std()`), which is a
   verified 1:1 port of `shaders/src/lang/std_enums.js` (same tables, same
   `{type:'Number', value:n}` leaves, same oscKind noise/noise1d alias).
+- `paramAliases` keys that are also declared globals are rejected
+  (`collides with declared global`). The reference has no rule here; this
+  port adds one because alias resolution renames kwargs in place and always
+  deletes the alias key, so such a table would silently swallow the canonical
+  parameter (or emit a self-alias deprecation) instead of failing loudly.
 """
 
 import math
@@ -1195,6 +1200,12 @@ def validate_effect_definition(defn):
                     errors.append(f"paramAliases['{alias}'] must be a non-empty string")
                 elif target not in context['globalKeys']:
                     errors.append(f"paramAliases['{alias}'] references unknown global '{target}'")
+                elif alias in context['globalKeys']:
+                    # Resolution renames the keyword in place and always drops the
+                    # alias key, so an alias spelled like a declared global (or a
+                    # self-alias) would swallow the canonical parameter.
+                    errors.append(
+                        f"paramAliases['{alias}'] collides with declared global '{alias}'")
 
     # --- top-level unknown-field diagnosis (plain definition objects only) ---
     if diagnose_top_level_unknowns:

@@ -16,6 +16,10 @@ import unittest
 
 sys.path.insert(0, 'td')
 
+from noisemaker.compiler.lang.effect_registry import (  # noqa: E402
+    ALIAS_EOL_DATE,
+    EffectRegistry,
+)
 from noisemaker.runtime.effect_validator import (  # noqa: E402
     resolve_std_enum,
     validate_effect_definition,
@@ -345,6 +349,102 @@ class TestEffectValidator(unittest.TestCase):
         d = valid_definition()
         d['paramAliases'] = {'amt': 'amount'}
         self.assertEqual(validate_effect_definition(d), [])
+
+    # ------------------------------------------------------------------
+    # S007 / S008 deprecation surface: the definition-level alias table and
+    # the registry checks the semantic validator turns into warnings.
+    # ------------------------------------------------------------------
+
+    def test_param_alias_shadowing_a_declared_global_is_rejected(self):
+        for aliases in ({'amount': 'tint'}, {'amount': 'amount'}):
+            with self.subTest(param_aliases=aliases):
+                d = valid_definition()
+                d['paramAliases'] = aliases
+                errors = validate_effect_definition(d)
+                self.assertEqual(
+                    [f"paramAliases['amount'] collides with declared global 'amount'"],
+                    errors)
+
+    def test_canonical_names_and_clean_alias_tables_stay_silent(self):
+        d = valid_definition()
+        d['paramAliases'] = {'amt': 'amount', 'hueShift': 'tint'}
+        d['hidden'] = True
+        d['deprecatedBy'] = 'validatorProbeNext'
+        self.assertEqual(validate_effect_definition(d), [])
+        d['paramAliases'] = {}
+        self.assertEqual(validate_effect_definition(d), [])
+
+    @staticmethod
+    def _deprecation_registry():
+        base = {
+            'namespace': 'synth',
+            'globals': {'amount': {'type': 'float', 'default': 0.5}},
+            'passes': [{'name': 'render', 'program': 'probe'}],
+        }
+        registry = EffectRegistry()
+        registry.register(dict(base, name='Deprecated Probe', func='deprecatedProbe',
+                               hidden=True, deprecatedBy='validatorProbeNext',
+                               paramAliases={'amt': 'amount'}))
+        registry.register(dict(base, name='Visible Probe', func='visibleProbe',
+                               deprecatedBy='validatorProbeNext',
+                               paramAliases={'amt': 'amount'}))
+        registry.register(dict(base, name='Canonical Probe', func='canonicalProbe'))
+        return registry
+
+    def test_param_alias_resolution_emits_the_s007_warning_and_renames_in_place(self):
+        registry = self._deprecation_registry()
+        kwargs = {'amt': 0.75}
+        self.assertEqual(
+            ["param 'amt' is deprecated, use 'amount' instead. "
+             "Aliases will be removed on %s." % ALIAS_EOL_DATE],
+            registry.resolve_param_aliases('synth.deprecatedProbe', kwargs))
+        self.assertEqual({'amount': 0.75}, kwargs)
+        # Canonical spelling and effects without an alias table warn about nothing.
+        self.assertEqual([], registry.resolve_param_aliases(
+            'synth.deprecatedProbe', {'amount': 0.75}))
+        self.assertEqual([], registry.resolve_param_aliases(
+            'synth.canonicalProbe', {'amount': 0.75}))
+        # Alias and canonical both present: canonical value wins, alias key is dropped.
+        kwargs = {'amt': 0.25, 'amount': 0.75}
+        self.assertEqual(1, len(registry.resolve_param_aliases(
+            'synth.deprecatedProbe', kwargs)))
+        self.assertEqual({'amount': 0.75}, kwargs)
+
+    def test_semantic_validator_wires_alias_and_deprecation_warnings(self):
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        registry = self._deprecation_registry()
+        cases = {
+            'search synth\ndeprecatedProbe(amt: 0.5).write(o0)': [
+                ('S008', "effect 'deprecatedProbe' is deprecated, "
+                         "use 'validatorProbeNext' instead."),
+                ('S007', "param 'amt' is deprecated, use 'amount' instead. "
+                         "Aliases will be removed on %s." % ALIAS_EOL_DATE),
+            ],
+            'search synth\nvisibleProbe(amt: 0.5).write(o0)': [
+                ('S007', "param 'amt' is deprecated, use 'amount' instead. "
+                         "Aliases will be removed on %s." % ALIAS_EOL_DATE),
+            ],
+            'search synth\ncanonicalProbe(amount: 0.5).write(o0)': [],
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = validate(parse(lex(source), registry), registry)
+                self.assertEqual(expected,
+                                 [(d['code'], d['message']) for d in result['diagnostics']])
+                self.assertEqual({'amount': 0.5},
+                                 result['plans'][0]['chain'][0]['args'])
+
+    def test_effect_alias_emits_the_s008_warning_only_for_hidden_replacements(self):
+        registry = self._deprecation_registry()
+        self.assertEqual(
+            "effect 'deprecatedProbe' is deprecated, "
+            "use 'validatorProbeNext' instead.",
+            registry.check_effect_alias('synth.deprecatedProbe'))
+        self.assertIsNone(registry.check_effect_alias('synth.visibleProbe'))
+        self.assertIsNone(registry.check_effect_alias('synth.canonicalProbe'))
 
     def test_pass_clear_and_sampler_types_consumed_by_the_runtime_are_validated(self):
         d = valid_definition()
