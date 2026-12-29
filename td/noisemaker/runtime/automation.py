@@ -365,33 +365,40 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
     gate = 1 if voice is not None else _member(note, "gate", 0)
     key = _member(note, "key", 0)
     velocity = _member(note, "velocity", 0)
+    def unit(raw, denominator, default):
+        if not _finite_number(raw):
+            raw = default
+        return minimum + raw / denominator * (maximum - minimum)
+
+    def rest(value):
+        return value if _finite_number(value) else 0
+
     if mode in (5, 6):
         cc = config.get("cc", 1)
         if not integer_in(cc, 0, 31 if mode == 6 else 127):
             return minimum
         raw = indexed(_member(channel, "cc14" if mode == 6 else "cc"), cc)
-        return minimum + raw / (16383 if mode == 6 else 127) * (maximum - minimum)
+        return unit(raw, 16383 if mode == 6 else 127, 0)
     if mode == 7:
         parameter = config.get("nrpn")
         if not integer_in(parameter, 0, 16382):
             return minimum
-        raw = indexed(_member(channel, "nrpn"), parameter)
-        return minimum + raw / 16383 * (maximum - minimum)
+        return unit(indexed(_member(channel, "nrpn"), parameter), 16383, 0)
     if mode == 8:
-        return minimum + _member(channel, "pitchBend", 8192) / 16383 * (maximum - minimum)
+        return unit(_member(channel, "pitchBend", 8192), 16383, 8192)
     if mode == 9:
-        return minimum + _member(channel, "pressure", 0) / 127 * (maximum - minimum)
+        return unit(_member(channel, "pressure", 0), 127, 0)
     if mode == 10:
-        return minimum + indexed(_member(channel, "polyPressure"), key) / 127 * (maximum - minimum)
+        return unit(indexed(_member(channel, "polyPressure"), key), 127, 0)
     raw = 0
     if mode == 0:
-        raw = key
+        raw = rest(key)
     elif mode == 1 and gate == 1:
-        raw = key
+        raw = rest(key)
     elif mode == 2 and gate == 1:
-        raw = velocity
+        raw = rest(velocity)
     elif mode in (3, 4) and gate == 1:
-        raw = key if mode == 3 else velocity
+        raw = rest(key if mode == 3 else velocity)
         decay = _trigger_decay(wall_time_ms, _member(note, "time", wall_time_ms), sensitivity)
         raw *= 1.0 - decay
     return minimum + (raw / 127) * (maximum - minimum)

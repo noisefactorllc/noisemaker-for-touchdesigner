@@ -101,6 +101,17 @@ class MidiExpressionTests(unittest.TestCase):
         self.assertTrue(audio['_invalid'])
         self.assertEqual(0, resolve_uniform_value(audio, 0, external_state={'audio':state}))
 
+    def test_nonfinite_selectors_are_rejected_not_coerced(self):
+        # `1 / 0` folds to an infinite double in the parser, so the selector
+        # guard (not the lexer) must reject it and mark the descriptor inert.
+        for expression in ('midi(2, midiMode.cc, cc: 1 / 0)',
+                           'midi(2, midiMode.cc14, cc: 1 / 0)'):
+            with self.subTest(expression=expression):
+                value, diagnostics = compile_expression(expression)
+                self.assertEqual(['S002'], [d['code'] for d in diagnostics])
+                self.assertIn('must resolve to a finite number', diagnostics[0]['message'])
+                self.assertTrue(value['_invalid'])
+
     def test_audio_band_and_channel_boundaries(self):
         for band in (0, 4):
             with self.subTest(band=band):
@@ -419,6 +430,66 @@ class MidiExpressionTests(unittest.TestCase):
         # midi()'s own minimum instead of the 0 default.
         self.assertAlmostEqual(0.25, resolve_uniform_value(
             value, 0, external_state={'midi': midi_state}))
+
+    def test_absent_high_resolution_values_floor_instead_of_crashing(self):
+        # A channel that reports no pitchBend/pressure/polyPressure entry must
+        # floor at `min`, not raise: getattr/dict fallbacks hand back None, so
+        # the runtime has to treat a non-numeric reading as the documented
+        # resting value (8192 for pitchBend, 0 for the rest).
+        sparse = dict(key=60, gate=1, cc={1: 64}, cc14={1: 8193}, nrpn={42: 12000},
+                      pitchBend=None, pressure=None, polyPressure={60: None})
+        state = SimpleNamespace(get_channel=lambda number: sparse,
+                                get_zone_voice=lambda config: dict(key=60, channel=sparse))
+        for mode in (9, 10):
+            with self.subTest(mode=mode):
+                value = dict(type='Midi', channel=2, mode=mode, min=0.2, max=0.8)
+                self.assertAlmostEqual(0.2, resolve_uniform_value(
+                    value, 0, external_state={'midi': state}))
+        # pitchBend rests at its centre (8192), not at `min`, so it maps to just
+        # past the midpoint of [0.2, 0.8] instead of raising.
+        centre = dict(type='Midi', channel=2, mode=8, min=0.2, max=0.8)
+        self.assertAlmostEqual(0.2 + 8192 / 16383 * 0.6, resolve_uniform_value(
+            centre, 0, external_state={'midi': state}))
+        # An explicit numeric reading still maps through unchanged.
+        loud = dict(key=60, gate=1, pitchBend=16383, pressure=127, polyPressure={60: 127})
+        loud_state = SimpleNamespace(get_channel=lambda number: loud,
+                                     get_zone_voice=lambda config: dict(key=60, channel=loud))
+        for mode in (8, 9, 10):
+            with self.subTest(mode=mode):
+                value = dict(type='Midi', channel=2, mode=mode, min=0.2, max=0.8)
+                self.assertAlmostEqual(0.8, resolve_uniform_value(
+                    value, 0, external_state={'midi': loud_state}))
+
+    def test_legacy_note_modes_treat_non_numeric_readings_as_rest(self):
+        # Modes 0-4 read key/velocity straight from the snapshot, so a channel
+        # that reports None, NaN or +/-Inf for an unheld key or a silent
+        # velocity must floor at `min` like an absent field: the legacy path
+        # may neither raise on None nor pass a non-finite value to the uniform.
+        bad = (float('inf'), float('-inf'), float('nan'), None)
+
+        def resolve(mode, channel):
+            state = SimpleNamespace(
+                get_channel=lambda number: channel,
+                get_zone_voice=lambda config: dict(key=60, channel=channel))
+            value = dict(type='Midi', channel=2, mode=mode, min=0.2, max=0.8)
+            return resolve_uniform_value(value, 0, external_state={'midi': state})
+
+        for mode in (0, 1, 2, 3, 4):
+            for reading in bad:
+                with self.subTest(mode=mode, reading=reading):
+                    self.assertEqual(0.2, resolve(
+                        mode, dict(gate=1, key=reading, velocity=reading)))
+        # A closed gate, a missing gate field and a missing key field are all
+        # rests, not lookups that fall through to the raw snapshot value.
+        self.assertEqual(0.2, resolve(2, dict(gate=0, velocity=127)))
+        self.assertEqual(0.2, resolve(0, dict(gate=None)))
+        self.assertEqual(0.2, resolve(4, dict(key=60)))
+        # Finite readings keep the documented raw/127 mapping (reference/04).
+        self.assertEqual(0.8, resolve(0, dict(key=127)))
+        self.assertEqual(0.8, resolve(2, dict(gate=1, velocity=127)))
+        self.assertAlmostEqual(0.2 + 64 / 127 * 0.6, resolve(1, dict(gate=1, key=64)))
+        # A finite trigger still falls off towards `min` once decay saturates.
+        self.assertEqual(0.2, resolve(4, dict(gate=1, velocity=127, time=-1e9)))
 
 
 if __name__ == '__main__':

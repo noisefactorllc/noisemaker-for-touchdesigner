@@ -234,6 +234,24 @@ class MidiAudioParserTests(unittest.TestCase):
         self.assertEqual(audio["min"]["value"], 0.5)
         self.assertEqual(audio["max"]["value"], 1)
 
+    def test_audio_requires_a_band_even_with_a_selector(self):
+        # `band` is the one non-optional audio() slot: a keyword-only call that
+        # supplies min/name/id still fails at parse time, not in the validator.
+        for source in ('audio(min: 0.5)', 'audio(name: "dev", channel: 2)',
+                       'audio(id: "dev")'):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(DslSyntaxError,
+                                            "audio\\(\\) requires 'band' argument"):
+                    parse_expr(source)
+
+    def test_integral_float_members_bind_and_stay_verbatim(self):
+        # `members` is integer-typed but the parser must not truncate the
+        # literal: 2.0 keeps its own float type through to the node.
+        midi = parse_expr('midi(zone: midiZone.upper, members: 2.0)')
+        self.assertEqual(midi["members"]["value"], 2.0)
+        self.assertIsInstance(midi["members"]["value"], float)
+        self.assertEqual(midi["zone"]["path"], ["midiZone", "upper"])
+
     def test_conflicting_channel_and_zone_are_rejected(self):
         for source, expected in (
             ('midi(2, zone: midiZone.upper, members: 2)',
