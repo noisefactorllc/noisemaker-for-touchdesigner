@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
 
+from noisemaker.compiler import compile_dsl
+from noisemaker.compiler.dsl_compiler import CompileError
 from noisemaker.compiler.lang.effect_registry import EffectRegistry
 from noisemaker.compiler.lang.lexer import lex
 from noisemaker.compiler.lang.parser import parse
@@ -25,6 +27,20 @@ class NonFiniteCompilerTests(unittest.TestCase):
     def value(self, result, name):
         return next(step['args'][name] for plan in result['plans']
                     for step in plan['chain'] if name in step['args'])
+
+    def assert_values_equal(self, first, second):
+        # NaN != NaN, so scalar and per-component NaN need an explicit check
+        # instead of assertEqual (which is also True/1 loose for bools).
+        if isinstance(first, (list, tuple)):
+            self.assertEqual(len(first), len(second))
+            for a, b in zip(first, second):
+                self.assert_values_equal(a, b)
+            return
+        if isinstance(first, float) and isinstance(second, float) \
+                and math.isnan(first) and math.isnan(second):
+            return
+        self.assertEqual(first, second)
+        self.assertIs(type(first), type(second))
 
     def test_inline_division_obeys_ieee_signs_and_nan(self):
         for expression, expected, text in (
@@ -118,6 +134,71 @@ class NonFiniteCompilerTests(unittest.TestCase):
         self.assertEqual([], cloned['diagnostics'])
         chained = self.compile('noise(scaleX: x)', 'let z = 1 / 0\nlet x = z\n')
         self.assertEqual(1, self.value(chained, 'scaleX'))
+
+    def test_nested_surface_calls_match_top_level_rejection(self):
+        # An inline call used as a surface argument (`remap(zone0Tex: <call>)`)
+        # is validated through the same body as a top-level call, so every
+        # non-finite argument must take the identical diagnostic/fallback path.
+        cases = (
+            ('noise(scaleX: 1 / 0)', 'scaleX', ''),
+            ('noise(scaleX: x)', 'scaleX', 'let x = 1 / 0\n'),
+            ('noise(scaleX: 0 / 0)', 'scaleX', ''),
+            ('media(imageSize: x)', 'imageSize', 'let x = vec2(1 / 0, -0)\n'),
+            ('media(imageSize: 1 / 0)', 'imageSize', ''),
+            ('solid(color: x)', 'color', 'let x = [1 / 0, -0, 3, 1]\n'),
+            ('fractal(paletteOffset: x)', 'paletteOffset', 'let x = vec3(1 / 0, -0, 3)\n'),
+            ('noise().adjust(brightness: x)', 'brightness', 'let x = 1 / 0\n'),
+            ('noise().adjust(rotation: 0 / 0)', 'rotation', ''),
+        )
+        for call, parameter, declarations in cases:
+            with self.subTest(call=call):
+                top = self.compile(call, declarations)
+                nested = self.compile('remap(zone0Tex: %s)' % call, declarations)
+                self.assertEqual(sorted(d['code'] for d in top['diagnostics']),
+                                 sorted(d['code'] for d in nested['diagnostics']))
+                self.assert_values_equal(self.value(top, parameter), self.value(nested, parameter))
+
+    def test_nested_integer_nonfinite_rejection(self):
+        # S016 is a validator rejection, so a nested call must fail the whole
+        # compile instead of leaking a non-finite int into the plan.
+        for call, declarations in (
+            ('remap(zone0Tex: noise(octaves: 1 / 0))', ''),
+            ('remap(zone0Tex: noise(loopOffset: 1 / 0))', ''),
+            ('remap(zone0Tex: noise(loopOffset: x))', 'let x = -1 / 0\n'),
+        ):
+            with self.subTest(call=call, declarations=declarations):
+                with self.assertRaises(CompileError) as ctx:
+                    compile_dsl('search synth, filter, classicNoisedeck\n%s%s.write(o0)\n'
+                                'render(o0)\n' % (declarations, call))
+                self.assertEqual(['S016'], [d['code'] for d in ctx.exception.diagnostics])
+        # An unbound nested reference is still a scope error, not S016.
+        with self.assertRaises(CompileError) as ctx:
+            compile_dsl('search synth, filter, classicNoisedeck\n'
+                        'remap(zone0Tex: noise(loopOffset: x)).write(o0)\nrender(o0)\n')
+        self.assertEqual(['S003'], [d['code'] for d in ctx.exception.diagnostics])
+        # The validator itself falls back to the default instead of clamping.
+        nested = self.compile('remap(zone0Tex: noise(loopOffset: 1 / 0))')
+        self.assertEqual(['S016'], [d['code'] for d in nested['diagnostics']])
+        self.assertEqual(300, self.value(nested, 'loopOffset'))
+
+    def test_discrete_integer_boundary_is_exclusive_of_16777216(self):
+        # |value| < 2**24 is exclusive: the bound itself is rejected, one less
+        # is accepted, and both behave the same inline and through a `let`.
+        # loopOffset has no min/max, so the boundary is not masked by clamping
+        # (octaves is bounded to 8 and would report S002 instead).
+        for expression, code in (('16777216', 'S016'), ('-16777216', 'S016'),
+                                 ('16777215', None), ('-16777215', None)):
+            for declarations in ('', 'let x = %s\n' % expression):
+                arg = 'x' if declarations else expression
+                with self.subTest(expression=expression, declarations=declarations):
+                    result = self.compile('noise(loopOffset: %s)' % arg, declarations)
+                    self.assertEqual([] if code is None else [code],
+                                     [d['code'] for d in result['diagnostics']])
+                    expected = None if code else int(expression)
+                    if expected is None:
+                        expected = 300
+                    self.assertEqual(expected, self.value(result, 'loopOffset'))
+                    self.assertEqual(0.0, self.value(result, 'loopOffset') % 1)
 
     def test_zero_min_and_unbounded_parameters_keep_nonfinite_semantics(self):
         for expression in ('1 / 0', '-1 / 0', '0 / 0'):

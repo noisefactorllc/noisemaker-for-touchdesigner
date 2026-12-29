@@ -111,6 +111,21 @@ class NullExpansionTests(unittest.TestCase):
         self.assertEqual('brightness', target.par.vec0name)
         self.assertEqual(0, target.par.vec0valuex)
 
+    def test_nested_call_keeps_null_uniform_and_none_surface_default(self):
+        # A call used as a surface argument is expanded through the same body as
+        # a top-level call, so its null-cloned uniform must stay null on both
+        # passes, and an explicit `none` surface must match the omitted default.
+        graph = self.compile('remap(zoneCount: 1, zone0Tex: noise().adjust(brightness: x),'
+                             ' zone0_bounds: [0,0,1,1]).write(o0)', 'let x = 0 / 0\n')
+        self.assertIsNone(self.effect_pass(graph, 'adjust')['uniforms']['brightness'])
+        self.assertIsNone(self.effect_pass(graph, 'remap')['uniforms']['brightness'])
+        explicit = self.compile('remap(zoneCount: 1, zone0Tex: none,'
+                                ' zone0_bounds: [0,0,1,1]).write(o0)')
+        omitted = self.compile('remap(zoneCount: 1, zone0_bounds: [0,0,1,1]).write(o0)')
+        self.assertEqual(self.effect_pass(omitted, 'remap')['inputs'],
+                         self.effect_pass(explicit, 'remap')['inputs'])
+        self.assertEqual('none', self.effect_pass(explicit, 'remap')['inputs']['zone0_tex'])
+
     def test_matrix_components_convert_null_without_changing_finite_values(self):
         target = SimpleNamespace(par=SimpleNamespace())
         values = [None, 0, 0, 0, 1, 0, 0, 0, 1]
