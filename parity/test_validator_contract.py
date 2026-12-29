@@ -1361,6 +1361,69 @@ class ValidatorContractTests(unittest.TestCase):
             [d["code"] for d in numeric_ref["diagnostics"]],
         )
 
+    def test_discrete_int_s016_details_distinguish_nonfinite_from_out_of_range(self):
+        # Approved validator contract (validator.py:2294-2301). Both refusals share
+        # code S016 and both located on the argument value node, but the detail text
+        # is branch-specific:
+        #   reason == 'non_finite'        -> "requires a finite number (got <v>)"
+        #   reason == 'out_of_exact_range' -> "must round to an exact integer within
+        #                                      |value| < 16777216 (got <v>)"
+        # Every case below carries text plus code and location; none carries
+        # code+location only. The S016 path reached through a non-finite random
+        # call (randomize.py RandomCallError) is a separate message and is not
+        # pinned here.
+        huge = '1' + '0' * 400
+        header = 'search synth\n'
+
+        nonfinite = validate_dsl(header + 'noise(loopOffset: %s).write(o0)\nrender(o0)\n' % huge)
+        self.assertEqual(
+            [('S016', 'error',
+              "Integer parameter 'loopOffset' in noise() requires a finite number (got Infinity)",
+              {'line': 2, 'column': 19}, 'Infinity')],
+            [(d['code'], d['severity'], d['message'], d['location'], d['identifier'])
+             for d in nonfinite['diagnostics']],
+        )
+
+        out_of_range = validate_dsl(
+            header + 'noise(loopOffset: 16777216).write(o0)\nrender(o0)\n')
+        self.assertEqual(
+            [('S016', 'error',
+              "Integer parameter 'loopOffset' in noise() must round to an exact integer "
+              "within |value| < 16777216 (got 16777216)",
+              {'line': 2, 'column': 19}, '16777216')],
+            [(d['code'], d['severity'], d['message'], d['location'], d['identifier'])
+             for d in out_of_range['diagnostics']],
+        )
+
+        # A negative literal is located on its digits, one column past the sign.
+        negative = validate_dsl(
+            header + 'noise(loopOffset: -16777216).write(o0)\nrender(o0)\n')
+        self.assertEqual(
+            [('S016',
+              "Integer parameter 'loopOffset' in noise() must round to an exact integer "
+              "within |value| < 16777216 (got -16777216)",
+              {'line': 2, 'column': 20})],
+            [(d['code'], d['message'], d['location'])
+             for d in negative['diagnostics']],
+        )
+
+        # Swapped-message discrimination: neither detail may satisfy the other
+        # branch's text, so a message swap in the validator fails this suite.
+        finite_message = out_of_range['diagnostics'][0]['message']
+        nonfinite_message = nonfinite['diagnostics'][0]['message']
+        self.assertNotEqual(nonfinite_message, finite_message)
+        self.assertNotIn('must round to an exact integer', nonfinite_message)
+        self.assertIn('requires a finite number (got Infinity)', nonfinite_message)
+        self.assertNotIn('requires a finite number', finite_message)
+        self.assertIn('must round to an exact integer within |value| < 16777216', finite_message)
+
+        # Valid control: the largest representable int below the bound is accepted
+        # with no diagnostic, so the refusals above are not a blanket rejection.
+        control = validate_dsl(
+            header + 'noise(loopOffset: 16777215).write(o0)\nrender(o0)\n')
+        self.assertEqual([], control['diagnostics'])
+        self.assertEqual(16777215, control['plans'][0]['chain'][0]['args']['loopOffset'])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,6 +65,76 @@ class NonFiniteDefinesTests(unittest.TestCase):
             compile_dsl(f'search synth\ncurl(octaves: {HUGE} - {HUGE}).write(o0)\nrender(o0)\n')
         self.assertEqual([d['code'] for d in ctx_oct.exception.diagnostics], ['S016'])
 
+    def test_s016_details_and_locations_split_nonfinite_from_out_of_range(self):
+        # Approved validator contract (validator.py:2294-2301). Both S016 branches
+        # are located on the argument value node (line 2, the call line) and carry
+        # the offending value as the identifier; only the detail text differs:
+        #   non-finite -> "requires a finite number (got <v>)"
+        #   |rounded| >= 2^24 -> "must round to an exact integer within
+        #                        |value| < 16777216 (got <v>)"
+        # All cases below carry text plus code and location; none carries
+        # code+location only.
+
+        def s016(expr, parameter='loopOffset', effect='noise'):
+            source = (f'search synth\n{effect}({parameter}: {expr}).write(o0)\n'
+                      'render(o0)\n')
+            with self.assertRaises(CompileError) as ctx:
+                compile_dsl(source)
+            return [(d['code'], d['message'], d['location'], d['identifier'])
+                    for d in ctx.exception.diagnostics]
+
+        # Non-finite branch: the detail always names the value it got, while the
+        # identifier is the value's own text only when it has one. NaN has no
+        # text to quote, so its identifier is the port's `[Number]` type tag.
+        for expr, got, column, ident in ((HUGE, 'Infinity', 19, 'Infinity'),
+                                          (f'-{HUGE}', '-Infinity', 20, '-Infinity'),
+                                          (f'{HUGE} - {HUGE}', 'NaN', 19, '[Number]')):
+            with self.subTest(expr=expr):
+                self.assertEqual(
+                    [('S016',
+                      "Integer parameter 'loopOffset' in noise() requires a finite "
+                      "number (got %s)" % got,
+                      {'line': 2, 'column': column}, ident)],
+                    s016(expr))
+
+        # Out-of-exact-range branch: exactly 2^24 in either direction.
+        for expr, got, column in (('16777216', '16777216', 19),
+                                  ('-16777216', '-16777216', 20)):
+            with self.subTest(expr=expr):
+                self.assertEqual(
+                    [('S016',
+                      "Integer parameter 'loopOffset' in noise() must round to an exact "
+                      "integer within |value| < 16777216 (got %s)" % got,
+                      {'line': 2, 'column': column}, got)],
+                    s016(expr))
+
+        # Swapped-message discrimination across both branches.
+        nonfinite = s016(HUGE)[0]
+        out_of_range = s016('16777216')[0]
+        self.assertNotEqual(nonfinite[1], out_of_range[1])
+        self.assertNotIn('must round to an exact integer', nonfinite[1])
+        self.assertNotIn('requires a finite number', out_of_range[1])
+        # Same effect, parameter, code, location and severity: only text differs,
+        # so an equality check on code+location alone cannot tell them apart.
+        self.assertEqual(nonfinite[0], out_of_range[0])
+        self.assertEqual(nonfinite[2], out_of_range[2])
+
+        # The detail names the parameter and effect of the failing call.
+        self.assertEqual(
+            [('S016',
+              "Integer parameter 'type' in noise() requires a finite number (got Infinity)",
+              {'line': 2, 'column': 13}, 'Infinity')],
+            s016(HUGE, parameter='type'))
+
+        # Valid controls: |value| < 2^24 compiles with no diagnostic. compile_dsl
+        # returns the graph only on success, so an accepted source is proven by
+        # the coerced define itself.
+        for expr, expected in (('16777215', 16777215), ('-16777215', -16777215)):
+            with self.subTest(control=expr):
+                graph = compile_dsl(
+                    f'search synth\nnoise(loopOffset: {expr}).write(o0)\nrender(o0)\n')
+                self.assertEqual(expected, graph['passes'][0]['defines']['LOOP_OFFSET'])
+
     def test_finite_and_boolean_define_controls_preserve_existing_behavior(self):
         finite = compile_dsl('search synth\nnoise(loopOffset: 42).write(o0)\nrender(o0)\n')
         self.assertEqual(finite['passes'][0]['program'], 'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_42__NOISE_TYPE_10')
