@@ -223,7 +223,13 @@ def lex(src):
             if j:
                 lexeme = src[i:j]
                 t = T.OUTPUT_REF if ch == 'o' else T.SOURCE_REF
-                is_member_segment = bool(tokens and tokens[-1].type == T.DOT)
+                # Member segment: the nearest preceding non-comment token is a DOT.
+                # Intervening comments are skipped, so `foo./*c*/o8` is a member too
+                # (reference/01 §1.4 rule 4).
+                k = len(tokens) - 1
+                while k >= 0 and tokens[k].type == T.COMMENT:
+                    k -= 1
+                is_member_segment = k >= 0 and tokens[k].type == T.DOT
                 if t == T.OUTPUT_REF and not is_member_segment:
                     if not (len(lexeme) == 2 and '0' <= lexeme[1] <= '7'):
                         fail(
