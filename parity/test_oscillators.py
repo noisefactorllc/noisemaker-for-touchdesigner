@@ -19,6 +19,7 @@ from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E40
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
 from noisemaker.compiler.lang.validator import validate  # noqa: E402
+from noisemaker.runtime import automation as automation_runtime  # noqa: E402
 from noisemaker.runtime.automation import resolve_uniform_value  # noqa: E402
 
 REGISTRY = EffectRegistry.load_from_directory()
@@ -288,6 +289,273 @@ class Noise2dRuntimeTests(unittest.TestCase):
                     )
                     actual = resolve_uniform_value(config, normalized_time)
                     self.assertLessEqual(abs(actual - expected), 1e-12)
+
+
+class OscillatorTimeDomainEdgeTests(unittest.TestCase):
+    """Phase wraparound, freezing, mirroring, and degenerate range edges."""
+
+    KINDS = range(7)
+    TIMES = [0.1, 0.35, 0.5, 0.9]
+
+    def test_negative_time_and_past_one_wrap_onto_the_unit_interval(self):
+        for kind in self.KINDS:
+            config = oscillator(kind)
+            for time, expected in ((-0.25, 0.75), (-1.75, 0.25),
+                                   (1.25, 0.25), (2.75, 0.75), (5.5, 0.5)):
+                with self.subTest(kind=kind, time=time):
+                    self.assertLessEqual(
+                        abs(resolve_uniform_value(config, time)
+                            - resolve_uniform_value(config, expected)), 1e-9)
+
+    def test_zero_speed_freezes_every_kind_at_its_offset_anchor(self):
+        # Speed 0 must not merely repeat a value: it must equal the raw shape
+        # sampled at the offset, which is the anchor the phase is frozen on.
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                frozen = oscillator(kind, speed=0)
+                values = [resolve_uniform_value(frozen, time)
+                          for time in (0, 0.17, 0.5, 0.93, 1)]
+                self.assertLessEqual(max(values) - min(values), 1e-12)
+                # Kind 6 multiplies the phase by speed after its first periodic
+                # wrap, so a zero rate collapses any offset onto one fixed
+                # seed-derived reading rather than the offset anchor.
+                if kind == 6:
+                    for offset in (0, 0.25, -1.5):
+                        self.assertLessEqual(
+                            abs(resolve_uniform_value(
+                                oscillator(kind, speed=0, offset=offset), 0.4)
+                                - values[0]), 1e-12)
+                else:
+                    # The anchor is the raw shape at the frozen phase: it must
+                    # read the same as the unit-speed curve at t=0, which is
+                    # the phase the offset pins. Comparing another speed-0 read
+                    # would be trivially equal.
+                    for offset in (0, 0.25, -1.5):
+                        with self.subTest(kind=kind, offset=offset):
+                            self.assertLessEqual(
+                                abs(resolve_uniform_value(
+                                    oscillator(kind, speed=0, offset=offset), 0)
+                                    - resolve_uniform_value(
+                                        oscillator(kind, speed=1, offset=offset), 0)),
+                                1e-9)
+
+    def test_zero_speed_freeze_is_independent_of_the_offset_phase(self):
+        for kind in self.KINDS:
+            for offset in (0, 0.25, -1.5):
+                with self.subTest(kind=kind, offset=offset):
+                    config = oscillator(kind, speed=0, offset=offset)
+                    frozen = resolve_uniform_value(config, 0)
+                    for time in (0.2, 0.6, 1):
+                        self.assertLessEqual(
+                            abs(resolve_uniform_value(config, time) - frozen), 1e-12)
+
+    def test_negative_speed_mirrors_symmetric_kinds(self):
+        for kind in (0, 1):
+            for speed in (1, 2):
+                with self.subTest(kind=kind, speed=speed):
+                    forward = oscillator(kind, speed=speed)
+                    backward = oscillator(kind, speed=-speed)
+                    for time in self.TIMES:
+                        self.assertLessEqual(
+                            abs(resolve_uniform_value(backward, time)
+                                - resolve_uniform_value(forward, 1 - time)), 1e-9)
+
+    def test_negative_speed_complements_directional_kinds(self):
+        # At the exact half-phase tie the square reads 1 in both directions,
+        # so the complement holds only off the tie.
+        for kind in (2, 3):
+            with self.subTest(kind=kind):
+                forward = oscillator(kind, speed=1)
+                backward = oscillator(kind, speed=-1)
+                for time in self.TIMES:
+                    self.assertLessEqual(
+                        abs(resolve_uniform_value(backward, time)
+                            - (1 - resolve_uniform_value(forward, time))), 1e-9)
+
+    def test_negative_speed_square_is_one_at_the_half_phase_tie_in_both_directions(self):
+        self.assertEqual(resolve_uniform_value(oscillator(4, speed=1), 0.5), 1)
+        self.assertEqual(resolve_uniform_value(oscillator(4, speed=-1), 0.5), 1)
+        for time in (0.1, 0.35, 0.9):
+            self.assertLessEqual(
+                abs(resolve_uniform_value(oscillator(4, speed=-1), time)
+                    - (1 - resolve_uniform_value(oscillator(4), time))), 1e-9)
+
+    def test_inverted_range_is_the_mirror_of_the_normal_range(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                normal = oscillator(kind)
+                inverted = oscillator(kind, min=1, max=0)
+                for time in (0, 0.2, 0.5, 0.9, 1):
+                    self.assertLessEqual(
+                        abs(resolve_uniform_value(inverted, time)
+                            - (1 - resolve_uniform_value(normal, time))), 1e-9)
+
+    def test_inverted_range_reverses_a_non_unit_span(self):
+        # An inverted range is the mirror about the span midpoint, so the two
+        # evaluations sum to exactly min + max of the normal range.
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                normal = oscillator(kind, min=-0.25, max=2.75)
+                inverted = oscillator(kind, min=2.75, max=-0.25)
+                for time in (0.15, 0.45, 0.85):
+                    a = resolve_uniform_value(normal, time)
+                    b = resolve_uniform_value(inverted, time)
+                    self.assertLessEqual(abs(a + b - 2.5), 1e-9)
+
+    def test_equal_min_and_max_is_a_constant_for_every_kind(self):
+        for kind in self.KINDS:
+            for level in (0.4, -0.25, 0, 1):
+                with self.subTest(kind=kind, level=level):
+                    config = oscillator(kind, min=level, max=level)
+                    for time in (0, 0.3, 0.7, 1):
+                        self.assertLessEqual(
+                            abs(resolve_uniform_value(config, time) - level), 1e-12)
+
+    def test_offset_wraps_modulo_one(self):
+        for kind in self.KINDS:
+            for offset in (-1.5, 2.25):
+                with self.subTest(kind=kind, offset=offset):
+                    wrapped = oscillator(kind, offset=offset)
+                    reduced = oscillator(kind, offset=offset % 1)
+                    for time in (0, 0.35, 0.8, 1):
+                        self.assertLessEqual(
+                            abs(resolve_uniform_value(wrapped, time)
+                                - resolve_uniform_value(reduced, time)), 1e-9)
+
+    def test_extreme_finite_speeds_stay_in_range_and_finite(self):
+        for speed in (1e6, 1e9, -1e9, 1e300, -1e300):
+            for kind in self.KINDS:
+                with self.subTest(speed=speed, kind=kind):
+                    config = oscillator(kind, speed=speed)
+                    for time in (0.1, 0.5, 0.9):
+                        value = resolve_uniform_value(config, time)
+                        self.assertTrue(math.isfinite(value))
+                        self.assertGreaterEqual(value, -1e-9)
+                        self.assertLessEqual(value, 1 + 1e-9)
+
+    def test_non_finite_speed_falls_back_to_unit_speed(self):
+        # The validator rejects infinite literals; the runtime fallback is
+        # pinned here so a descriptor built by other means cannot NaN out.
+        for speed in (float("inf"), float("-inf"), float("nan")):
+            for kind in self.KINDS:
+                with self.subTest(speed=speed, kind=kind):
+                    with_fallback = oscillator(kind, speed=speed)
+                    unit = oscillator(kind)
+                    for time in (0.1, 0.5, 0.9):
+                        self.assertEqual(resolve_uniform_value(with_fallback, time),
+                                         resolve_uniform_value(unit, time))
+
+
+class NestedSpeedIntegrationTests(unittest.TestCase):
+    """An oscillator used as `speed` integrates; the closed form is exact."""
+
+    def test_integrate_simple_matches_a_direct_antiderivative(self):
+        def saw_primitive(value):
+            whole = math.floor(value)
+            fraction = value - whole
+            return whole * 0.5 + fraction * fraction * 0.5
+
+        for speed, offset, time in ((0.6, 0.1, 0.5), (-1.3, 0, 0.75),
+                                    (2.5, 0, 1), (-2, 0.5, 0.4)):
+            for low, high in ((0, 1), (2, -3)):
+                with self.subTest(speed=speed, offset=offset, low=low, high=high):
+                    config = oscillator(2, min=low, max=high,
+                                        speed=speed, offset=offset)
+                    expected = (low * time + (high - low)
+                                * (saw_primitive(offset + speed * time)
+                                   - saw_primitive(offset)) / speed)
+                    self.assertLessEqual(
+                        abs(automation_runtime._integrate_simple(config, time)
+                            - expected), 1e-9)
+
+    def test_integrate_simple_at_zero_speed_is_the_frozen_anchor_times_time(self):
+        # Zero speed freezes the phase at the offset, so the integral is the
+        # frozen reading times elapsed time. The shape values at phase 0.25 are
+        # written out here independently of the runtime rather than sampled
+        # from it: sine 0.5, triangle 0.5, saw 0.25, inverted saw 0.75, square 0.
+        raw_at_offset = {0: 0.5, 1: 0.5, 2: 0.25, 3: 0.75, 4: 0.0}
+        for kind, raw in raw_at_offset.items():
+            with self.subTest(kind=kind):
+                config = oscillator(kind, speed=0, offset=0.25,
+                                    min=-0.5, max=2.5)
+                anchor = -0.5 + raw * 3.0
+                self.assertEqual(automation_runtime._integrate_simple(config, 0), 0)
+                for time in (0.37, 1):
+                    with self.subTest(kind=kind, time=time):
+                        self.assertLessEqual(
+                            abs(automation_runtime._integrate_simple(config, time)
+                                - anchor * time), 1e-12)
+
+    def test_nested_saw_speed_matches_the_accumulated_phase(self):
+        # The outer phase is the signed integral of the inner oscillator, and
+        # the inner value range rescales that integral: the accumulated phase
+        # is -20t + 40 * integral(inner) for the outer speed range [-20, 20].
+        # The antiderivative is written out here rather than reused, including
+        # whole cycles past the first wrap, so a shortcut that only covers the
+        # first cycle (20t^2/2 - 20t) would not pass.
+        def saw_primitive(value):
+            whole = math.floor(value)
+            fraction = value - whole
+            return whole * 0.5 + fraction * fraction * 0.5
+
+        def accumulated_phase(low, high, speed, offset, time):
+            integral = (low * time
+                        + (high - low)
+                        * (saw_primitive(offset + speed * time)
+                           - saw_primitive(offset)) / speed)
+            return -20.0 * time + 40.0 * integral
+
+        for low, high, speed, offset in ((0, 1, 20, 0), (0.25, 0.5, -3, 0),
+                                        (0, 1, 0.5, 0.25), (2, -3, 1.5, 0)):
+            outer = oscillator(2, speed=oscillator(
+                2, min=low, max=high, speed=speed, offset=offset))
+            for time in (0, 0.05, 0.1, 0.125, 0.25, 0.5, 0.75, 0.9, 1):
+                with self.subTest(low=low, high=high, speed=speed,
+                                  offset=offset, time=time):
+                    expected = accumulated_phase(low, high, speed, offset, time) % 1
+                    self.assertLessEqual(
+                        abs(resolve_uniform_value(outer, time) - expected), 1e-9)
+
+    def test_nested_zero_speed_phase_is_stationary(self):
+        # The inner oscillator is frozen mid-shape at 0.5, so over the outer
+        # speed range [-20, 20] its integral cancels the constant term exactly:
+        # -20t + 40 * 0.5t == 0. Freezing it at the saw's zero crossing instead
+        # would give 0.0 and scale to an outer speed of -20, which only looks
+        # stationary at integer multiples of the period; the times below are
+        # deliberately not integer multiples.
+        inner = oscillator(2, speed=0, offset=0.5)
+        self.assertEqual(resolve_uniform_value(inner, 0.37), 0.5)
+        outer = oscillator(2, speed=inner)
+        for time in (0, 0.025, 0.13, 0.37, 0.77, 1):
+            with self.subTest(time=time):
+                self.assertLessEqual(abs(resolve_uniform_value(outer, time)), 1e-12)
+        # A frozen phase of zero still reads the outer offset, so this is a
+        # freeze rather than a collapse onto the saw's zero crossing.
+        shifted = oscillator(2, speed=inner, offset=0.25)
+        self.assertLessEqual(
+            abs(resolve_uniform_value(shifted, 0.77) - 0.25), 1e-12)
+
+    def test_nested_constant_speed_range_holds_the_outer_phase(self):
+        # With min == max the inner oscillator is a constant of 0.5 across the
+        # speed domain, so the outer phase stays pinned at zero.
+        inner = oscillator(2, min=0.5, max=0.5)
+        for kind in (0, 2, 4):
+            with self.subTest(kind=kind):
+                outer = oscillator(kind, speed=inner)
+                for time in (0, 0.2, 0.5, 0.77, 1):
+                    self.assertLessEqual(
+                        abs(resolve_uniform_value(outer, time)), 1e-12)
+
+    def test_nested_non_integrable_speed_stays_bounded_and_deterministic(self):
+        for inner_kind in (5, 6):
+            outer = oscillator(2, speed=oscillator(inner_kind))
+            with self.subTest(kind=inner_kind):
+                values = [resolve_uniform_value(outer, i / 20) for i in range(21)]
+                for value in values:
+                    self.assertGreaterEqual(value, -1e-9)
+                    self.assertLessEqual(value, 1 + 1e-9)
+                self.assertEqual(values, [resolve_uniform_value(outer, i / 20)
+                                          for i in range(21)])
 
 
 if __name__ == "__main__":
