@@ -24,13 +24,17 @@ class AllocateResourcesTests(unittest.TestCase):
              'outputs': {'color': 'node_2_out'}},
             {'inputs': {'storage': 'storage'}, 'outputs': {'color': 'node_3_out'}},
         ])
-        # reference/04 §1.2 Step 2 releases pass.inputs only: `scratch` is never read, so its
-        # slot is never reusable and `node_2_tmp` takes a fresh slot instead of aliasing it.
-        self.assertNotEqual(allocations['node_2_tmp'], allocations['scratch'])
+        # reference/04 §1.2 Step 2 / canonical resources.js:230-245 release every last use,
+        # outputs included: `scratch` is written once and never read, so its writing pass is
+        # its last use and `node_2_tmp` (next pass) reuses that slot.
+        self.assertEqual(allocations['node_2_tmp'], allocations['scratch'])
         self.assertNotEqual(allocations['node_2_out'], allocations['node_1_out'])
         self.assertNotEqual(allocations['node_3_out'], allocations['storage'])
-        # Reuse still happens, but only from a read (released) input: pass 3 reads `storage`
-        # and reuses the slot `node_1_out` released at its last read in pass 2.
+        # `node_2_out` (pass 2) then also reuses that slot, released in the same pass.
+        self.assertEqual(allocations['node_2_out'], allocations['scratch'])
+        # Reuse also comes from a released read: pass 3 reads `storage` (its last use) and
+        # pass 3 writes `node_3_out`, which takes the slot `node_1_out` released at its last
+        # read in pass 2.
         self.assertEqual(allocations['node_3_out'], allocations['node_1_out'])
 
     def test_a_texture_read_under_two_names_in_one_pass_is_released_once(self):

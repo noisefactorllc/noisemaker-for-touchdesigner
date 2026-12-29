@@ -2,13 +2,15 @@
 """2.x feedback/multi-surface texture isolation in allocate_resources + expansion.
 
 Cross-references reference/04-resources-pipeline.md §1.2/§1.3 (liveness + linear-scan
-pooling) and canonical shaders/src/runtime/resources.js:212. The canonical rule reuses a
-free slot whenever it was released (`availableAfter`) strictly before the pass that
-allocates it, and nothing else: a feedback history surface (`node_1__selfTex`) is read at
-pass i, before it is written at pass i+1, so it may legitimately be handed the slot its
-producer released at pass i. `allocate_resources` must implement exactly that rule, with no
-extra guard against the allocating texture's lifetime start; `parity/corpus/-7d-cA.dsl`
-pins the canonical result (`node_12__selfTex -> phys_1`).
+pooling) and canonical shaders/src/runtime/resources.js:212,230-245. The canonical rule
+releases every last use of a pass — resolved `pass.inputs` and `pass.outputs` alike
+(`touched = inputs U outputs`) — and reuses a free slot whenever it was released
+(`availableAfter`) strictly before the pass that allocates it, and nothing else: a feedback
+history surface (`node_1__selfTex`) is read at pass i, before it is written at pass i+1, so
+it may legitimately be handed the slot its producer released at pass i.
+`allocate_resources` must implement exactly that rule, with no extra guard against the
+allocating texture's lifetime start; `parity/corpus/-7d-cA.dsl` pins the canonical results
+(`node_12__selfTex -> phys_1`, `node_14_out -> phys_1`).
 
 These tests pin, on real compiled graphs:
 
@@ -19,9 +21,11 @@ These tests pin, on real compiled graphs:
    through the `o|xyz|vel|rgba|vol|geo|mesh` `N` forms (parser P005 rejects a bare
    identifier), so the non-o named intermediates tested here are `xyz0` and `rgba0`.
 3. a pooled slot is only reused for a texture that is first written after the previous
-   holder's last use, and no pass ever writes a slot it also reads (the binding hazard that
-   would corrupt a frame). Release is inputs-only (reference/04 §1.2 Step 2), so an
-   unread output never hands its slot on mid-pass.
+   holder's last use, and no pass ever writes over a texture that is still used after that
+   pass. Last-use release covers inputs and outputs (resources.js:230-245), so an unread
+   output hands its slot on at its writing pass; because a slot only becomes reusable for a
+   strictly later pass, an output last used as an in-place read (`hN` shifted into `h(N+1)`)
+   is rewritten at the same pass index and safely keeps its own slot.
 """
 
 import sys
@@ -119,14 +123,20 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
                     % (slot, previous, tuple(lifetime[previous]), current, write_at[current]))
 
     def assertNoWriteHazard(self, graph):
-        """No pass may write a slot while reading a different texture through that slot.
+        """No pass may write a slot holding a texture that is read again later.
 
-        This is the binding invariant the allocator has to preserve: reuse is always a
-        released-before-allocation handover, so a pass never aliases its own input.
+        This is the binding invariant canonical pooling preserves (resources.js:212,230-245).
+        A texture may be overwritten at its own last-use pass with a different texId
+        (linear-scan coalescing: the ring shift reads `h(N)` for the last time while writing
+        `h(N+1)`), but a texture still read after pass `i` must never be clobbered at `i`.
         """
         passes = graph['passes']
         aliases = R._input_aliases(passes)
         allocations = graph['allocations']
+        last_read = {}
+        for index, p in enumerate(passes):
+            for tex in R._textures(p, 'inputs'):
+                last_read[aliases.get(tex, tex)] = index
         claimed = 0
         for index, p in enumerate(passes):
             reads = {aliases.get(t, t) for t in R._textures(p, 'inputs')}
@@ -137,12 +147,16 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
                     self.assertIn(tex, allocations,
                                   'pass %d texture %s unallocated' % (index, tex))
                 claimed += 1
-            read_slots = {allocations[t]: t for t in reads if t != 'none'}
+            slot_owner = {allocations[t]: t for t in reads if t != 'none'}
             for tex in sorted(writes):
                 slot = allocations[tex]
-                self.assertTrue(slot not in read_slots or read_slots[slot] == tex,
-                                'pass %d writes %s into %s while reading %s from it'
-                                % (index, tex, slot, read_slots.get(slot)))
+                other = slot_owner.get(slot)
+                if other is None or other == tex:
+                    continue
+                self.assertLessEqual(last_read.get(other, -1), index,
+                                     'pass %d writes %s into %s while %s is read again at '
+                                     'pass %d' % (index, tex, slot, other,
+                                                  last_read.get(other)))
         self.assertGreater(claimed, 0)
 
     def assertSlotSharedOnlyWithReleased(self, graph, tex):
@@ -327,11 +341,11 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
     def test_temporal_aberration_history_ring_rotates_distinct_slots(self):
         """Named 8-tap history intermediates (h1..h8), all read by one pass, keep their texIds.
 
-        Canonical pooling (reference/04 §1.2 Step 2, resources.js:212) releases pass.inputs
-        only, so a tap's slot stays busy while a later pass still samples it. The ring's taps
-        are therefore each written into their own slot: no tap pass writes the slot it reads
-        (`hN -> h(N+1)` reuses no slot), which is exactly the write-while-read aliasing the
-        input-only release step prevents.
+        Canonical pooling (shaders/src/runtime/resources.js:230-245) releases inputs and
+        outputs at their last use, and only strictly later passes may
+        reuse a slot. The ring therefore coalesces: at pass i the shift reads `h(N)` for the
+        last time and writes `h(N+1)`, so `h(N+1)` takes exactly the slot `h(N)` released at
+        that pass. No tap is clobbered while a later pass still needs it.
         """
         graph = self.compile('noise(seed: 1)\n'
                              '  .blur()\n'
@@ -339,8 +353,8 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
                              '  .write(o0)\nrender(o0)\n')
         ring = sorted(t for t in graph['allocations'] if '__h' in t)
         self.assertEqual(len(ring), 8, ring)
-        self.assertEqual(len({graph['allocations'][t] for t in ring}), 8,
-                         'each tap is written while an earlier tap is still read')
+        self.assertEqual(len({graph['allocations'][t] for t in ring}), 1,
+                         'the ring shifts in place: every tap reuses one released slot')
         # Each tap is written exactly once, by the pass that shifts the ring by one.
         write_at = first_write(graph['passes'])
         self.assertEqual(len({write_at[t] for t in ring}), 8, write_at)
@@ -365,20 +379,28 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
         self.assertNoWriteHazard(graph)
 
     def test_routed_graph_corpus_self_tex_keeps_canonical_slot(self):
-        """`-7d-cA` (CI job 161795891148) pins node_12__selfTex to canonical phys_1."""
+        """`-7d-cA` (CI job 161795891148) pins the canonical routed-graph allocations."""
         corpus = Path(__file__).resolve().parent / 'corpus' / '-7d-cA.dsl'
         graph = compile_graph(corpus.read_text(), self.registry)
-        self.assertEqual(graph['allocations']['node_12__selfTex'], 'phys_1')
+        allocations = graph['allocations']
+        self.assertEqual(allocations['node_12__selfTex'], 'phys_1')
+        # Output last-use release (resources.js:230-245): `node_12__selfTex` is written at
+        # pass 22 and never read again, so it hands phys_1 on and `node_14_out` (pass 23)
+        # takes it instead of a fresh phys_2.
+        self.assertEqual(allocations['node_14_out'], 'phys_1')
+        self.assertEqual(allocations['node_15__bloomTex'], 'phys_2')
+        self.assertEqual(allocations['node_16_out'], 'phys_1')
+        self.assertEqual(allocations['node_17_out'], 'phys_2')
+        self.assertEqual({allocations[t] for t in allocations if '__h' in t}, {'phys_2'})
         self.assertSlotReuseIsCanonical(graph)
-        # Input-only release (reference/04 §1.2 Step 2): no pass in this routed graph may
-        # write a slot while sampling a different texture from it.
         self.assertNoWriteHazard(graph)
 
-    def test_allocate_resources_releases_inputs_only(self):
-        """Direct unit check: §1.2 Step 2 frees read inputs, never unread outputs.
+    def test_allocate_resources_releases_output_last_use(self):
+        """Direct unit check: canonical release frees inputs and outputs at their last use.
 
-        A write-only texture (`scratch`, `node_2_tmp`) must not hand its slot on; only a
-        texture whose last use is a pass read replenishes the pool.
+        An unread output hands its slot on at its writing pass; an output that is still read
+        later keeps it. An in-place read+write at the same pass keeps its own slot, because
+        release enqueues `availableAfter = i` and only `< i` is reusable.
         """
         allocations = R.allocate_resources([
             {'outputs': {'color': 'A'}},
@@ -386,18 +408,27 @@ class FeedbackSurfaceIsolationTests(unittest.TestCase):
             {'inputs': {'inputTex': 'B'}, 'outputs': {'color': 'C'}},
         ])
         self.assertEqual(allocations, {'A': 'phys_0', 'B': 'phys_1', 'C': 'phys_0'})
+        # `tmp` is never read: its writing pass is its last use, so `final` reuses the slot.
         write_only = R.allocate_resources([
-            {'outputs': {'color': 'A', 'unused': 'dead'}},
-            {'outputs': {'color': 'B'}},
+            {'outputs': {'color': 'tmp'}},
+            {'outputs': {'color': 'final'}},
         ])
-        self.assertEqual(write_only, {'A': 'phys_0', 'dead': 'phys_1', 'B': 'phys_2'})
+        self.assertEqual(write_only, {'tmp': 'phys_0', 'final': 'phys_0'})
+        # `X` is read last at pass 1 (in place) and must not alias a *later* texture early.
+        in_place = R.allocate_resources([
+            {'outputs': {'color': 'X'}},
+            {'inputs': {'t': 'X'}, 'outputs': {'color': 'X'}},
+            {'outputs': {'color': 'Y'}},
+        ])
+        self.assertEqual(in_place, {'X': 'phys_0', 'Y': 'phys_0'})
 
     def test_corpus_self_tex_slot_matches_allocate_resources_directly(self):
-        """The compiled fixture's phys_1 comes from §1.2 itself, not a compiled-graph quirk."""
+        """The compiled fixture's slots come from §1.2 itself, not a compiled-graph quirk."""
         corpus = Path(__file__).resolve().parent / 'corpus' / '-7d-cA.dsl'
         passes = compile_graph(corpus.read_text(), self.registry)['passes']
         direct = R.allocate_resources(passes)
         self.assertEqual(direct['node_12__selfTex'], 'phys_1')
+        self.assertEqual(direct['node_14_out'], 'phys_1')
         self.assertEqual(direct, compile_graph(corpus.read_text(),
                                                self.registry)['allocations'])
 

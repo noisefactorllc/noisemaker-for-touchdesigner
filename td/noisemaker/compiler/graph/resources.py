@@ -3,7 +3,7 @@ Compiler/Lang/Resources.cs (shaders/src/runtime/resources.js, reference/04 §1).
 
 allocate_resources(passes) maps virtual pooled texIds -> physical slots "phys_N", the producer
 of RenderGraph.allocations. PARITY-CRITICAL (reference/04 §1.3): output allocation (insertion
-order of pass.outputs values) happens BEFORE input release (pass.inputs values) within a pass;
+order of pass.outputs values) happens BEFORE last-use release of inputs and outputs within a pass;
 the free-slot search picks the FIRST freeList entry with availableAfter < i; only 'global_' ids
 are excluded (infinite-lived). Fully deterministic, no float math.
 
@@ -105,10 +105,14 @@ def allocate_resources(passes):
                 allocations[tex_id] = 'phys_%d' % physical_count
                 physical_count += 1
 
-        # Release input last uses only (reference/04 §1.2 Step 2). Pass outputs are NOT
-        # released here: a slot becomes reusable only once a later pass stops reading it,
-        # which keeps a pass from writing a slot it still samples.
-        for tex_id in dict.fromkeys(aliases.get(t, t) for t in _textures(pass_, 'inputs')):
+        # Release every last use of the pass, inputs and outputs alike (canonical
+        # shaders/src/runtime/resources.js:230-245: `touched = inputs U outputs`). A texId is
+        # enqueued at most once per pass, even when it is read under several names; the slot
+        # only becomes reusable for a strictly later pass (`availableAfter < i`), so an
+        # in-place read+write never reuses its own slot at pass `i`.
+        touched = dict.fromkeys(aliases.get(t, t) for t in _textures(pass_, 'inputs'))
+        touched.update(dict.fromkeys(outputs))
+        for tex_id in touched:
             if tex_id in allocations and lifetime[tex_id][1] == i:
                 free_list.append([allocations[tex_id], i])
     return allocations
