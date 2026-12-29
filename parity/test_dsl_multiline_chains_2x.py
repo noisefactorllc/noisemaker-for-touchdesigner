@@ -63,16 +63,25 @@ def _strip_identity(value):
     return value
 
 
+def strip_locs(value):
+    """Deep copy with `loc` dropped: positions are asserted separately."""
+    if isinstance(value, dict):
+        return {k: strip_locs(v) for k, v in value.items() if k != 'loc'}
+    if isinstance(value, list):
+        return [strip_locs(v) for v in value]
+    return value
+
+
 class MultilineChainTests(unittest.TestCase):
-    def assert_same_chain(self, body):
-        single = parse_program(SINGLE)
+    def assert_same_chain(self, body, single=SINGLE):
+        single_ast = parse_program(single)
         multi = parse_program(body)
-        self.assertEqual(chain_shape(multi), chain_shape(single), body)
-        self.assertEqual(chain_shape(single),
+        self.assertEqual(chain_shape(multi), chain_shape(single_ast), body)
+        self.assertEqual(chain_shape(single_ast),
                          [[('Call', 'noise'), ('Call', 'blur'), ('Write', 'o0')]])
         self.assertEqual(multi['plans'][0]['write'],
                          {'type': 'OutputRef', 'name': 'o0'})
-        self.assertEqual(compiled(body), compiled(SINGLE))
+        self.assertEqual(compiled(body), compiled(single))
 
     def test_break_before_dot(self):
         self.assert_same_chain('noise(scaleX: 3)\n  .blur(radiusX: 2)\n  .write(o0)\n')
@@ -103,6 +112,58 @@ class MultilineChainTests(unittest.TestCase):
     def test_comment_after_dot_keeps_the_chain(self):
         self.assert_same_chain(
             'noise(scaleX: 3).\n  // after the dot\n  blur(radiusX: 2)\n  .write(o0)\n')
+
+    def test_canonical_leading_dot_spelling(self):
+        # The exact contract spelling: no args, dot at the head of each line.
+        self.assert_same_chain('noise()\n  .blur()\n  .write(o0)\n',
+                               single='noise().blur().write(o0)\n')
+
+    def test_canonical_trailing_dot_spelling(self):
+        self.assert_same_chain('noise().\n  blur().\n  write(o0)\n',
+                               single='noise().blur().write(o0)\n')
+
+    def test_line_and_block_comments_between_steps(self):
+        # Contract spelling: a line comment before one step and a block
+        # comment before the next must both leave one single chain.
+        body = ('noise()\n  // mid\n  .blur()\n  /* block */\n  .write(o0)\n')
+        self.assert_same_chain(body, single='noise().blur().write(o0)\n')
+        multi = parse_program(body)
+        self.assertEqual(multi['plans'][0]['chain'][1]['leadingComments'],
+                         ['// mid'])
+        self.assertEqual(multi['plans'][0]['chain'][2]['leadingComments'],
+                         ['/* block */'])
+
+    def test_block_comment_spanning_a_newline(self):
+        # A block comment that itself contains a newline sits between steps
+        # without ending the chain.
+        self.assert_same_chain(
+            'noise()\n/* first\n   second */\n  .blur()\n  .write(o0)\n',
+            single='noise().blur().write(o0)\n')
+
+    def test_multiline_args_plus_multiline_chain_is_ast_identical(self):
+        # Whole program AST (minus positions) equals the single-line AST,
+        # and the positions say where each element actually starts.
+        single = parse_program(SINGLE)
+        body = ('noise(\n  scaleX: 3\n)\n  .blur(\n    radiusX: 2\n  )\n'
+                '  .write(o0)\n')
+        multi = parse_program(body)
+        self.assertEqual(strip_locs(multi['plans']), strip_locs(single['plans']))
+        self.assertEqual([(n['type'], n['loc']['line'], n['loc']['col'])
+                          for n in multi['plans'][0]['chain']],
+                         [('Call', 2, 1), ('Call', 5, 4), ('Write', 8, 4)])
+
+    def test_multiline_args_and_chain_with_crlf(self):
+        # CRLF is whitespace to the 2.x lexer, so the same source in CRLF form
+        # parses to the same AST with the same per-element line numbers.
+        lf = ('noise(\n  scaleX: 3\n)\n  .blur(\n    radiusX: 2\n  )\n'
+              '  .write(o0)\n')
+        crlf = lf.replace('\n', '\r\n')
+        self.assertEqual(strip_locs(parse_program(crlf)['plans']),
+                         strip_locs(parse_program(lf)['plans']))
+        self.assertEqual([(n['type'], n['loc']['line'], n['loc']['col'])
+                          for n in parse_program(crlf)['plans'][0]['chain']],
+                         [('Call', 2, 1), ('Call', 5, 4), ('Write', 8, 4)])
+        self.assertEqual(compiled(crlf), compiled(lf))
 
     def test_crlf_and_tab_indentation_match_the_lf_spelling(self):
         self.assert_same_chain(
