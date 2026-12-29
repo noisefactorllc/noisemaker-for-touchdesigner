@@ -151,6 +151,30 @@ class Contracts2xTests(unittest.TestCase):
             self.assertEqual(li, out)
             self.assertEqual(uint_math.u32(li), u32_bits)
 
+    def test_uint_math_reduces_coordinates_modulo_two_to_the_32(self):
+        # GLSL converts an `int` cell (or any out-of-range literal) to `uint` by
+        # taking the low 32 bits: `uint(-1) == 4294967295u`. The Python helpers
+        # must reduce the same way, so negative, wrapped and >= 2**32 lattice
+        # coordinates hash identically to their unsigned representative.
+        self.assertEqual(uint_math.hash_uvec2(-1, 2), uint_math.hash_uvec2(4294967295, 2))
+        self.assertEqual(uint_math.hash_uvec2(2 ** 32, 7), uint_math.hash_uvec2(0, 7))
+        self.assertEqual(uint_math.hash_uvec3(-1, 5, -2), uint_math.hash_uvec3(4294967295, 5, 4294967294))
+        self.assertEqual(
+            uint_math.hash_uvec4(2 ** 32 + 3, -4, 0, 1),
+            uint_math.hash_uvec4(3, 4294967292, 0, 1),
+        )
+        self.assertEqual(uint_math.cell_hash2(-1, -1, 0), uint_math.cell_hash2(4294967295, 4294967295, 0))
+        self.assertEqual(uint_math.seed_u32(-1), uint_math.seed_u32(2 ** 32 - 1))
+        self.assertEqual(uint_math.hash_to_unorm(2 ** 32 + 8), uint_math.hash_to_unorm(8))
+
+        # lattice_i32 is floor-then-wrap into the signed range, so the i32
+        # boundaries stay fixed points and one step past them wraps.
+        self.assertEqual(uint_math.lattice_i32(2147483647.0), 2147483647)
+        self.assertEqual(uint_math.lattice_i32(-2147483648.0), -2147483648)
+        self.assertEqual(uint_math.lattice_i32(2147483648.0), -2147483648)
+        self.assertEqual(uint_math.lattice_i32(-2147483649.0), 2147483647)
+        self.assertEqual(uint_math.u32(uint_math.lattice_i32(-0.5)), 4294967295)
+
     def test_shader_includes_comment_aware_and_fail_closed(self):
         src = (
             '// #include "shared/nonexistent.glsl"\n'

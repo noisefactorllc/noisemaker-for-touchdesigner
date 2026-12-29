@@ -153,6 +153,27 @@ class DimensionEdgeCaseTests(unittest.TestCase):
         self.assertEqual(resolve_dimension(None, 256), 256)
         self.assertEqual(resolve_dimension('abc%', 256), 256)
 
+    def test_present_but_null_param_keeps_the_transform_not_the_spec_default(self):
+        # A null uniform is nullish, so it falls back to paramDefault *before*
+        # the transforms; `spec.default` is reserved for an ABSENT param
+        # (`uniforms[spec.param] === undefined`, reference/04 §9).
+        spec = {'param': 'n', 'paramDefault': 8, 'power': 2, 'default': 1024}
+        self.assertEqual(resolve_dimension(spec, 256, {'n': None}), 64)
+        self.assertEqual(resolve_dimension(spec, 256, {'n': 8}), 64)
+        self.assertEqual(resolve_dimension(spec, 256, {}), 1024)
+        self.assertEqual(resolve_dimension(spec, 256), 1024)
+
+        spec_mul = {'param': 'n', 'paramDefault': 16, 'multiply': 2, 'default': 7}
+        self.assertEqual(resolve_dimension(spec_mul, 256, {'n': None}), 32)
+        # 0 is not nullish, so it survives and the >=1 clamp applies to 0 * 2.
+        self.assertEqual(resolve_dimension(spec_mul, 256, {'n': 0}), 1)
+        self.assertEqual(resolve_dimension(spec_mul, 256, {}), 7)
+
+        # Without a transform the override never applies at all, null or absent.
+        plain = {'param': 'n', 'paramDefault': 8, 'default': 1024}
+        self.assertEqual(resolve_dimension(plain, 256, {'n': None}), 8)
+        self.assertEqual(resolve_dimension(plain, 256, {}), 8)
+
     def test_is_dynamic_dimension_only_treats_numbers_as_fixed(self):
         self.assertFalse(is_dynamic_dimension(64))
         self.assertFalse(is_dynamic_dimension(0.5))

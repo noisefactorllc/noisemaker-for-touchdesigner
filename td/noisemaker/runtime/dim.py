@@ -174,7 +174,11 @@ def resolve_dimension(spec, screen_size, uniforms=None):
                 value = _js_number(value) * _js_number(spec['multiply'])
             if spec.get('power') is not None:
                 value = _js_pow(value, spec['power'])
-            if has_transform and uniforms.get(param) is None and spec.get('default') is not None:
+            # `spec.default` overrides the transformed value only when the param
+            # is ABSENT (`=== undefined`), not when it is present-but-null: the
+            # reference tests `uniforms[spec.param] === undefined`, and null is
+            # already consumed by the `??` lookup above, not by this override.
+            if has_transform and param not in uniforms and spec.get('default') is not None:
                 value = spec['default']
             # Func wrappers and other nonnumeric authored values are not
             # evaluated by the runtime. Use the texture spec's existing
