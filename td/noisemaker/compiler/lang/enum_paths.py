@@ -3,10 +3,25 @@
 numeric-enum resolution.
 """
 
+import math
+
+
+def _js_number_string(v):
+    """JS String(number): integer-valued doubles print without '.0' (`5.0` -> '5')."""
+    if isinstance(v, float):
+        if math.isnan(v):
+            return 'NaN'
+        if math.isinf(v):
+            return '-Infinity' if v < 0 else 'Infinity'
+        if v.is_integer():
+            return str(int(v))
+        return repr(v)
+    return str(v)
+
 
 def normalize_member_path(value):
-    """List -> non-empty string segments; string -> split on '.', trim, drop empties; else None.
-    (Mirrors the two C# overloads in one Python function.)"""
+    """List -> non-empty string segments; string -> split on '.', trim, drop empties;
+    number -> [String(n)]; else None. (Mirrors the C# overloads in one Python function.)"""
     if value is None:
         return None
     if isinstance(value, (list, tuple)):
@@ -18,6 +33,8 @@ def normalize_member_path(value):
         parts = [seg.strip() for seg in value.split('.')]
         parts = [p for p in parts if p]
         return parts if parts else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [_js_number_string(value)]
     return None
 
 
