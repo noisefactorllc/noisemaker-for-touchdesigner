@@ -88,6 +88,34 @@ class IfElifElseTest(unittest.TestCase):
         self.assertNotIn('leadingComments', plans[0])
         self.assertEqual(['/*c*/'], plans[1]['leadingComments'])
 
+    def test_comments_before_each_branch_brace_attach_to_the_branch(self):
+        body = ('if (1) /*a*/ { break } elif (0) /*b*/ { continue } '
+                'else /*c*/ { return }\n')
+        node = parse_source(body)['plans'][0]
+        self.assertEqual(['Break'], [s['type'] for s in node['then']])
+        self.assertEqual(['/*a*/'], node['then'][0]['leadingComments'])
+        self.assertEqual('Continue', node['elif'][0]['then'][0]['type'])
+        self.assertEqual(['/*b*/'], node['elif'][0]['then'][0]['leadingComments'])
+        self.assertEqual('Return', node['else'][0]['type'])
+        self.assertEqual(['/*c*/'], node['else'][0]['leadingComments'])
+
+    def test_line_comments_before_each_branch_brace_attach_to_the_branch(self):
+        body = 'if (1) //a\n{ break } elif (0) //b\n{ continue } else //c\n{ return }\n'
+        node = parse_source(body)['plans'][0]
+        self.assertEqual(['//a'], node['then'][0]['leadingComments'])
+        self.assertEqual(['//b'], node['elif'][0]['then'][0]['leadingComments'])
+        self.assertEqual(['//c'], node['else'][0]['leadingComments'])
+
+    def test_branch_brace_comment_stays_apart_from_trailing_comments(self):
+        node = parse_source('if (1) { /*a*/ break /*t*/ }\n')['plans'][0]
+        self.assertEqual(['/*a*/'], node['then'][0]['leadingComments'])
+        self.assertEqual(['/*t*/'], node['then'].trailingComments)
+
+    def test_missing_brace_after_a_branch_comment_reports_at_the_next_token(self):
+        self.assertEqual(('P001', 2, 14), parse_error('if (1) /*a*/ break\n'))
+        self.assertEqual("Expect '{' at line 2 col 14",
+                         self._message('if (1) /*a*/ break\n'))
+
     def test_missing_paren_reports_at_the_value(self):
         self.assertEqual(('P001', 2, 4), parse_error('if 1 { noise().write(o0) }'))
         self.assertEqual("Expect '(' at line 2 col 4",

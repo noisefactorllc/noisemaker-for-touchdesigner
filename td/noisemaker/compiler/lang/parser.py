@@ -441,12 +441,18 @@ class _Parser:
 
     # --- statements (reference/01 §3.3) ---------------------------------
 
-    def _parse_block(self):
+    def _parse_block(self, skip_comments=False):
+        # A branch brace may follow a comment: `if (1) /*a*/ { break }`. The
+        # comment is retained on the block and attaches to its first statement
+        # (or to trailingComments when the block is empty), exactly as it would
+        # if it sat just inside the brace.
+        pending = self._collect_comments() if skip_comments else []
         self._expect(T.LBRACE, "Expect '{'")
         body = _Block()
         while True:
             # Comments attach to the next statement, as at top level
-            leading_comments = self._collect_comments()
+            leading_comments = pending + self._collect_comments()
+            pending = []
             if self._peek().type == T.RBRACE:
                 # Comments before '}' have no statement. Keep them on the block.
                 if leading_comments:
@@ -543,7 +549,7 @@ class _Parser:
         if tt == T.IF:
             self._advance()
             condition = self._parse_condition()
-            then = self._parse_block()
+            then = self._parse_block(skip_comments=True)
             elif_ = []
             while True:
                 saved = self._current
@@ -553,14 +559,14 @@ class _Parser:
                     break
                 self._advance()
                 ec = self._parse_condition()
-                body = self._parse_block()
+                body = self._parse_block(skip_comments=True)
                 elif_.append({'condition': ec, 'then': body})
             else_branch = None
             saved = self._current
             self._collect_comments()
             if self._peek().type == T.ELSE:
                 self._advance()
-                else_branch = self._parse_block()
+                else_branch = self._parse_block(skip_comments=True)
             else:
                 self._current = saved
             return {'type': K.IfStmt, 'condition': condition, 'then': then,
