@@ -789,6 +789,9 @@ class _Validator:
     # --- vars / symbols (reference/02 §3) -------------------------------
 
     def _declare_var(self, v):
+        # Carried on the parser's non-enumerable `position` field, so it has to
+        # be read off the original node before the clone drops it.
+        value_position = getattr(v.get('expr'), 'position', None)
         cloned_expr = _json_clone(v['expr'])
         name = v['name']
         expr = self._substitute(cloned_expr, [name])
@@ -810,7 +813,14 @@ class _Validator:
             expr = resolved
         self._mark_let_ids(expr)
         if expr is None or (expr.get('type') == K.Ident and expr['name'] in ('null', 'undefined')):
-            self._push_diag("S004", v)
+            # Location follows the value token (the null/undefined literal),
+            # matching the 2.x reference contract: node.loc is the assigned
+            # expression's own position, not the 'let' keyword.
+            diag_node = {'type': K.VarAssign, 'name': name}
+            if isinstance(value_position, dict):
+                diag_node['loc'] = {'line': value_position.get('line'),
+                                    'column': value_position.get('column')}
+            self._push_diag("S004", diag_node)
             return
         if (expr.get('type') == K.Ident and expr['name'] not in self._symbols
                 and expr['name'] not in _STATE_VALUES
