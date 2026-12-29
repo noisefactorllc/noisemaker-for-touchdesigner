@@ -69,10 +69,11 @@ _PALETTES = [
 
 def expand_vectors(index):
     """Five expanded vec3 uniforms (insertion-ordered) or None when out of range [1,55]."""
-    idx = int(index)
-    if idx <= 0 or idx > 55:
+    # Guard the raw index (reference/03 §7: `index <= 0 || index > 55`), not its
+    # truncation, so 55.9 is rejected instead of folding into entry 55.
+    if index < 1 or index > 55:
         return None
-    amp, freq, offset, phase, _mode = _PALETTES[idx - 1]
+    amp, freq, offset, phase, _mode = _PALETTES[int(index) - 1]
     return [
         ('paletteOffset', list(offset)),
         ('paletteAmp', list(amp)),
@@ -82,7 +83,7 @@ def expand_vectors(index):
 
 
 def expand_mode(index):
-    idx = int(index)
-    if idx <= 0 or idx > 55:
+    # Same raw-index guard as expand_vectors so both functions accept exactly [1,55].
+    if index < 1 or index > 55:
         return None
-    return _PALETTES[idx - 1][4]
+    return _PALETTES[int(index) - 1][4]
