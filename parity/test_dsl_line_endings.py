@@ -155,26 +155,37 @@ class DiagnosticLocationTests(unittest.TestCase):
 
 
 class EscapedLineBreakTests(unittest.TestCase):
-    def test_backslash_crlf_does_not_continue_a_single_quoted_string(self):
-        # The escape consumes CR, then the LF terminates the literal: CR is not
-        # a line break the string rule honours. The diagnosed line is the
-        # physical line 1 in both spellings only for LF; CRLF raises at 1:9.
+    def test_backslash_crlf_continues_a_single_quoted_string(self):
+        # `\`+CRLF is one escaped line break (three characters consumed), so the
+        # line advances once and `+ 1` follows on line 2, `z` on line 3.
+        self.assertEqual(positions('let s = "x\\\r\ny" + 1\nz'), [
+            ('LET', 'let', 1, 1),
+            ('IDENT', 's', 1, 5),
+            ('EQUAL', '=', 1, 7),
+            ('STRING', 'x\\\r\ny', 1, 9),
+            ('PLUS', '+', 2, 4),
+            ('NUMBER', '1', 2, 6),
+            ('IDENT', 'z', 3, 1),
+            ('EOF', '', 3, 2),
+        ])
+
+    def test_bare_cr_terminates_a_single_quoted_string(self):
         with self.assertRaises(DslSyntaxError) as caught:
-            lex('let s = "x\\\r\ny"\nz')
+            lex('let s = "x\ry"\nz')
         self.assertEqual((caught.exception.line, caught.exception.col), (1, 9))
 
     def test_backslash_lf_continuation_keeps_the_next_token_on_its_line(self):
         # A supported continuation must not corrupt the following positions:
-        # `+ 1` stays on line 1 and `z` opens line 2.
+        # the escaped LF advances the line once, so `+ 1` is on line 2.
         self.assertEqual(positions('let s = "x\\\ny" + 1\nz'), [
             ('LET', 'let', 1, 1),
             ('IDENT', 's', 1, 5),
             ('EQUAL', '=', 1, 7),
             ('STRING', 'x\\\ny', 1, 9),
-            ('PLUS', '+', 1, 16),
-            ('NUMBER', '1', 1, 18),
-            ('IDENT', 'z', 2, 1),
-            ('EOF', '', 2, 2),
+            ('PLUS', '+', 2, 4),
+            ('NUMBER', '1', 2, 6),
+            ('IDENT', 'z', 3, 1),
+            ('EOF', '', 3, 2),
         ])
 
     def test_triple_quoted_string_tracks_lf_and_crlf_alike(self):

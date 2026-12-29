@@ -415,20 +415,37 @@ def lex(src):
             i = j + 3
             continue
 
-        # 16. single/double quoted string (escapes consume 2 chars, NOT decoded)
+        # 16. single/double quoted string (escapes consume 2 chars, NOT decoded).
+        # An escaped line break keeps the literal open: `\` + LF, and `\` + CRLF
+        # (all three characters, since CRLF is one line break). A bare LF or CR
+        # before the closing quote is L002.
         if ch == '"' or ch == "'":
             quote = ch
             j = i + 1
-            while j < n and src[j] != quote and src[j] != '\n':
-                if src[j] == '\\' and j + 1 < n:
-                    j += 2
+            while j < n and src[j] != quote and src[j] != '\n' and src[j] != '\r':
+                if src[j] == '\\':
+                    if at(j + 1) == '\r' and at(j + 2) == '\n':
+                        j += 3
+                    elif j + 1 < n:
+                        j += 2
+                    else:
+                        j += 1          # trailing backslash at EOF: consume it
                 else:
                     j += 1
             if j >= n or src[j] == '\n':
                 fail('L002', f"Unterminated string literal at line {line} col {col}", i, j)
+            if src[j] == '\r':
+                # A bare CR is the break, so the span stops before a following LF.
+                fail('L002', f"Unterminated string literal at line {line} col {col}", i, j)
             content = src[i + 1:j]
             tokens.append(Token(T.STRING, content, start_line, start_col))
-            col += len(src[i:j + 1].encode("utf-16-le")) // 2
+            # An escaped line break advances the logical line (LF, or the LF of
+            # CRLF); the col is the UTF-16 length of the last line, plus the
+            # closing quote and opening quote/delimiter handoff.
+            col = (len(content.rsplit('\n', 1)[-1].encode("utf-16-le")) // 2 + 2
+                   if '\n' in content
+                   else col + len(src[i:j + 1].encode("utf-16-le")) // 2)
+            line += content.count('\n')
             i = j + 1
             continue
 

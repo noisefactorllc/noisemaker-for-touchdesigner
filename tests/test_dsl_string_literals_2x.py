@@ -14,8 +14,9 @@ shaders/src/lang/lexer.js string rules):
     unterminated one raises L002 "Unterminated triple-quoted string" at the
     opening quote with a span to EOF.
 
-A ``\\`` before CRLF consumes only the CR; the LF that follows is unescaped and
-rule 16 throws, so that spelling is pinned as L002 rather than a continuation.
+A ``\\`` before CRLF consumes all three characters as one escaped line break, so
+the literal continues; a bare (unescaped) ``\\r`` terminates it exactly like a
+bare LF.
 
 Non-vacuity: each expectation carries the exact lexeme, line/col, or
 line/col/span, so a lexer that decodes escapes (``\\n`` -> LF), lets an escaped
@@ -106,25 +107,32 @@ class EscapedQuoteTests(unittest.TestCase):
 
 class ContinuationTests(unittest.TestCase):
     def test_escaped_lf_continues_the_literal_on_the_next_line(self):
-        # The LF is escaped, so `+` and `1` stay on line 1 and `z` opens line 2.
+        # The LF is escaped, so the literal stays open but the logical line
+        # advances: `+` and `1` are on line 2 and `z` opens line 3.
         self.assertEqual(tokens('let s = "x\\\ny" + 1\nz'), [
             ('LET', 'let', 1, 1),
             ('IDENT', 's', 1, 5),
             ('EQUAL', '=', 1, 7),
             ('STRING', 'x\\\ny', 1, 9),
-            ('PLUS', '+', 1, 16),
-            ('NUMBER', '1', 1, 18),
-            ('IDENT', 'z', 2, 1),
-            ('EOF', '', 2, 2),
+            ('PLUS', '+', 2, 4),
+            ('NUMBER', '1', 2, 6),
+            ('IDENT', 'z', 3, 1),
+            ('EOF', '', 3, 2),
         ])
 
-    def test_escaped_crlf_consumes_only_the_cr_and_the_lf_terminates(self):
-        # The backslash escapes `\r`; rule 16 then meets a bare LF -> L002.
-        err = error('let s = "x\\\r\ny" + 1\nz')
-        self.assertIn('Unterminated string literal', err.message)
-        self.assertEqual((err.line, err.col), (1, 9))
-        self.assertEqual(err.diagnostic['code'], 'L002')
-        self.assertEqual(err.diagnostic['span'], {'start': 8, 'end': 12})
+    def test_escaped_crlf_continues_the_literal(self):
+        # `\` + CRLF is one escaped line break, so the following positions match
+        # the LF spelling line for line.
+        self.assertEqual(tokens('let s = "x\\\r\ny" + 1\nz'), [
+            ('LET', 'let', 1, 1),
+            ('IDENT', 's', 1, 5),
+            ('EQUAL', '=', 1, 7),
+            ('STRING', 'x\\\r\ny', 1, 9),
+            ('PLUS', '+', 2, 4),
+            ('NUMBER', '1', 2, 6),
+            ('IDENT', 'z', 3, 1),
+            ('EOF', '', 3, 2),
+        ])
 
     def test_escaped_lone_cr_is_content_not_a_line_break(self):
         self.assertEqual(tokens('"x\\\ry" + 1\nz'), [
@@ -134,6 +142,13 @@ class ContinuationTests(unittest.TestCase):
             ('IDENT', 'z', 2, 1),
             ('EOF', '', 2, 2),
         ])
+
+    def test_bare_cr_terminates_the_literal(self):
+        err = error('let s = "x\ry"\nz')
+        self.assertIn('Unterminated string literal', err.message)
+        self.assertEqual((err.line, err.col), (1, 9))
+        self.assertEqual(err.diagnostic['code'], 'L002')
+        self.assertEqual(err.diagnostic['span'], {'start': 8, 'end': 10})
 
 
 class TripleQuotedTests(unittest.TestCase):
@@ -215,8 +230,9 @@ class UnterminatedStringTests(unittest.TestCase):
         self.assertL002('\tlet s = "abc\n', 1, 10, (9, 13))
 
     def test_crlf_source_reports_the_line_after_the_lf(self):
-        # The CR is skipped as whitespace; L002 lands on line 2, col 9.
-        self.assertL002('search synth\r\nlet s = "abc\r\n', 2, 9, (22, 27))
+        # The CR is skipped as whitespace; L002 lands on line 2, col 9. The bare
+        # CR ends the span, so its offset is excluded just like the LF case.
+        self.assertL002('search synth\r\nlet s = "abc\r\n', 2, 9, (22, 26))
 
     def test_unterminated_literal_after_a_multiline_block_comment(self):
         self.assertL002('/*\n*/"abc\n', 2, 3, (5, 9))

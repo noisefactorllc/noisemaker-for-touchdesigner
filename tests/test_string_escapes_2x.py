@@ -89,8 +89,9 @@ class EscapedQuoteTests(unittest.TestCase):
         ])
 
     def test_backslash_lf_continuation_keeps_following_positions(self):
-        # Supported continuation: the newline is escaped, so `+ 1` stays on
-        # line 1 and `z` opens line 2.
+        # Supported continuation: the newline is escaped so the literal stays
+        # open, but the logical line advances once: `+ 1` sits on line 2 and
+        # `z` opens line 3.
         self.assertEqual(tokens('let s = "x\\\ny" + 1\nz')[:4], [
             ('LET', 'let', 1, 1),
             ('IDENT', 's', 1, 5),
@@ -98,10 +99,10 @@ class EscapedQuoteTests(unittest.TestCase):
             ('STRING', 'x\\\ny', 1, 9),
         ])
         self.assertEqual(tokens('let s = "x\\\ny" + 1\nz')[4:], [
-            ('PLUS', '+', 1, 16),
-            ('NUMBER', '1', 1, 18),
-            ('IDENT', 'z', 2, 1),
-            ('EOF', '', 2, 2),
+            ('PLUS', '+', 2, 4),
+            ('NUMBER', '1', 2, 6),
+            ('IDENT', 'z', 3, 1),
+            ('EOF', '', 3, 2),
         ])
 
 
@@ -171,7 +172,7 @@ class UnterminatedStringTests(unittest.TestCase):
 
     def test_tab_and_crlf_do_not_shift_the_reported_column(self):
         self.assertL002('search synth\n\tlet s = "abc\n', 2, 10, (22, 26))
-        self.assertL002('search synth\r\nlet s = "abc\r\n', 2, 9, (22, 27))
+        self.assertL002('search synth\r\nlet s = "abc\r\n', 2, 9, (22, 26))
 
     def test_unterminated_literal_after_a_multiline_block_comment(self):
         self.assertL002('/*\n*/"abc\n', 2, 3, (5, 9))
