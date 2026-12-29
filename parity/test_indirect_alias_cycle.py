@@ -62,6 +62,78 @@ class IndirectAliasCycleTest(unittest.TestCase):
         self.assertEqual([96], _seed(self._compile(body), 'noise'))
         self.assertEqual([8], _seed(self._compile('let a = noise\nlet b = a\nb()'), 'noise'))
 
+    def test_a_three_hop_alias_cycle_starts_at_the_reentry(self):
+        # `a -> b -> noise` closes on `noise` itself, so the reported cycle
+        # begins there; the hop that merely relays the alias is not repeated.
+        body = 'let a = noise\nlet b = a\nlet noise = b\nnoise()'
+        with self.assertRaises(CompileError) as raised:
+            self._compile(body)
+        errors = [d for d in raised.exception.diagnostics if d['severity'] == 'error']
+        self.assertEqual(['S001'], [d['code'] for d in errors])
+        self.assertEqual('Automation cycle detected: noise -> b -> noise',
+                         errors[0]['message'])
+        self.assertEqual('noise', errors[0]['identifier'])
+
+    def test_two_independent_alias_cycles_are_each_reported_once(self):
+        body = ('let a = noise\nlet noise = a\n'
+                'let b = solid\nlet solid = b\nnoise()')
+        with self.assertRaises(CompileError) as raised:
+            self._compile(body)
+        errors = [d for d in raised.exception.diagnostics if d['severity'] == 'error']
+        self.assertEqual(2, len(errors))
+        self.assertEqual(['S001', 'S001'], [d['code'] for d in errors])
+        self.assertEqual({'Automation cycle detected: noise -> a -> noise',
+                          'Automation cycle detected: solid -> b -> solid'},
+                         {d['message'] for d in errors})
+        self.assertEqual({'noise', 'solid'}, {d['identifier'] for d in errors})
+
+    def test_a_self_reference_in_an_uncalled_argument_is_still_a_cycle(self):
+        # Substitution happens at the `let`, so an argument that re-reads the
+        # name being declared cycles even though no statement ever calls `a`.
+        for starter in ('noise()', 'solid()'):
+            with self.subTest(starter=starter):
+                with self.assertRaises(CompileError) as raised:
+                    self._compile('let a = noise(seed: a)\n' + starter)
+                errors = [d for d in raised.exception.diagnostics
+                          if d['severity'] == 'error']
+                self.assertEqual(['S001'], [d['code'] for d in errors])
+                self.assertEqual('Automation cycle detected: a -> a',
+                                 errors[0]['message'])
+                self.assertEqual('a', errors[0]['identifier'])
+
+    def test_a_solid_alias_cycle_names_solid_not_noise(self):
+        with self.assertRaises(CompileError) as raised:
+            self._compile('let a = solid\nlet solid = a\nnoise()')
+        errors = [d for d in raised.exception.diagnostics if d['severity'] == 'error']
+        self.assertEqual('Automation cycle detected: solid -> a -> solid',
+                         errors[0]['message'])
+        self.assertEqual('solid', errors[0]['identifier'])
+
+    def test_a_cycle_entered_through_a_saved_call_argument_names_the_reentry(self):
+        # The saved call `a` carries an argument that reads `b`, and `b` is the
+        # let that inlines `a` again. Substitution starts at `b`, so the cycle
+        # is reported as `b -> a -> b` rather than closing on the effect name.
+        body = 'let a = noise(seed: b)\nlet b = a\nnoise()'
+        with self.assertRaises(CompileError) as raised:
+            self._compile(body)
+        errors = [d for d in raised.exception.diagnostics if d['severity'] == 'error']
+        self.assertEqual(['S001'], [d['code'] for d in errors])
+        self.assertEqual('Automation cycle detected: b -> a -> b', errors[0]['message'])
+        self.assertEqual('b', errors[0]['identifier'])
+
+    def test_a_name_bound_to_itself_cycles_without_any_effect_alias(self):
+        # No effect is named on either side: the symbol table alone re-enters.
+        for starter in ('noise()', 'solid()'):
+            with self.subTest(starter=starter):
+                with self.assertRaises(CompileError) as raised:
+                    self._compile('let a = a\n' + starter)
+                errors = [d for d in raised.exception.diagnostics
+                          if d['severity'] == 'error']
+                self.assertEqual(['S001'], [d['code'] for d in errors])
+                self.assertEqual('Automation cycle detected: a -> a',
+                                 errors[0]['message'])
+                self.assertEqual('a', errors[0]['identifier'])
+
     def test_a_bare_effect_alias_binds_arguments_like_the_effect(self):
         alias = self._compile('let q = scroll\nnoise().q(y: 1, 1, 1, 0)',
                               head='search synth, filter\nseed 7\n')

@@ -130,6 +130,88 @@ class DirectTextureRebindTests(unittest.TestCase):
                 )
                 self.assertEqual(producer['uniforms'].get('seed'), 32)
 
+    def test_rebound_alias_copied_after_rebind_keeps_saved_draw(self):
+        # `e = c` copies the *saved call*, so the copy still names the original
+        # element even though `a` was rebound to a bare `noise` first.
+        _, _, producer = self.blend_producer(
+            SAVED + 'let e = c\n'
+            'solid().blendMode(blendTex: e).write(o0)\n'
+        )
+        self.assertEqual(producer['func'], 'noise')
+        self.assertEqual(producer['uniforms'].get('seed'), 32)
+
+    def test_rebinding_through_a_two_hop_alias_of_solid_rebinds_like_the_bare_name(self):
+        # `let a = s` where `let s = solid`: the second hop resolves to the bare
+        # effect, so `c` follows it exactly as it follows `let a = solid`.
+        hop = _compile(SAVED + 'let s = solid\nlet a = s\n'
+                       'noise().blendMode(blendTex: c).write(o0)\n', self.registry)[1]
+        bare = _compile(SAVED + 'let a = solid\n'
+                        'noise().blendMode(blendTex: c).write(o0)\n', self.registry)[1]
+        for passes in (hop, bare):
+            blend, edge = _blend_edge(passes)
+            producer = _edge_pass(passes, edge)
+            self.assertEqual('solid', producer['func'])
+            self.assertEqual(61, producer['uniforms'].get('seed'))
+            self.assertNotEqual(blend['inputs']['inputTex'], edge)
+            # The saved noise element is dropped along with the rebinding: no
+            # pass keeps the seed of the element the call was saved from.
+            self.assertEqual([], [p for p in passes
+                                  if p['func'] == 'noise'
+                                  and p['uniforms'].get('seed') == 32])
+
+    def test_rebinding_through_an_alias_of_noise_keeps_the_saved_element(self):
+        # A one-hop alias (`let n = noise`) hands the call site the effect's
+        # name, which is not the multi-step chain it was saved from, so the
+        # saved element still feeds the blend (seed 32) rather than the reuse.
+        passes, blend, producer = self.blend_producer(
+            SAVED + 'let n = noise\nlet a = n\n'
+            'noise().blendMode(blendTex: c()).write(o0)\n'
+        )
+        self.assert_saved_draw(passes, blend, producer)
+
+    def test_saved_call_passed_positionally_follows_the_rebind(self):
+        # blendMode's first positional is blendTex, so `blendMode(c)` must
+        # rebind the same way the keyword form does.
+        forms = [_compile(SAVED + 'let a = solid\nnoise().blendMode(c).write(o0)\n',
+                          self.registry)[1],
+                 _compile(SAVED + 'let a = solid\n'
+                          'noise().blendMode(blendTex: c).write(o0)\n',
+                          self.registry)[1]]
+        for passes in forms:
+            blend, edge = _blend_edge(passes)
+            producer = _edge_pass(passes, edge)
+            self.assertEqual('solid', producer['func'])
+            self.assertEqual(61, producer['uniforms'].get('seed'))
+            self.assertEqual(edge, producer['outputs']['color'])
+            self.assertNotEqual(blend['inputs']['inputTex'], edge)
+
+    def test_rebinding_twice_does_not_disturb_the_saved_draw(self):
+        _, _, producer = self.blend_producer(
+            SAVED + 'let a = noise\n'
+            'solid().blendMode(blendTex: c).write(o0)\n'
+        )
+        self.assertEqual(producer['func'], 'noise')
+        self.assertEqual(producer['uniforms'].get('seed'), 32)
+
+    def test_rebound_alias_to_bare_solid_rebinds_the_saved_call(self):
+        # `c` was written `a()` while `a` held a multi-step chain, so the
+        # symbol stores the unresolved call and follows `a`'s later binding:
+        # after `let a = solid` the blendTex edge is the solid, not the noise.
+        _, passes = _compile(
+            'let a = noise().noise()\n'
+            'let c = a()\n'
+            'let a = solid\n'
+            'noise().blendMode(blendTex: c).write(o0)\n',
+            self.registry,
+        )
+        blend, edge = _blend_edge(passes)
+        producer = _edge_pass(passes, edge)
+        self.assertIsNot(producer, blend)
+        self.assertEqual(producer['func'], 'solid')
+        self.assertEqual(producer['effectKey'], 'synth.solid')
+        self.assertEqual(len([p for p in passes if p['func'] == 'noise']), 1)
+        self.assertNotEqual(blend['inputs']['inputTex'], edge)
+
     def test_ordinary_call_still_resolves(self):
         # `c` holds a plain noise; both forms must wire c's own draw, not the
         # statement's outer noise.
