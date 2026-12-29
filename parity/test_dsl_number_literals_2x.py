@@ -75,7 +75,8 @@ def parse_error(src):
 
 class AcceptedLiteralTests(unittest.TestCase):
     def test_integer_and_decimal_forms(self):
-        cases = {'12': 12.0, '0.5': 0.5, '.5': 0.5, '5.0': 5.0, '0': 0.0}
+        cases = {'12': 12.0, '0.5': 0.5, '.5': 0.5, '.25': 0.25,
+                 '12.34': 12.34, '5.0': 5.0, '0': 0.0}
         for lexeme, expected in cases.items():
             with self.subTest(lexeme=lexeme):
                 self.assertEqual(numbers(lexeme), [lexeme])
@@ -118,6 +119,13 @@ class TrailingDotAndChainTests(unittest.TestCase):
             ('DOT', '.', 1, 2),
             ('EOF', '', 1, 3),
         ])
+
+    def test_trailing_dot_literal_is_not_a_valid_expression(self):
+        # `12.` is NUMBER + DOT (canonical: digit required after `.`), so in
+        # expression position the dangling DOT is a positioned parser error.
+        err = parse_error('search synth\nlet a = 12.\n')
+        self.assertEqual(err.diagnostic['code'], 'P001')
+        self.assertEqual((err.line, err.col), (2, 11))
 
     def test_member_chain_after_an_integer(self):
         self.assertEqual(tokens('1.foo'), [
