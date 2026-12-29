@@ -980,19 +980,25 @@ class _Parser:
         kwargs = {}
         keyword = False
         positional = False
+        # parseCall collects comments before/after ':' and ',', and before ')'
+        # (canonical parser.js), so an inline `/*...*/` never blocks the list.
+        self._skip_comments()
         if self._peek().type != T.RPAREN:
             while True:
-                if self._peek().type == T.IDENT and self._kw_colon(self._current + 1):
+                if self._kwarg_head_at(self._current) is not None:
                     keyword = True
                     self._parse_kwarg(kwargs)
                 else:
                     positional = True
                     args.append(self._parse_arg())
+                self._skip_comments()
                 if self._peek().type != T.COMMA:
                     break
                 self._advance()
+                self._skip_comments()
                 if self._peek().type == T.RPAREN:
                     break
+        self._skip_comments()
         self._expect(T.RPAREN, "Expect ')'")
 
         call = {'type': K.Call, 'name': name_token.lexeme, 'args': args,
@@ -1056,7 +1062,9 @@ class _Parser:
 
     def _parse_kwarg(self, obj):
         key = self._expect(T.IDENT, "Expected identifier").lexeme
+        self._skip_comments()
         self._expect(T.COLON, "Expect ':'")
+        self._skip_comments()
         if self._peek().type not in _EXPR_START:
             t = self._peek()
             raise self._parser_error_at("P001", "Expected expression after '='", t)

@@ -16,10 +16,12 @@ Pins the canonical Noisemaker 2.x contract (reference/01 §1.4 rules 2-3, §2,
      `*/` with no opener is not a comment; it stays `*` `/` and fails
      deterministically in the parser.
 
-Positions the grammar reads with no separator allowed at all (namespace after
-`search`, `IDENT EQUAL`, `IDENT ':'`) have no `collectComments()` call in the
+Positions the grammar reads with no separator allowed at all (the namespace
+after `search`, `IDENT EQUAL`) have no `collectComments()` call in the
 reference, so the comment form is pinned as rejected with the exact canonical
-code and position rather than silently accepted.
+code and position rather than silently accepted. Inside a call argument list
+the canonical `parseCall`/`parseKwarg` do collect comments around `:` and `,`,
+so `noise(scaleX/*c*/: 2)` and `noise(scaleX:/*c*/2)` parse to `scaleX: 2`.
 """
 
 import json
@@ -34,6 +36,7 @@ from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
 from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
+from noisemaker.compiler.lang.parser import parse  # noqa: E402
 
 C = '/*c*/'
 HEAD = 'search synth\n'
@@ -210,13 +213,19 @@ class NoSeparatorSlotTests(unittest.TestCase):
         self.assertRejects(HEAD + 'let a =' + C + '1\n',
                            'P001', "Expected expression after '='", 2, 8)
 
-    def test_keyword_argument_head(self):
-        self.assertRejects(HEAD + 'noise(scaleX' + C + ': 2).write(o0)\n',
-                           'P002', "Expect ')'", 2, 13)
+    def assert_kwarg_is(self, src, expected):
+        ast = parse(lex(HEAD + src), self.registry)
+        node = ast['plans'][0]['chain'][0]
+        self.assertEqual({k: v.get('value') for k, v in node['kwargs'].items()},
+                         expected)
 
-    def test_keyword_argument_value(self):
-        self.assertRejects(HEAD + 'noise(scaleX:' + C + '2).write(o0)\n',
-                           'P001', "Expected expression after '='", 2, 14)
+    def test_keyword_argument_head_collects_comments(self):
+        # parseCall's kwarg head skips COMMENT before ':'.
+        self.assert_kwarg_is('noise(scaleX' + C + ': 2).write(o0)\n', {'scaleX': 2.0})
+
+    def test_keyword_argument_value_collects_comments(self):
+        # parseKwarg skips COMMENT after ':' before the value expression.
+        self.assert_kwarg_is('noise(scaleX:' + C + '2).write(o0)\n', {'scaleX': 2.0})
 
 
 if __name__ == '__main__':

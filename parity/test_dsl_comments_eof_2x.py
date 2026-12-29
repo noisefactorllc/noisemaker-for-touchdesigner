@@ -36,6 +36,7 @@ stream minus the COMMENT token; the EOF cases assert literal ending
 lexemes/positions that change if the final token is dropped.
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -47,6 +48,9 @@ from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
 from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
+from noisemaker.compiler.lang.parser import parse  # noqa: E402
+
+REGISTRY = EffectRegistry.load_from_directory()
 
 
 def tokens(src):
@@ -160,43 +164,55 @@ class ArgListCommentTests(unittest.TestCase):
             self.assertTrue(compile_graph(src, registry)['passes'])
 
 
-class ArgListCommentRejectionTests(unittest.TestCase):
-    """Parser parity: canonical parseCall has no collectComments() (§4.2)."""
+class ArgListCommentAcceptanceTests(unittest.TestCase):
+    """Parser parity: canonical parseCall collects comments (§4.2).
 
-    def assert_rejects(self, src, code, line, col):
-        with self.assertRaises(DslSyntaxError) as caught:
-            compile_graph(HEAD + src, EffectRegistry.load_from_directory())
-        error = caught.exception
-        self.assertEqual(error.diagnostic['code'], code)
-        self.assertEqual(error.diagnostic['stage'], 'parser')
-        self.assertEqual((error.line, error.col), (line, col))
-        self.assertIn('at line %d col %d' % (line, col), str(error))
-        return str(error)
+    The canonical parser skips COMMENT tokens before/after `:`, before/after
+    `,` and before `)`, so a comment inside `(...)` is transparent: the
+    argument list parses to the same values as the whitespace spelling.
+    """
 
-    def test_comment_between_positional_args_is_unexpected_token(self):
-        self.assert_rejects('noise(0.5, // mid\n  2).write(o0)\n', 'P001', 2, 12)
+    def call_of(self, src):
+        ast = parse(lex(HEAD + src), REGISTRY)
+        return ast['plans'][0]['chain'][0]
 
-    def test_comment_before_closing_paren_fails_expect_rparen(self):
-        # P002 (not P001): the arg list is complete, only `)` is blocked, so the
-        # failure must be the missing-`)` diagnostic at the COMMENT column.
-        msg = self.assert_rejects('noise(0.5 // tail\n).write(o0)\n', 'P002', 2, 11)
-        self.assertEqual(msg, "Expect ')' at line 2 col 11")
+    def test_line_comment_between_positional_args(self):
+        node = self.call_of('noise(0.5, // mid\n  2).write(o0)\n')
+        self.assertEqual([a.get('value') for a in node['args']], [0.5, 2.0])
 
-    def test_block_comment_before_closing_paren_fails_expect_rparen(self):
-        msg = self.assert_rejects('noise(0.5 /* c */).write(o0)\n', 'P002', 2, 11)
-        self.assertEqual(msg, "Expect ')' at line 2 col 11")
+    def test_line_comment_before_closing_paren(self):
+        node = self.call_of('noise(0.5 // tail\n).write(o0)\n')
+        self.assertEqual([a.get('value') for a in node['args']], [0.5])
 
-    def test_comment_between_named_args_is_unexpected_token(self):
-        self.assert_rejects('noise(scaleX: 3, // c\n scaleY: 4).write(o0)\n', 'P001', 2, 18)
+    def test_block_comment_before_closing_paren(self):
+        node = self.call_of('noise(0.5 /* c */).write(o0)\n')
+        self.assertEqual([a.get('value') for a in node['args']], [0.5])
 
-    def test_comment_after_named_arg_colon_reports_missing_value(self):
-        # The COMMENT lands where the value expression must start, so the
-        # diagnostic is the canonical "Expected expression after '='" message.
-        msg = self.assert_rejects('noise(scaleX:/*c*/3).write(o0)\n', 'P001', 2, 14)
-        self.assertEqual(msg, "Expected expression after '=' at line 2 col 14")
+    def test_line_comment_between_named_args(self):
+        node = self.call_of('noise(scaleX: 3, // c\n scaleY: 4).write(o0)\n')
+        self.assertEqual({k: v.get('value') for k, v in node['kwargs'].items()},
+                         {'scaleX': 3.0, 'scaleY': 4.0})
 
-    def test_block_comment_between_args_is_unexpected_token(self):
-        self.assert_rejects('noise(0.5, /*c*/ 2).write(o0)\n', 'P001', 2, 12)
+    def test_block_comment_after_named_arg_colon(self):
+        node = self.call_of('noise(scaleX:/*c*/3).write(o0)\n')
+        self.assertEqual({k: v.get('value') for k, v in node['kwargs'].items()},
+                         {'scaleX': 3.0})
+
+    def test_block_comment_between_args(self):
+        node = self.call_of('noise(0.5, /*c*/ 2).write(o0)\n')
+        self.assertEqual([a.get('value') for a in node['args']], [0.5, 2.0])
+
+    def test_comment_forms_compile_like_whitespace_spelling(self):
+        for body, plain in (
+            ('noise(0.5, /*c*/ 2).write(o0)\n', 'noise(0.5, 2).write(o0)\n'),
+            ('noise(scaleX:/*c*/3).write(o0)\n', 'noise(scaleX: 3).write(o0)\n'),
+            ('noise(0.5 /* tail */\n).write(o0)\n', 'noise(0.5\n).write(o0)\n'),
+        ):
+            expected = json.dumps(compile_graph(HEAD + plain, REGISTRY)['passes'],
+                                  sort_keys=True)
+            self.assertIn('"effectKey": "synth.noise"', expected)
+            self.assertEqual(json.dumps(compile_graph(HEAD + body, REGISTRY)['passes'],
+                                        sort_keys=True), expected)
 
 
 class EofWithoutNewlineTests(unittest.TestCase):
