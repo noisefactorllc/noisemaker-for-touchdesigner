@@ -53,6 +53,15 @@ _NAMESPACE_TOKENS = frozenset([
 
 _OSC_KWARG_KEYS = frozenset(['type', 'min', 'max', 'speed', 'offset', 'seed'])
 
+# TouchDesigner 2.x caps expression nesting at 512 steps (the reference rejects
+# the step after it with P001 "Maximum nesting of 512 exceeded").  Each unary
+# sign and each call argument list costs one step, so a sign run shares its
+# budget with the calls that lexically enclose it: `noise(X)` accepts 511 signs,
+# `noise(outer(X))` 510, while `vec2(X, 0)` still accepts 511 because the first
+# argument's call has already closed when the second parses.  Grouping is not a
+# step (the 300-paren recursion behaviour is unchanged).
+_MAX_UNARY_SIGNS = 512
+
 
 class _MetaNode(dict):
     """AST dict carrying non-serialized metadata.
@@ -100,6 +109,9 @@ class _Parser:
         self._directives = {}
         self._program_shaders = None              # None unless `shaders` pragma present
         self._program_namespace = {'imports': [], 'default': None}
+        # Nesting steps currently in force: the calls whose argument list is
+        # open plus the unary signs still being folded.  See _count_nesting.
+        self._nest_depth = 0
 
     # --- cursor helpers -------------------------------------------------
 
@@ -994,31 +1006,39 @@ class _Parser:
                         "' at the start of the program instead,",
                         name_token
                     )
-        self._expect(T.LPAREN, "Expect '('")
+        lparen = self._expect(T.LPAREN, "Expect '('")
         args = []
         kwargs = {}
         keyword = False
         positional = False
-        # parseCall collects comments before/after ':' and ',', and before ')'
-        # (canonical parser.js), so an inline `/*...*/` never blocks the list.
-        self._skip_comments()
-        if self._peek().type != T.RPAREN:
-            while True:
-                if self._kwarg_head_at(self._current) is not None:
-                    keyword = True
-                    self._parse_kwarg(kwargs)
-                else:
-                    positional = True
-                    args.append(self._parse_arg())
-                self._skip_comments()
-                if self._peek().type != T.COMMA:
-                    break
-                self._advance()
-                self._skip_comments()
-                if self._peek().type == T.RPAREN:
-                    break
-        self._skip_comments()
-        self._expect(T.RPAREN, "Expect ')'")
+        # The open argument list is one nesting step of this call, located at
+        # the '(' that opened it (canonical parser.js enters on the LPAREN).
+        # The counter is released even when an argument raises, so a failed
+        # parse cannot leak depth (each parse builds a fresh _Parser too).
+        self._count_nesting(lparen)
+        try:
+            # parseCall collects comments before/after ':' and ',', and before ')'
+            # (canonical parser.js), so an inline `/*...*/` never blocks the list.
+            self._skip_comments()
+            if self._peek().type != T.RPAREN:
+                while True:
+                    if self._kwarg_head_at(self._current) is not None:
+                        keyword = True
+                        self._parse_kwarg(kwargs)
+                    else:
+                        positional = True
+                        args.append(self._parse_arg())
+                    self._skip_comments()
+                    if self._peek().type != T.COMMA:
+                        break
+                    self._advance()
+                    self._skip_comments()
+                    if self._peek().type == T.RPAREN:
+                        break
+            self._skip_comments()
+            self._expect(T.RPAREN, "Expect ')'")
+        finally:
+            self._nest_depth -= 1
 
         call = {'type': K.Call, 'name': name_token.lexeme, 'args': args,
                 'loc': ast.loc(name_token.line, name_token.col)}
@@ -1368,12 +1388,15 @@ class _Parser:
         return node
 
     def _parse_unary(self):
-        if self._peek().type == T.PLUS:
-            self._advance()
-            return self._parse_unary()
-        if self._peek().type == T.MINUS:
-            self._advance()
-            val = self._parse_unary()
+        if self._peek().type == T.PLUS or self._peek().type == T.MINUS:
+            sign = self._advance()
+            self._count_nesting(sign)
+            try:
+                val = self._parse_unary()
+            finally:
+                self._nest_depth -= 1
+            if sign.type == T.PLUS:
+                return val
             if self._is_deferred(val):
                 deferred = {'type': K.Unary, 'op': '-', 'arg': val}
                 if isinstance(val, dict) and val.get('loc') is not None:
@@ -1381,6 +1404,18 @@ class _Parser:
                 return deferred
             return ast.number(-self._to_number(val), val.get('loc') if isinstance(val, dict) else None)
         return self._parse_primary()
+
+    def _count_nesting(self, token):
+        """Take one nesting step for a unary sign or an open argument list.
+
+        The 2.x frontend rejects the step past 512 with P001 located at the
+        token that would take it, which is why the check runs before the sign
+        is folded.  Callers release the step with ``self._nest_depth -= 1``.
+        """
+        if self._nest_depth + 1 > _MAX_UNARY_SIGNS:
+            raise self._parser_error_at(
+                "P001", "Maximum nesting of %d exceeded" % _MAX_UNARY_SIGNS, token)
+        self._nest_depth += 1
 
     def _to_number(self, node):
         if isinstance(node, dict) and node.get('type') == K.Number:
