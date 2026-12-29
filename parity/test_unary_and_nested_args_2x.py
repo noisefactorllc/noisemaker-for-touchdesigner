@@ -1,9 +1,9 @@
 """Unary sign and nested-argument handling in the TouchDesigner 2.x DSL frontend.
 
 Covers the reference contract in reference/01-dsl-frontend.md §4.4/§4.5:
-numbers carry no sign or exponent in the lexeme (rule 17), the parser folds
-unary ``-``/``+`` into the number, double negation cancels, and parenthesized
-or nested-call arguments fold the same way.
+numbers carry no leading sign in the lexeme and a well-formed exponent stays
+inside it (rule 17), the parser folds unary ``-``/``+`` into the number, double
+negation cancels, and parenthesized or nested-call arguments fold the same way.
 """
 import os
 import sys
@@ -171,13 +171,24 @@ class RejectionTest(unittest.TestCase):
                           REGISTRY)
 
     def test_sign_is_explicitly_unary_not_part_of_the_literal(self):
-        # Recorded parity behaviour of rule 17: number lexemes have no exponent,
-        # so `1e-3` lexes as NUMBER(1) IDENT(e) MINUS NUMBER(3) and is rejected.
+        # Rule 17's additive exponent: a well-formed exponent lexes whole as one
+        # NUMBER, so only the leading sign is a separate token. The `-` inside
+        # `1e-3` belongs to the exponent lexeme, never to a unary fold.
         self.assertEqual(
             types_and_lexemes('1e-3'),
-            [('NUMBER', '1'), ('IDENT', 'e'), ('MINUS', '-'), ('NUMBER', '3'), ('EOF', '')])
-        with self.assertRaises(DslSyntaxError):
-            rotation('-1e-3')
+            [('NUMBER', '1e-3'), ('EOF', '')])
+        self.assertEqual(
+            types_and_lexemes('-1e-3'),
+            [('MINUS', '-'), ('NUMBER', '1e-3'), ('EOF', '')])
+        self.assertEqual(rotation('1e-3'), 0.001)
+        self.assertEqual(rotation('-1e-3'), -0.001)
+
+    def test_malformed_exponent_is_still_rejected(self):
+        # A glued exponent with no digits never lexes; it is an L005 syntax error.
+        for src in ('1e', '1e+', '1e-'):
+            with self.subTest(src=src):
+                with self.assertRaises(DslSyntaxError):
+                    rotation(src)
 
 
 if __name__ == '__main__':
