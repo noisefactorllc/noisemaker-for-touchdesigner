@@ -210,6 +210,56 @@ class StructuralErrorTests(unittest.TestCase):
         self.assert_error('read(o0).subchain(/*c*/', 'P002',
                           "Expect ')' after subchain arguments at line 2 col 24")
 
+    def test_kwargs_then_eof_reports_after_last_value(self):
+        # No comment: the error sits on the EOF token, after `id: "b"`.
+        self.assert_error('read(o0).subchain(name: "a", id: "b"', 'P002',
+                          "Expect ')' after subchain arguments at line 2 col 37")
+
+    def test_line_comment_before_missing_paren_reports_at_comment(self):
+        # The unclosed ')' is reported at the first skipped comment (col 38),
+        # not at the EOF token past the comment run.
+        self.assert_error('read(o0).subchain(name: "a", id: "b" // tail',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 2 col 38")
+        self.assert_error('read(o0).subchain(name: "a", id: "b" // tail) { .blur() }.write(o1)',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 2 col 38")
+
+    def test_block_and_line_comment_before_missing_paren(self):
+        self.assert_error('read(o0).subchain(name: "a", id: "b" /*x*/ // tail',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 2 col 38")
+
+    def test_block_comment_before_missing_paren(self):
+        self.assert_error('read(o0).subchain(name: "a", id: "b" /*x*/', 'P002',
+                          "Expect ')' after subchain arguments at line 2 col 38")
+
+    def test_comment_then_token_before_missing_paren_reports_at_token(self):
+        # Only a comment run that reaches EOF is the diagnostic site. When a real
+        # token still follows, P002 lands on that token, not on the comment.
+        self.assert_error('read(o0).subchain(name: "a", id: "b" // tail\n{ .blur() }',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 3 col 1")
+        self.assert_error('read(o0).subchain(name: "a", id: "b" /*x*/ { .blur() }',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 2 col 44")
+
+    def test_line_comment_then_paren_on_next_line_is_valid(self):
+        ast, sub = subchain_of(
+            'read(o0).subchain(name: "a", id: "b" // tail\n) { .blur() }.write(o1)')
+        self.assertEqual((sub['name'], sub['id']), ('a', 'b'))
+        self.assertEqual([c['name'] for c in sub['body']], ['blur'])
+        self.assertEqual([c['type'] for c in ast['plans'][0]['chain']],
+                         ['Read', 'Subchain', 'Write'])
+
+    def test_block_comment_then_paren_is_valid(self):
+        ast, sub = subchain_of(
+            'read(o0).subchain(name: "a", id: "b" /*x*/ ) { .blur() }.write(o1)')
+        self.assertEqual((sub['name'], sub['id']), ('a', 'b'))
+        self.assertEqual([c['name'] for c in sub['body']], ['blur'])
+        self.assertEqual([c['type'] for c in ast['plans'][0]['chain']],
+                         ['Read', 'Subchain', 'Write'])
+
     def test_positional_trailing_comma_is_rejected(self):
         self.assert_error('read(o0).subchain("n",) { .diagProbe() }', 'P002',
                           "Expect ')' after subchain arguments at line 2 col 22")

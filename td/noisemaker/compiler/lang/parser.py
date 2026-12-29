@@ -850,6 +850,9 @@ class _Parser:
         kwargs = {}
         # `parseSubchainCall` collects comments around ':' and ',', so a COMMENT
         # inside the argument list is a separator, not a token the loops see.
+        # Comments skipped after the final argument are kept so that a missing
+        # ')' is reported at the first of them, not at the token past them.
+        tail_comment = None
         self._skip_comments()
         if self._peek().type != T.RPAREN:
             if self._peek().type == T.STRING:
@@ -892,15 +895,25 @@ class _Parser:
                             name_val = val
                         elif key == "id":
                             id_val = val
+                    tail_comment = self._peek() if self._peek().type == T.COMMENT else None
                     self._skip_comments()
                     if self._peek().type == T.COMMA:
                         self._advance()
+                        # A comment after the comma is a separator, not a tail.
+                        tail_comment = None
                         self._skip_comments()
                     elif self._kwarg_head_at(self._current) is not None:
                         p = self._peek()
                         p_line = getattr(p, 'line', None) if not isinstance(p, dict) else p.get('line')
                         p_col = getattr(p, 'col', None) if not isinstance(p, dict) else p.get('col', p.get('column'))
                         report_arg_issue("P010", f"Missing ',' between subchain arguments at line {coord_str(p_line)} col {coord_str(p_col)}", p)
+        # Only a comment run that ends the input locates the missing ')' at the
+        # first comment (parser.js:1555 `afterComments(current)?.type !== 'EOF'`).
+        # When a real token still follows, that token is the diagnostic site.
+        if self._peek().type == T.EOF and tail_comment is not None:
+            msg_str = "Expect ')' after subchain arguments at line %s col %s" % (
+                coord_str(tail_comment.line), coord_str(tail_comment.col))
+            raise self._parser_error("P002", msg_str, token=tail_comment)
         self._expect(T.RPAREN, "Expect ')' after subchain arguments")
         self._expect(T.LBRACE, "Expect '{' to start subchain body")
 
