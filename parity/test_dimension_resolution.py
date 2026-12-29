@@ -19,7 +19,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "td"))
 
-from noisemaker.runtime.dim import resolve_dimension  # noqa: E402
+from noisemaker.runtime.dim import (  # noqa: E402
+    is_dynamic_dimension, resolve_dimension, resolve_pixels,
+)
 from noisemaker.runtime.engine_uniforms import engine_uniforms  # noqa: E402
 
 
@@ -111,6 +113,59 @@ class ResolveDimensionTests(unittest.TestCase):
         self.assertTrue(
             math.isnan(resolve_dimension({'screenDivide': 'zoom', 'default': 'slow'}, 256, {})),
         )
+
+
+class DimensionEdgeCaseTests(unittest.TestCase):
+    """Rounding, coercion and clamp boundaries of `resolveDimension` (reference/04 §9)."""
+
+    def test_screen_divide_rounds_half_up_and_floors_at_one(self):
+        self.assertEqual(resolve_dimension({'screenDivide': 'z', 'default': 2}, 5), 3)
+        self.assertEqual(resolve_dimension({'screenDivide': 'z', 'default': 2}, 9), 5)
+        self.assertEqual(resolve_dimension({'screenDivide': 'z', 'default': 2}, 1), 1)
+        # screenSize 0 divides to 0 -> clamped up to 1, never 0.
+        self.assertEqual(resolve_dimension({'screenDivide': 'z', 'default': 2}, 0), 1)
+
+    def test_param_uses_floor_and_nullish_defaults(self):
+        spec = {'param': 'p', 'paramDefault': 8}
+        self.assertEqual(resolve_dimension(spec, 256, {'p': 63.9}), 63)
+        self.assertEqual(resolve_dimension(spec, 256, {'p': '32'}), 32)
+        # null is nullish -> paramDefault; 0 is NOT nullish -> floors to 1.
+        self.assertEqual(resolve_dimension(spec, 256, {'p': None}), 8)
+        self.assertEqual(resolve_dimension(spec, 256, {'p': 0}), 1)
+        self.assertEqual(resolve_dimension({'param': 'p'}, 256), 64)
+
+    def test_param_overflow_prefers_spec_default_over_param_default(self):
+        # Infinity from an overflowed power: `spec.default` wins when authored,
+        # otherwise the paramDefault transform (2**3) is re-applied.
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'paramDefault': 2, 'power': 3}, 256, {'n': 1e308}), 8)
+        self.assertEqual(
+            resolve_dimension({'param': 'n', 'paramDefault': 2, 'power': 3, 'default': 128},
+                              256, {'n': 1e308}), 128)
+
+    def test_scale_clamps_apply_after_floor(self):
+        self.assertEqual(resolve_dimension({'scale': 2, 'clamp': {'max': 300}}, 256), 300)
+        self.assertEqual(resolve_dimension({'scale': 0.001, 'clamp': {'min': 4}}, 256), 4)
+        self.assertEqual(resolve_dimension({'scale': '0.5'}, 256), 128)
+
+    def test_unknown_specs_fall_back_to_the_screen_axis(self):
+        self.assertEqual(resolve_dimension(True, 256), 256)
+        self.assertEqual(resolve_dimension(None, 256), 256)
+        self.assertEqual(resolve_dimension('abc%', 256), 256)
+
+    def test_is_dynamic_dimension_only_treats_numbers_as_fixed(self):
+        self.assertFalse(is_dynamic_dimension(64))
+        self.assertFalse(is_dynamic_dimension(0.5))
+        self.assertTrue(is_dynamic_dimension(True))
+        self.assertTrue(is_dynamic_dimension('screen'))
+        self.assertTrue(is_dynamic_dimension({'scale': 1}))
+        self.assertTrue(is_dynamic_dimension(None))
+
+    def test_resolve_pixels_never_returns_nonfinite_for_allocation(self):
+        # Non-finite `screenDivide` results must be reduced to a usable size.
+        self.assertEqual(resolve_pixels({'screenDivide': 'z', 'default': 0}, 256, {'z': 0}), 256)
+        self.assertEqual(resolve_pixels({'screenDivide': 'z', 'default': 'slow'}, 256, {}), 256)
+        self.assertEqual(resolve_pixels(10 ** 400, 256), 256)
 
 
 class EngineUniformReciprocalsTests(unittest.TestCase):

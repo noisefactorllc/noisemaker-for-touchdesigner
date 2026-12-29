@@ -67,6 +67,41 @@ class LightingHeightTests(unittest.TestCase):
         self.assertTrue(inputs['inputTex'].startswith('node_'), inputs['inputTex'])
         self.assertNotEqual(inputs['heightMap'], 'global_o1')
 
+    def test_height_tex_none_unbinds_only_the_height_sampler(self):
+        # `none` keeps the color sampler on the chain and leaves heightMap unbound
+        # (the backend binds a 1x1 black TOP there, reference parity).
+        graph = self._compile('heightTex: none')
+        lit, _ = self._lighting_pass(graph)
+        self.assertEqual(lit['inputs']['heightMap'], 'none')
+        self.assertTrue(lit['inputs']['inputTex'].startswith('node_'),
+                        lit['inputs']['inputTex'])
+
+    def test_height_map_alias_binds_the_same_source_as_height_tex(self):
+        # filter/lighting declares paramAliases {'heightMap': 'heightTex'}; both
+        # spellings must reach the pass input named heightMap.
+        via_alias = self._lighting_pass(self._compile('heightMap: read(o1)'))[0]
+        via_canonical = self._lighting_pass(self._compile('heightTex: read(o1)'))[0]
+        self.assertEqual(via_alias['inputs']['heightMap'], 'global_o1')
+        self.assertEqual(via_alias['inputs'], via_canonical['inputs'])
+
+    def test_height_tex_input_tex_self_samples_without_touching_globals(self):
+        lit, _ = self._lighting_pass(self._compile('heightTex: inputTex'))
+        self.assertEqual(lit['inputs']['heightMap'], lit['inputs']['inputTex'])
+
+    def test_chained_lighting_keeps_the_explicit_height_after_a_plain_one(self):
+        # The first (explicit) lighting step binds o1; the second, omitting
+        # heightTex, must self-sample its own chain input rather than inherit o1.
+        graph = compile_graph(
+            'search synth, filter\n'
+            'noise().lighting(heightTex: read(o1)).lighting().write(o0)\n'
+            'noise().write(o1)\n'
+            'render(o0)\n', self.registry)
+        steps = [p for p in graph['passes'] if p.get('effectKey') == 'filter.lighting']
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0]['inputs']['heightMap'], 'global_o1')
+        self.assertEqual(steps[1]['inputs']['heightMap'], steps[1]['inputs']['inputTex'])
+        self.assertNotEqual(steps[1]['inputs']['heightMap'], 'global_o1')
+
     def test_lighting_pass_declares_height_map_from_height_tex_global(self):
         effect = self.registry.get_effect('filter.lighting')
         self.assertTrue(any(p['inputs'].get('heightMap') == 'heightTex' for p in effect.passes))
