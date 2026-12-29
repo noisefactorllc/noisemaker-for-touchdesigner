@@ -68,6 +68,9 @@ def _is_ident_char(c):
     return _is_letter(c) or _is_digit(c) or c == '_'
 
 
+_CLOSERS = {'(': ')', '[': ']'}
+
+
 def _is_hex(c):
     return ('0' <= c <= '9') or ('a' <= c <= 'f') or ('A' <= c <= 'F')
 
@@ -323,21 +326,48 @@ def lex(src):
                 j += 2
                 while j < n and (src[j] == ' ' or src[j] == '\t'):
                     j += 1
-                depth = 0
                 expr_start = j
+                stack = []
                 while j < n:
                     c = src[j]
-                    if c == '(':
-                        depth += 1
-                    elif c == ')':
-                        if depth == 0:
+                    # Quoted strings are body text: a ',' / ')' inside them is not a
+                    # terminator and escapes keep the quote from closing early.
+                    if c == '"' or c == "'":
+                        k = j + 1
+                        while k < n and src[k] != c and src[k] != '\n':
+                            k += 2 if src[k] == '\\' else 1
+                        if k >= n or src[k] != c:
+                            fail('L002', f"Unterminated string literal at line {start_line} col {start_col}", j, k)
+                        j = k + 1
+                        continue
+                    # Block comments are body text too.
+                    if c == '/' and at(j + 1) == '*':
+                        k = j + 2
+                        while k < n and not (src[k] == '*' and at(k + 1) == '/'):
+                            k += 1
+                        if k >= n:
+                            break  # unterminated: the comment rule reports L003
+                        j = k + 2
+                        continue
+                    if c == '(' or c == '[':
+                        stack.append(c)
+                    elif c == ')' or c == ']':
+                        if not stack:
+                            break  # closes the enclosing group
+                        if _CLOSERS[stack.pop()] != c:
+                            fail('L001', f"Mismatched '{c}' in arrow function body at line {start_line} col {start_col}", i, j + 1)
+                    elif c == '}':
+                        if not stack:
                             break
-                        depth -= 1
-                    elif depth == 0:
-                        if c == ',' or c == ';' or c == '\n' or c == '}':
+                    elif not stack:
+                        if c == ',' or c == ';' or c == '\n':
                             break
                     j += 1
+                if stack:
+                    fail('L001', f"Unclosed '{stack[-1]}' in arrow function body at line {start_line} col {start_col}", i, n)
                 expr = src[expr_start:j].strip()
+                if not expr:
+                    fail('L001', f"Empty arrow function body at line {start_line} col {start_col}", i, j)
                 tokens.append(Token(T.FUNC, expr, start_line, start_col))
                 col += len(src[i:j].encode("utf-16-le")) // 2
                 i = j

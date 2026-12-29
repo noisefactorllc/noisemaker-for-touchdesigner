@@ -3,39 +3,36 @@
 
 Pins rule 12 of reference/01-dsl-frontend.md §1.4 (`scanArrowSource`,
 lexer.js lines 27-131 / 346-376), ported at
-`td/noisemaker/compiler/lang/lexer.py:308-335`:
+`td/noisemaker/compiler/lang/lexer.py` under `# 12. arrow function`:
 
-  `()` [ws] `=>` [ws] then the body is scanned with paren depth ONLY. `(` ++,
-  `)` -- and at depth 0 a `)` terminates. At depth 0 `,` `;` `\\n` and `}`
-  also terminate. The body is trimmed, emitted as one FUNC, `col += j-i`.
+  `()` [ws] `=>` [ws] then the body is scanned with a delimiter stack over
+  `(` and `[`. A `)`/`]` with an empty stack closes the enclosing group and
+  ends the body; at stack depth 0 `,` `;` `\\n` and `}` also terminate. The
+  body is trimmed, emitted as one FUNC, `col += j-i`.
 
-The body scan opens no string and no comment, so quote and comment delimiters
-carry no depth or shielding of their own: at depth 0 they cut exactly like any
-other character. Only a `(` observed by the scan shelters what follows.
+The body scan also opens quoted strings and `/* */` comments, so either one
+shelters its own `,`/`)`. An unterminated string is L002, an unterminated
+comment L003, and a mismatched or unclosed delimiter L001.
 
 Locked down here (each expectation read off the port; the reference scan is
 character-for-character the same, so there is no divergence to report):
 
-  1. Nested parens stay one body. `,` inside `[`/`{` is NOT sheltered -- only
-     `(`/`)` feed the counter, so `() => [1, 2][0]` ends at the `,`.
-  2. `}` at depth 0 ends the body; a `}` inside parens is body text.
-  3. Because the scan is quote-blind, a quoted `,`/`)`/`}` at depth 0 still
-     cuts the body; the quote left dangling by the cut then meets the string
-     rule and yields L002 at that quote. Escape handling is therefore only
-     observable at token level, in a string reached after the body is cut:
-     `(() => 1, 'a\\'b, c')` closes on the last quote, `(() => 1, 'a'b, c')`
-     closes early and throws L002. Wrapping the quote in a call -- the old
-     `f('a, b')` shape -- hides this behind paren depth.
-  4. `/* */` and `//` are body text, never COMMENT tokens, and carry no depth
-     of their own: `)`, `,`, `}` inside them behave as outside. A `//` body
-     only ends at the `\\n` (or an earlier depth-0 `)`), never swallowing the
-     next line.
-  5. An unclosed `(` body runs to EOF without raising; `;` splits statements.
+  1. Nested `(`/`[` groups stay one body. `() => [1, 2][0]` is a single FUNC
+     and the enclosing group's `)` is the token after it; only a `,` at stack
+     depth 0 cuts.
+  2. `}` at depth 0 ends the body; a `}` inside a group is body text.
+  3. A complete quoted run at depth 0 shelters its `,`/`)`/`;`. Escape
+     handling stays observable at token level: `(() => 1, 'a\\'b, c')` closes
+     on the final quote, while an unterminated string is L002 at that quote.
+  4. `/* */` and `//` are body text, never COMMENT tokens; the `,`/`)` inside
+     a block comment do not cut. A `//` body only ends at the `\\n` (or an
+     earlier depth-0 `)`), never swallowing the next line.
+  5. An unclosed `(`/`[` body is L001; `;` splits statements.
   6. Backticks are ordinary body characters, kept verbatim in the FUNC; after
      a cut the leftover backtick is L001.
 
 These are exact token streams, so dropping `}` or `\\n` from the terminator set
-(or adding `[`/`{` awareness) fails the suite.
+(or dropping `,` from it) fails the suite.
 """
 
 import sys
@@ -86,11 +83,12 @@ class BalancedDelimiterTests(unittest.TestCase):
     def test_rbrace_inside_parens_is_body_text(self):
         self.assertEqual(funcs('(() => f(a})b)'), [('f(a})b', 1, 2)])
 
-    def test_depth0_comma_inside_brackets_cuts_reference_way(self):
-        # Braces/brackets are invisible to the depth counter.
-        self.assertEqual(funcs('(() => [1, 2][0])'), [('[1', 1, 2)])
-        self.assertEqual(after('(() => [1, 2][0])')[:2],
-                         [('COMMA', ',', 1, 10), ('NUMBER', '2', 1, 12)])
+    def test_comma_inside_brackets_does_not_cut_the_body(self):
+        # `[`/`]` are balanced body delimiters, so the `,` is body text and the
+        # whole indexing expression stays one FUNC.
+        self.assertEqual(funcs('(() => [1, 2][0])'), [('[1, 2][0]', 1, 2)])
+        self.assertEqual(after('(() => [1, 2][0])'),
+                         [('RPAREN', ')', 1, 17), ('EOF', '', 1, 18)])
 
     def test_semicolon_and_newline_terminate(self):
         self.assertEqual(funcs('(() => a; b)'), [('a', 1, 2)])
@@ -102,7 +100,12 @@ class BalancedDelimiterTests(unittest.TestCase):
                                          ('RPAREN', ')', 2, 2)])
 
     def test_empty_body_and_non_arrow_head(self):
-        self.assertEqual(funcs('(() => )'), [('', 1, 2)])
+        # `() => ` has no expression: L001, never a FUNC with an empty lexeme.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => )')
+        self.assertEqual(ctx.exception.diagnostic['code'], 'L001')
+        self.assertEqual('Empty arrow function body at line 1 col 2',
+                         str(ctx.exception))
         # `(x) => e`: `(` punct, then `>` is L001 (only `()` heads an arrow).
         with self.assertRaises(DslSyntaxError) as ctx:
             lex('((x) => 1)')
@@ -112,29 +115,28 @@ class BalancedDelimiterTests(unittest.TestCase):
 
 class StringLexingTests(unittest.TestCase):
 
-    def test_depth0_trailing_comma_cuts_before_the_quote(self):
-        # The scan is quote-blind: `'a` is the body, the `,` cuts it.
-        src = "(() => 'a, b)"
-        self.assertEqual(funcs(src), [("'a", 1, 2)])
-        self.assertEqual(after(src), [('COMMA', ',', 1, 10),
-                                      ('IDENT', 'b', 1, 12),
-                                      ('RPAREN', ')', 1, 13),
-                                      ('EOF', '', 1, 14)])
+    def test_depth0_trailing_comma_after_a_sheltered_string_cuts(self):
+        # The quoted `,` is body text; the bare `,` after the closing quote cuts.
+        src = "(() => 'a, b', c)"
+        self.assertEqual(funcs(src), [("'a, b'", 1, 2)])
+        self.assertEqual(after(src), [('COMMA', ',', 1, 14),
+                                      ('IDENT', 'c', 1, 16),
+                                      ('RPAREN', ')', 1, 17),
+                                      ('EOF', '', 1, 18)])
 
-    def test_depth0_quote_left_by_the_cut_is_l002(self):
-        # Same cut as above, plus the closing quote: the orphaned `'` throws.
-        for src, col in [("(() => 'a, b')", 13), ("(() => 'a,b')", 12)]:
+    def test_quoted_comma_and_paren_are_body_text(self):
+        # A complete quoted run inside the body never cuts and never throws.
+        src = '(() => "a,b)" /* ) */)'
+        self.assertEqual(funcs(src), [('"a,b)" /* ) */', 1, 2)])
+
+    def test_unterminated_string_inside_the_body_is_l002(self):
+        # Reported at the offending quote itself (the body scan never consumed it).
+        for src in ["(() => 'a, b)", "(() => 'a,b)"]:
             with self.assertRaises(DslSyntaxError) as ctx:
                 lex(src)
+            self.assertEqual(ctx.exception.diagnostic['code'], 'L002')
             self.assertIn('Unterminated string literal', str(ctx.exception))
-            self.assertEqual((ctx.exception.line, ctx.exception.col), (1, col))
-
-    def test_depth0_rparen_and_rbrace_cut_inside_quotes(self):
-        for src in ["(() => 'a ) b')", "(() => 'a } b')"]:
-            with self.assertRaises(DslSyntaxError) as ctx:
-                lex(src)
-            self.assertIn('Unterminated string literal', str(ctx.exception))
-            self.assertEqual((ctx.exception.line, ctx.exception.col), (1, 14))
+            self.assertEqual((ctx.exception.line, ctx.exception.col), (1, 8))
 
     def test_escaped_quote_closes_where_the_plain_one_does_not(self):
         # Token level, after the body is cut: escapes consume 2 chars.
@@ -181,15 +183,20 @@ class CommentLexingTests(unittest.TestCase):
 
     def test_block_comment_inside_parens_is_body_text(self):
         src = '(() => f(a /* , ) */ * 2))'
-        self.assertEqual(funcs(src), [('f(a /* , ) */ * 2', 1, 2)])
         self.assertEqual([t[0] for t in toks(src)].count('COMMENT'), 0)
 
-    def test_block_comment_is_not_sheltered_at_depth_zero(self):
-        # The scan opens no comment, so `)`/`,` inside `/* */` still cut.
-        self.assertEqual(funcs('(() => a /* ) */ b)'), [('a /*', 1, 2)])
-        self.assertEqual(funcs('(() => a /* x */, b)'), [('a /* x */', 1, 2)])
-        # A `(` inside the comment still feeds the counter.
-        self.assertEqual(funcs('(() => a /* ( */ b)'), [('a /* ( */ b)', 1, 2)])
+    def test_block_comment_shelters_its_delimiters(self):
+        # `,` and `)` inside `/* */` are comment text, not terminators.
+        self.assertEqual(funcs('(() => a /* , b */ * 2)'),
+                         [('a /* , b */ * 2', 1, 2)])
+        self.assertEqual(funcs('(() => "a,b)" /* ) */)'),
+                         [('"a,b)" /* ) */', 1, 2)])
+
+    def test_block_comment_at_depth_zero_still_balances_parens(self):
+        # The body ends at the `)` that closes the enclosing group; parens
+        # written inside the comment are not counted.
+        self.assertEqual(funcs('(() => a)); (() => b)'),
+                         [('a', 1, 2), ('b', 1, 14)])
 
     def test_line_comment_ends_at_newline(self):
         # Mutation guard: only the `\n` terminator cuts here, and the next
@@ -209,14 +216,23 @@ class CommentLexingTests(unittest.TestCase):
 
 class MalformedBodyTests(unittest.TestCase):
 
-    def test_unclosed_paren_body_runs_to_eof(self):
-        self.assertEqual(toks('(() => (a + b)'),
-                         [('LPAREN', '(', 1, 1), ('FUNC', '(a + b)', 1, 2),
-                          ('EOF', '', 1, 15)])
-        self.assertEqual(funcs('(() => f(a'), [('f(a', 1, 2)])
+    def test_mismatched_and_unclosed_delimiters_are_l001(self):
+        # The body is delimited, so an unbalanced `(`/`[` is rejected at the head.
+        for src, msg in [('(() => [1, 2', "Unclosed '[' in arrow function body"),
+                         ('(() => f(a', "Unclosed '(' in arrow function body"),
+                         ('(() => (1 + 2]', "Mismatched ']' in arrow function body"),
+                         ('(() => [1, 2)', "Mismatched ')' in arrow function body")]:
+            with self.assertRaises(DslSyntaxError) as ctx:
+                lex(src)
+            self.assertEqual('L001', ctx.exception.diagnostic['code'])
+            self.assertEqual((1, 2), (ctx.exception.line, ctx.exception.col))
+            self.assertIn(msg, str(ctx.exception))
 
-    def test_unterminated_comment_text_runs_to_eof(self):
-        self.assertEqual(funcs('(() => a /* x'), [('a /* x', 1, 2)])
+    def test_unterminated_block_comment_inside_the_body_is_l003(self):
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => a /* x')
+        self.assertEqual('L003', ctx.exception.diagnostic['code'])
+        self.assertIn('Unterminated comment', str(ctx.exception))
 
     def test_multiple_statements_split(self):
         self.assertEqual(funcs('(() => a); (() => b)'),
