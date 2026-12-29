@@ -1376,11 +1376,21 @@ class _Parser:
             sc = token.col
             self._advance()
             elements = []
+            # Comments are collected before the first element, after every
+            # element, and after every COMMA; they never create or remove an
+            # element.  A COMMA immediately before `]` is the optional trailing
+            # comma, but an elided element (`[,]`, `[1,,2]`) stays an error.
+            self._collect_comments()
             if self._peek().type != T.RBRACKET:
                 elements.append(self._parse_arg())
+                self._collect_comments()
                 while self._peek().type == T.COMMA:
                     self._advance()
+                    self._collect_comments()
+                    if self._peek().type == T.RBRACKET:
+                        break
                     elements.append(self._parse_arg())
+                    self._collect_comments()
             if self._peek().type != T.RBRACKET:
                 t = self._peek()
                 raise self._parser_error_at("P001", "Expected ']'", t)

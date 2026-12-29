@@ -1,24 +1,22 @@
 """Array literal edge cases in the 2.x DSL frontend: empty, nested, trailing commas.
 
 Offline parity checks for the ported parser (`td/noisemaker/compiler/lang/parser.py`)
-against the canonical 2.x rules:
+against the canonical 2.x frontend (`shaders/src/lang/parser.js`, parseArray in the
+`LBRACKET` branch):
 
-  * `reference/01-dsl-frontend.md` §4.5 — `LBRACKET` builds
-    `{type:'ArrayLiteral', elements, loc:{line,col}}` by consuming `[`, then
-    comma-separated `parseArg()` elements until `]`, throwing `Expected ']'` when
-    the bracket is missing. No rule accepts a comma that is not followed by an
-    element, so a trailing comma inside a literal is a `P001` on the `]`.
-  * `reference/01-dsl-frontend.md` §4.2 — a call argument list *does* allow a
-    trailing comma: after `COMMA`, `break if RPAREN` (step 4, both the keyword
-    and the positional branch).
+  * `[]` builds `{type:'ArrayLiteral', elements:[], loc:{line,col}}` — a real
+    zero-element node, not an absent argument.
+  * Elements are comma-separated `parseArg()` expressions: numbers, unary and
+    arithmetic expressions, strings, hex colors, and nested array literals that
+    stay nested rather than being flattened.
+  * A trailing comma before `]` is accepted (`[1, 2,]`, `[[1,],]`); an elided
+    element is not (`[,]`, `[1,,2]`).
+  * Comments before an element and before the closing `]` do not break parsing.
+  * An unclosed `[` or a missing comma/closing delimiter raises `P001`
+    ("Expected ']' at line L col C").
   * `reference/02-validator.md` §6 — an `ArrayLiteral` argument for a non-color,
     non-surface parameter becomes a numeric array, `argSources[key]='array'`,
     with one `S002` and a `0` placeholder per non-`Number` element.
-
-So `[]` must parse as a real zero-element node (not an absent argument), nesting
-must survive as nested `ArrayLiteral` nodes rather than being flattened, a
-trailing comma must be accepted in `f(a,)` yet rejected in `[a,]`, and elisions
-(`[,]`, `[1,,2]`) must fail rather than yield a shorter or padded array.
 
 Python stdlib unittest only: no TouchDesigner, no node, no browser.
 """
@@ -81,6 +79,11 @@ def error_message(body):
     return ''
 
 
+def values(node):
+    """Element values of an all-flat numeric ArrayLiteral."""
+    return [el['value'] for el in node['elements']]
+
+
 def validated_image_size(body):
     """Validate a media() program, returning (diagnostics, value, argSources)."""
     graph = validate(parse_program(body), registry())
@@ -116,15 +119,35 @@ class EmptyArrayLiteralTest(unittest.TestCase):
         self.assertEqual({'imageSize': 'array'}, sources)
 
 
+class ElementExpressionsTest(unittest.TestCase):
+
+    def test_flat_literal_values_reach_the_resolved_args(self):
+        diag, value, _ = validated_image_size('media(imageSize: [1, 2]).write(o0)')
+        self.assertEqual([], diag)
+        self.assertEqual([1.0, 2.0], value)
+
+    def test_signed_fractional_and_folded_expressions(self):
+        node = media_node('media(imageSize: [1, -2, 2.5, Math.PI, (1 + 2) * 3]).write(o0)')
+        self.assertEqual([1.0, -2.0, 2.5, 3.141592653589793, 9.0], values(node))
+
+    def test_string_and_hex_color_elements_are_kept_in_order(self):
+        node = media_node('media(imageSize: [#ff0000, "a", 1]).write(o0)')
+        self.assertEqual(['Color', 'String', 'Number'],
+                         [el['type'] for el in node['elements']])
+        self.assertEqual([1.0, 0.0, 0.0, 1.0], node['elements'][0]['value'])
+        self.assertEqual('a', node['elements'][1]['value'])
+        self.assertEqual(1.0, node['elements'][2]['value'])
+
+
 class NestedArrayLiteralTest(unittest.TestCase):
 
     def test_nested_literal_builds_nested_nodes(self):
-        node = media_node('media(imageSize: [[1, 2], [3, 4]]).write(o0)')
-        self.assertEqual('ArrayLiteral', node['type'])
-        self.assertEqual(2, len(node['elements']))
-        for child, values in zip(node['elements'], ([1.0, 2.0], [3.0, 4.0])):
+        outer = media_node('media(imageSize: [[1, 2], [3, 4]]).write(o0)')
+        self.assertEqual('ArrayLiteral', outer['type'])
+        self.assertEqual(2, len(outer['elements']))
+        for child, expected in zip(outer['elements'], ([1.0, 2.0], [3.0, 4.0])):
             self.assertEqual('ArrayLiteral', child['type'])
-            self.assertEqual(values, [el['value'] for el in child['elements']])
+            self.assertEqual(expected, values(child))
 
     def test_nested_nodes_keep_their_own_bracket_positions(self):
         outer = media_node('media(imageSize: [[1, 2], [3, 4]]).write(o0)')
@@ -140,6 +163,12 @@ class NestedArrayLiteralTest(unittest.TestCase):
         self.assertEqual(1, len(node['elements']))
         self.assertEqual('ArrayLiteral', node['elements'][0]['type'])
         self.assertEqual([], node['elements'][0]['elements'])
+
+    def test_triple_nesting_survives(self):
+        outer = media_node('media(imageSize: [[1, [2, 3]]]).write(o0)')
+        mid = outer['elements'][0]
+        self.assertEqual([1.0, None], [el.get('value') for el in mid['elements']])
+        self.assertEqual([2.0, 3.0], values(mid['elements'][1]))
 
     def test_nested_literal_is_reported_per_element_not_flattened(self):
         diag, value, sources = validated_image_size(
@@ -175,27 +204,40 @@ class TrailingCommaTest(unittest.TestCase):
     def test_empty_literal_with_a_call_list_trailing_comma_is_accepted(self):
         self.assertIsNone(parse_error('media(imageSize: [],).write(o0)'))
 
-    def test_trailing_comma_in_array_literal_is_rejected(self):
-        # Accepted in the surrounding call list, rejected inside the literal:
-        # the diagnostic lands on the `]` that follows the comma.
-        self.assertEqual(('P001', 2, 24),
-                         parse_error('media(imageSize: [1, 2,]).write(o0)'))
-        self.assertIn('RBRACKET', error_message('media(imageSize: [1, 2,]).write(o0)'))
+    def test_trailing_comma_before_the_closing_bracket_is_accepted(self):
+        for body, expected in (
+                ('media(imageSize: [1,]).write(o0)', [1.0]),
+                ('media(imageSize: [1, 2,]).write(o0)', [1.0, 2.0]),
+                ('media(imageSize: [1, 2, ]).write(o0)', [1.0, 2.0]),
+                ('media(imageSize: [\n  1,\n  2,\n]).write(o0)', [1.0, 2.0])):
+            with self.subTest(body=body):
+                self.assertIsNone(parse_error(body))
+                self.assertEqual(expected, values(media_node(body)))
 
-    def test_trailing_comma_in_nested_array_literal_is_rejected(self):
-        self.assertEqual(('P001', 2, 25),
-                         parse_error('media(imageSize: [[1, 2,], [3, 4]]).write(o0)'))
+    def test_trailing_comma_in_a_nested_literal_is_accepted(self):
+        outer = media_node('media(imageSize: [[1, 2,], [3, 4]]).write(o0)')
+        self.assertEqual([1.0, 2.0], values(outer['elements'][0]))
+        self.assertEqual([3.0, 4.0], values(outer['elements'][1]))
 
-    def test_trailing_comma_at_the_end_of_a_multiline_literal_is_rejected(self):
-        self.assertEqual(('P001', 5, 1),
-                         parse_error('media(imageSize: [\n  1,\n  2,\n]).write(o0)'))
+    def test_trailing_comma_after_an_empty_nested_literal_is_accepted(self):
+        outer = media_node('media(imageSize: [[],]).write(o0)')
+        self.assertEqual(1, len(outer['elements']))
+        self.assertEqual([], outer['elements'][0]['elements'])
 
-    def test_trailing_comma_in_a_let_array_literal_is_rejected(self):
-        self.assertEqual(('P001', 2, 15), parse_error('let a = [1, 2,]'))
+    def test_trailing_comma_in_a_let_array_literal_is_accepted(self):
+        ast = parse_program('let a = [1, 2,]')
+        self.assertEqual([1.0, 2.0], values(ast['vars'][0]['expr']))
+
+    def test_trailing_comma_validates_to_the_same_values(self):
+        diag, value, _ = validated_image_size('media(imageSize: [1, 2,]).write(o0)')
+        self.assertEqual([], diag)
+        self.assertEqual([1.0, 2.0], value)
 
     def test_elided_elements_are_rejected(self):
+        # An elision is `,` followed by `,` or `]` where an element belongs.
         self.assertEqual(('P001', 2, 19), parse_error('media(imageSize: [,]).write(o0)'))
         self.assertEqual(('P001', 2, 21), parse_error('media(imageSize: [1,,2]).write(o0)'))
+        self.assertEqual(('P001', 2, 21), parse_error('media(imageSize: [1,,]).write(o0)'))
 
     def test_double_comma_in_call_list_is_rejected(self):
         self.assertEqual(('P001', 2, 25),
@@ -204,30 +246,90 @@ class TrailingCommaTest(unittest.TestCase):
     def test_leading_comma_in_call_list_is_rejected(self):
         self.assertEqual(('P001', 2, 11), parse_error('blendMode(, a0, b0).out(o0)'))
 
-    def test_unterminated_array_reports_a_missing_bracket_at_eof(self):
+
+class CommentsInArrayLiteralTest(unittest.TestCase):
+
+    def test_line_comments_before_elements_do_not_break_parsing(self):
+        body = 'media(imageSize: [\n  // first\n  1,\n  // second\n  2\n]).write(o0)'
+        self.assertIsNone(parse_error(body))
+        self.assertEqual([1.0, 2.0], values(media_node(body)))
+
+    def test_comment_before_the_closing_bracket_does_not_break_parsing(self):
+        for body in ('media(imageSize: [1, 2\n  // done\n]).write(o0)',
+                     'media(imageSize: [/* done */]).write(o0)'):
+            with self.subTest(body=body):
+                self.assertIsNone(parse_error(body))
+
+    def test_comments_around_the_commas_do_not_break_parsing(self):
+        for body, expected in (
+                ('media(imageSize: [1 /* two */, 2]).write(o0)', [1.0, 2.0]),
+                ('media(imageSize: [1, /* two */ 2]).write(o0)', [1.0, 2.0]),
+                ('media(imageSize: [1 /* two */,]).write(o0)', [1.0])):
+            with self.subTest(body=body):
+                self.assertIsNone(parse_error(body))
+                self.assertEqual(expected, values(media_node(body)))
+
+    def test_comment_between_the_trailing_comma_and_the_bracket(self):
+        # The comment is collected after the COMMA and before the `]` that ends
+        # the list, so it neither starts nor elides an element.
+        for body, expected in (
+                ('media(imageSize: [1, /* c */]).write(o0)', [1.0]),
+                ('media(imageSize: [1, 2, /* c */]).write(o0)', [1.0, 2.0]),
+                ('media(imageSize: [1, // c\n]).write(o0)', [1.0]),
+                ('media(imageSize: [[1, /* c */],]).write(o0)', [None])):
+            with self.subTest(body=body):
+                self.assertIsNone(parse_error(body))
+                self.assertEqual(expected, [el.get('value') for el in
+                                            media_node(body)['elements']])
+
+    def test_comment_only_body_after_a_comma_is_still_an_elision(self):
+        # `[1, /* c */ ,]` has a second COMMA where an element belongs.
+        self.assertEqual(('P001', 2, 30),
+                         parse_error('media(imageSize: [1, /* c */ ,]).write(o0)'))
+
+    def test_element_locations_survive_interleaved_comments(self):
+        node = media_node('media(imageSize: [1,\n  /* c */\n  2]).write(o0)')
+        self.assertEqual([{'line': 2, 'col': 19}, {'line': 4, 'col': 3}],
+                         [el['loc'] for el in node['elements']])
+
+
+class UnclosedBracketDiagnosticTest(unittest.TestCase):
+
+    def test_unclosed_array_reports_a_missing_bracket_at_eof(self):
         self.assertEqual(('P001', 3, 1), parse_error('media(imageSize: [1, 2'))
-        self.assertEqual("Expected ']' at line 3 col 1", error_message('media(imageSize: [1, 2'))
+        self.assertEqual("Expected ']' at line 3 col 1",
+                         error_message('media(imageSize: [1, 2'))
 
+    def test_missing_comma_reports_p001_on_the_next_element(self):
+        # After `1` the next token is `2`, not `,` and not `]`.
+        self.assertEqual(('P001', 2, 21), parse_error('media(imageSize: [1 2]).write(o0)'))
+        self.assertEqual("Expected ']' at line 2 col 21",
+                         error_message('media(imageSize: [1 2]).write(o0)'))
 
-class AcceptedArrayValuesTest(unittest.TestCase):
+    def test_unclosed_array_blames_the_enclosing_rparen(self):
+        self.assertEqual(('P001', 2, 23), parse_error('media(imageSize: [1, 2).write(o0)'))
+        self.assertEqual("Expected ']' at line 2 col 23",
+                         error_message('media(imageSize: [1, 2).write(o0)'))
 
-    def test_flat_literal_values_reach_the_resolved_args(self):
-        diag, value, _ = validated_image_size('media(imageSize: [1, 2]).write(o0)')
-        self.assertEqual([], diag)
-        self.assertEqual([1.0, 2.0], value)
+    def test_unclosed_nested_bracket_blames_the_outer_rparen(self):
+        # The inner `]` is missing, so the outer list runs into the call's `)`.
+        self.assertEqual(('P001', 2, 25), parse_error('media(imageSize: [[1, 2]).write(o0)'))
+        self.assertEqual("Expected ']' at line 2 col 25",
+                         error_message('media(imageSize: [[1, 2]).write(o0)'))
 
-    def test_signed_and_fractional_elements_keep_their_exact_value(self):
-        _, value, _ = validated_image_size('media(imageSize: [-1, 2.5]).write(o0)')
-        self.assertEqual([-1.0, 2.5], value)
+    def test_unclosed_literal_in_a_let_statement_is_p001(self):
+        self.assertEqual(('P001', 3, 1), parse_error('let a = [1, 2'))
+
+    def test_repeated_runs_give_identical_diagnostics(self):
+        for body in ('media(imageSize: [1, 2]).write(o0)',
+                     'media(imageSize: [1 2]).write(o0)'):
+            with self.subTest(body=body):
+                first = parse_error(body)
+                for _ in range(4):
+                    self.assertEqual(first, parse_error(body))
 
 
 class RobustnessTest(unittest.TestCase):
-
-    def test_repeated_runs_give_identical_diagnostics(self):
-        body = 'media(imageSize: [1, 2,]).write(o0)'
-        first = parse_error(body)
-        for _ in range(4):
-            self.assertEqual(first, parse_error(body))
 
     def test_deeply_nested_literals_parse_without_hanging(self):
         depth = 120
@@ -237,6 +339,11 @@ class RobustnessTest(unittest.TestCase):
             self.assertIsNone(parse_error(body))
         finally:
             self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_deeply_nested_literal_with_trailing_commas_parses(self):
+        depth = 60
+        body = 'media(imageSize: ' + '[' * depth + '1,' + ']' * depth + ').write(o0)'
+        self.assertIsNone(parse_error(body))
 
 
 if __name__ == '__main__':

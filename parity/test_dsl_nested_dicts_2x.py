@@ -200,11 +200,10 @@ class TrailingCommaTest(unittest.TestCase):
         trailing = call_node('solid(color: #ff0000, alpha: 0.5,).write(o0)')
         self.assertEqual(plain['kwargs'], trailing['kwargs'])
 
-    def test_trailing_comma_in_an_array_literal_is_still_rejected(self):
-        # ArrayLiteral consumes `parseArg()` after every COMMA (01 §4.5).
-        self.assertEqual(
-            ('P001', 2, 14),
-            parse_error('let a = [1,2,]'))
+    def test_trailing_comma_in_an_array_literal_is_accepted(self):
+        # ArrayLiteral allows an optional trailing comma before `]`.
+        node = parse_program('let a = [1,2,]')['vars'][0]['expr']
+        self.assertEqual([1.0, 2.0], [el['value'] for el in node['elements']])
 
     def test_empty_array_literal_has_no_trailing_comma_ambiguity(self):
         node = parse_program('let a = []')['vars'][0]['expr']
