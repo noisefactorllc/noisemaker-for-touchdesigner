@@ -3,7 +3,9 @@
 
 Pins the canonical `parseSubchainCall` contract (parser.js:1510-1628):
 positional name vs `name:`/`id:` kwargs, a trailing comma allowed for keyword
-arguments only (positional `subchain("n",)` -> P002), comments around
+arguments only (positional `subchain("n",)` -> P002), a non-string positional
+form (`subchain(1)`, `subchain(name: "a", "b")`) rejected on the closing-paren
+P002 path rather than the named-value P006 path, comments around
 `:`/`,`/body elements, chaining after the body; P006 hard errors for a
 non-string value, an empty body, a body call without a leading `.` and an
 unclosed `{`; P008 (unknown key discarded), P009 (duplicate, last wins) and
@@ -38,6 +40,15 @@ def registry():
 def subchain_of(src):
     ast = parse(lex(HEAD + src), registry())
     return ast, ast['plans'][0]['chain'][1]
+
+
+def failed_diagnostic(src):
+    """(code, message) of the DslSyntaxError raised while parsing `src`."""
+    try:
+        parse(lex(HEAD + src), registry())
+    except DslSyntaxError as err:
+        return err.diagnostic['code'], str(err)
+    raise AssertionError('expected a DslSyntaxError for ' + src)
 
 
 class ArgumentFormTests(unittest.TestCase):
@@ -287,6 +298,38 @@ class StructuralErrorTests(unittest.TestCase):
     def test_positional_name_then_kwarg_is_rejected(self):
         self.assert_error('read(o0).subchain("n", name: "m") { .diagProbe() }', 'P002',
                           "Expect ')' after subchain arguments at line 2 col 22")
+
+    def test_numeric_positional_is_rejected_at_closing_paren(self):
+        # A bare NUMBER is neither a positional name nor a kwarg head, so the
+        # first argument branch is skipped and the ')' expectation fails at the
+        # NUMBER token (col 19), not on the P006 named-value path.
+        self.assert_error('read(o0).subchain(1) { .blur() }.write(o1)', 'P002',
+                          "Expect ')' after subchain arguments at line 2 col 19")
+
+    def test_positional_string_after_kwargs_is_rejected_at_closing_paren(self):
+        # Kwarg loop leaves `, "b"` unconsumed; P002 lands on the stray STRING
+        # (col 30) rather than P006 complaining about the earlier name value.
+        self.assert_error('read(o0).subchain(name: "a", "b") { .blur() }.write(o1)',
+                          'P002',
+                          "Expect ')' after subchain arguments at line 2 col 30")
+
+    def test_positional_and_named_failures_stay_distinct(self):
+        # Discrimination guard: the two closing-paren cases must not be reported
+        # on the named-value P006 path that governs `name:`/`id:` values.
+        for src in ('read(o0).subchain(1) { .blur() }.write(o1)',
+                    'read(o0).subchain(name: "a", "b") { .blur() }.write(o1)'):
+            code, message = failed_diagnostic(src)
+            self.assertEqual(code, 'P002', src)
+            self.assertIn("Expect ')' after subchain arguments", message, src)
+            self.assertNotIn('Expected string value', message, src)
+        # Existing named-value controls still report P006, proving the guard can
+        # tell the two paths apart.
+        for src, column in (('read(o0).subchain(name: 1) { .blur() }.write(o1)', 25),
+                            ('read(o0).subchain(id: 5) { .blur() }.write(o1)', 23)):
+            code, message = failed_diagnostic(src)
+            self.assertEqual(code, 'P006', src)
+            self.assertIn('Expected string value for subchain ', message, src)
+            self.assertTrue(message.endswith('at line 2 col %d' % column), message)
 
     def test_missing_body_brace(self):
         self.assert_error('read(o0).subchain("n") .diagProbe()', 'P001',
