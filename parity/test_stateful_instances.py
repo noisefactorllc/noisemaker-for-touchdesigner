@@ -144,6 +144,110 @@ class StatefulInstancesTest(unittest.TestCase):
             self.assertEqual(renderer['inputs']['meshPositions'], 'global_mesh0_positions_chain_1')
             self.assertEqual(renderer['inputs']['meshNormals'], 'global_mesh0_normals_chain_1')
 
+    def test_labelled_instance_state_is_keyed_by_identity_not_chain(self):
+        """An `_id:`-labelled stateful instance keys its state on the element identity.
+
+        The same effect compiled twice in one chain, one labelled and one bare, must not
+        share state textures or sizing params; the labelled one names them after its
+        identity (`id_<id>@<op>`), the bare one keeps the chain-scoped legacy name.
+        """
+        graph = build('reactionDiffusion(_id: "rdA", zoom: x4)'
+                      '.blendMode(tex: reactionDiffusion(zoom: x16)).write(o0)')
+        labelled, bare = instances(graph, 'reactionDiffusion', 'global_rd_state')
+        self.assertEqual(labelled['texture'], 'global_rd_state_id_rdA@synth.reactionDiffusion')
+        self.assertEqual(bare['texture'], 'global_rd_state_chain_0')
+        self.assertEqual(graph['elementKeys']['rdA']['key'], 'id_rdA@synth.reactionDiffusion')
+        self.assertEqual(state_width_param(graph, labelled['texture']),
+                         'zoom_id_rdA@synth.reactionDiffusion')
+        self.assertEqual(state_width_param(graph, bare['texture']), 'zoom_chain_0')
+        self.assertEqual(labelled['passes'][0]['uniforms']['zoom_id_rdA@synth.reactionDiffusion'], 4)
+        self.assertEqual(bare['passes'][0]['uniforms']['zoom_chain_0'], 16)
+
+    def test_duplicate_element_id_does_not_share_the_first_instances_state(self):
+        """A repeated `_id:` is rejected (S010) and must not alias the live instance.
+
+        Only the first element keeps the identity key; the duplicate falls back to its
+        node/chain state, so the two reaction-diffusion buffers stay separate.
+        """
+        graph = build('reactionDiffusion(_id: "dup", zoom: x4)'
+                      '.blendMode(tex: reactionDiffusion(_id: "dup", zoom: x16)).write(o0)')
+        nodes = instances(graph, 'reactionDiffusion', 'global_rd_state')
+        self.assertEqual(len(nodes), 2)
+        self.assertEqual(nodes[0]['texture'], 'global_rd_state_id_dup@synth.reactionDiffusion')
+        self.assertNotEqual(nodes[1]['texture'], nodes[0]['texture'])
+        self.assertEqual(nodes[1]['texture'], 'global_rd_state_chain_0')
+        self.assertEqual(graph['elementKeys']['dup']['key'], 'id_dup@synth.reactionDiffusion')
+
+    def test_duplicate_element_id_across_chains_falls_back_to_chain_state(self):
+        """A second `_id:` in a later chain must not raise the holder's key to chain scope.
+
+        The first holder keeps `id_<id>@<op>`; the later duplicate drops the identity and
+        sizes its own `chain_1` buffer, so neither instance can write the other's state.
+        """
+        graph = compile_graph(
+            "search synth, mixer, filter, render\n"
+            "reactionDiffusion(_id: \"shared\", zoom: x4).write(o0)\n"
+            "read(o0).reactionDiffusion(_id: \"shared\", zoom: x16).write(o1)\n"
+            "render(o0)", _REG)
+        nodes = instances(graph, 'reactionDiffusion', 'global_rd_state')
+        self.assertEqual(len(nodes), 2)
+        self.assertEqual(nodes[0]['texture'], 'global_rd_state_id_shared@synth.reactionDiffusion')
+        self.assertEqual(nodes[1]['texture'], 'global_rd_state_chain_1')
+        self.assertEqual(state_width_param(graph, nodes[0]['texture']),
+                         'zoom_id_shared@synth.reactionDiffusion')
+        self.assertEqual(state_width_param(graph, nodes[1]['texture']), 'zoom_chain_1')
+        # Only the holder is recorded under the identity; the duplicate is not keyed at all.
+        self.assertEqual({k: v['key'] for k, v in graph['elementKeys'].items()},
+                         {'shared': 'id_shared@synth.reactionDiffusion'})
+        self.assertEqual([t for t in graph['allocations'] if t.startswith('global_')], [])
+
+    def test_part_scoped_ids_keep_each_use_separate(self):
+        """One part instantiated twice gives each use its own scoped state texture."""
+        graph = compile_graph(
+            "search synth, filter, mixer, render\n"
+            "part p {.reactionDiffusion(_id: \"rd\", zoom: x4)}\n"
+            "noise().use(p, _id: \"one\").write(o0)\n"
+            "noise().use(p, _id: \"two\").write(o1)\nrender(o0)", _REG)
+        nodes = instances(graph, 'reactionDiffusion', 'global_rd_state')
+        self.assertEqual([node['texture'] for node in nodes],
+                         ['global_rd_state_id_one/rd@synth.reactionDiffusion',
+                          'global_rd_state_id_two/rd@synth.reactionDiffusion'])
+        self.assertEqual(graph['elementKeys']['one/rd']['key'],
+                         'id_one/rd@synth.reactionDiffusion')
+        self.assertEqual(graph['elementKeys']['two/rd']['key'],
+                         'id_two/rd@synth.reactionDiffusion')
+        params = [state_width_param(graph, node['texture']) for node in nodes]
+        self.assertNotEqual(params[0], params[1])
+
+    def test_cross_effect_duplicate_id_does_not_share_state_with_the_holder(self):
+        """S010 is a warning: the duplicate effect sizes its own state, not the holder's."""
+        graph = build('reactionDiffusion(_id: "k", zoom: x4)'
+                      '.blendMode(blendTex: cellularAutomata(_id: "k", zoom: x16)).write(o0)')
+        rd, = instances(graph, 'reactionDiffusion', 'global_rd_state')
+        ca, = instances(graph, 'cellularAutomata', 'global_ca_state')
+        self.assertEqual(rd['texture'], 'global_rd_state_id_k@synth.reactionDiffusion')
+        self.assertEqual(ca['texture'], 'global_ca_state_chain_0')
+        self.assertEqual(state_width_param(graph, rd['texture']),
+                         'zoom_id_k@synth.reactionDiffusion')
+        self.assertEqual(state_width_param(graph, ca['texture']), 'zoom_chain_0')
+        self.assertEqual(rd['passes'][0]['uniforms']['zoom_id_k@synth.reactionDiffusion'], 4)
+        self.assertEqual(ca['passes'][0]['uniforms']['zoom_chain_0'], 16)
+
+    def test_labelled_instance_state_does_not_move_with_chain_order(self):
+        """A named instance keeps its state texture when it is written on a later chain."""
+        first = build('reactionDiffusion(_id: "keep", zoom: x4).write(o0)')
+        second = compile_graph("search synth, filter, render\nnoise().write(o0)\n"
+                               "read(o0).reactionDiffusion(_id: \"keep\", zoom: x4).write(o1)\n"
+                               "render(o0)", _REG)
+        for graph in (first, second):
+            node, = instances(graph, 'reactionDiffusion', 'global_rd_state')
+            self.assertEqual(node['texture'], 'global_rd_state_id_keep@synth.reactionDiffusion')
+            self.assertEqual(state_width_param(graph, node['texture']),
+                             'zoom_id_keep@synth.reactionDiffusion')
+            self.assertEqual(
+                [t for t in graph['allocations'] if t.startswith('global_')], [],
+                'state globals are never pooled into physical slots')
+
     def test_single_instances_retain_their_existing_texture_ids(self):
         graph = compile_graph(
             "search synth, filter, render\nperlin().write(o0)\n"

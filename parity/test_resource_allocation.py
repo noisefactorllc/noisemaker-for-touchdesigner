@@ -12,7 +12,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "td"))
 
+from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.graph import resources as R  # noqa: E402
 from noisemaker.compiler.graph.resources import allocate_resources  # noqa: E402
+from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 
 
 class AllocateResourcesTests(unittest.TestCase):
@@ -48,6 +51,173 @@ class AllocateResourcesTests(unittest.TestCase):
         self.assertEqual(allocations["C"], allocations["A"], "C reuses the slot A released")
         self.assertNotEqual(allocations["D"], allocations["C"],
                             "C and D are live together and must not share a slot")
+
+    def test_slot_released_at_pass_i_is_not_reused_at_pass_i(self):
+        """Boundary: `availableAfter < i`, not `<= i`.
+
+        A texture whose last use is pass 1 must stay in its slot through pass 1 while pass 1
+        writes a different texture; only the pass after may take the freed slot.
+        """
+        allocations = allocate_resources([
+            {'outputs': {'out': 'A'}},
+            {'inputs': {'t': 'A'}, 'outputs': {'out': 'B'}},
+            {'inputs': {'t': 'B'}, 'outputs': {'out': 'C'}},
+        ])
+        self.assertEqual(allocations['A'], 'phys_0')
+        self.assertNotEqual(allocations['B'], allocations['A'],
+                            'A is still read at the pass that writes B')
+        self.assertLessEqual(len(set(allocations.values())), 2)
+        self.assertEqual(allocations['C'], 'phys_0', 'C may take the slot A released')
+
+    def test_free_slot_is_the_first_released_not_the_lowest_slot(self):
+        """The search takes the earliest released slot, not the lowest slot id."""
+        allocations = allocate_resources([
+            {'outputs': {'out': 'A'}},
+            {'outputs': {'out': 'B'}},
+            {'inputs': {'first': 'B', 'second': 'A'}, 'outputs': {'out': 'C'}},
+            {'outputs': {'out': 'D'}},
+        ])
+        self.assertEqual((allocations['A'], allocations['B']), ('phys_0', 'phys_1'))
+        self.assertEqual(allocations['C'], 'phys_2')
+        self.assertEqual(allocations['D'], 'phys_1',
+                         'B was released into the free list first, so D takes phys_1')
+
+    def test_in_place_read_write_keeps_its_slot_and_the_next_pass_does_not(self):
+        """A pass that reads and rewrites A releases A once; B (pass 2) must not sit on it."""
+        allocations = allocate_resources([
+            {'outputs': {'out': 'A'}},
+            {'inputs': {'t': 'A'}, 'outputs': {'out': 'A'}},
+            {'inputs': {'t': 'A'}, 'outputs': {'out': 'B'}},
+        ])
+        self.assertEqual(allocations, {'A': 'phys_0', 'B': 'phys_1'})
+
+
+class CompiledGraphSlotsTests(unittest.TestCase):
+    """Slot reuse and allocation invariants on graphs produced by compile_graph."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.registry = EffectRegistry.load_from_directory()
+
+    def compile(self, body):
+        return compile_graph("search synth, mixer, filter, render\n%s\nrender(o0)" % body,
+                             self.registry)
+
+    def first_writes(self, passes):
+        out = {}
+        for index, pass_ in enumerate(passes):
+            for tex in R._outputs(pass_):
+                out.setdefault(tex, index)
+        return out
+
+    def test_blur_scratch_slots_are_reused_across_chained_filters(self):
+        """Two chained blurs share the same two slots, never more (temp ping-pong)."""
+        graph = self.compile('noise(seed: 2).blur().blur().write(o0)')
+        passes = graph['passes']
+        allocations = graph['allocations']
+        self.assertEqual(allocations['node_0_out'], allocations['node_1_out'])
+        self.assertEqual(allocations['node_1__blurTemp'], allocations['node_2__blurTemp'])
+        self.assertNotEqual(allocations['node_0_out'], allocations['node_1__blurTemp'])
+        # Pooling is exhausted: no more than two physical slots for five node textures.
+        node_textures = [t for t in allocations if t.startswith('node_')]
+        self.assertGreaterEqual(len(node_textures), 4)
+        self.assertEqual(len({allocations[t] for t in node_textures}), 2)
+
+    def test_no_pass_clobbers_a_slot_that_is_still_read_later(self):
+        """The canonical no-write-hazard invariant, on real compiled passes."""
+        graph = self.compile('noise(seed: 7).blur().write(o0)'
+                             '\nread(o0).blendMode(blendTex: noise(seed: 9).blur()).write(o1)')
+        passes = graph['passes']
+        allocations = graph['allocations']
+        aliases = R._input_aliases(passes)
+        last_read = {}
+        for index, pass_ in enumerate(passes):
+            for tex in R._textures(pass_, 'inputs'):
+                tex = aliases.get(tex, tex)
+                if not tex.startswith('global_'):
+                    last_read[tex] = index
+        hazards = []
+        for index, pass_ in enumerate(passes):
+            live = {allocations[t]: t for t in
+                    {aliases.get(x, x) for x in R._textures(pass_, 'inputs')}
+                    if not t.startswith('global_') and t in allocations}
+            for tex in R._outputs(pass_):
+                if tex.startswith('global_') or allocations.get(tex) not in live:
+                    continue
+                other = live[allocations[tex]]
+                if other == tex:
+                    continue
+                if last_read.get(other, -1) > index:
+                    hazards.append('pass %d writes %s over live %s' % (index, tex, other))
+        self.assertEqual([], hazards)
+        self.assertEqual([], [t for t in allocations if t.startswith('global_')],
+                         'chain/state globals must never be pooled into slots')
+        # The fixture must actually exercise pooling, or the check above is vacuous.
+        by_slot = {}
+        for tex, slot in allocations.items():
+            by_slot.setdefault(slot, []).append(tex)
+        self.assertTrue([s for s, texes in by_slot.items() if len(texes) > 1],
+                        'expected the compiled fixture to reuse at least one slot')
+
+    def test_ring_buffer_rewrites_its_own_slot_each_pass(self):
+        """A ping-pong ring rewrites the slot it samples on the same pass, and that is legal.
+
+        `temporalAberration` writes h8 at pass 2 while reading h7 on the same slot, and each
+        later pass does the same one step further along, through pass 8. Release enqueues
+        `availableAfter = i` and only `< i` is reusable, so the writer may take the slot it
+        just read. Pass 9 re-seeds h1 from `node_0_out`, but it no longer reads that slot,
+        so the ring's re-seed is an ordinary rewrite, not a same-slot hazard.
+        """
+        graph = self.compile('noise(seed: 5).temporalAberration().write(o0)')
+        passes = graph['passes']
+        allocations = graph['allocations']
+        aliases = R._input_aliases(passes)
+        ring = [t for t in allocations if '__h' in t]
+        self.assertEqual(len(ring), 8)
+        self.assertEqual(len({allocations[t] for t in ring}), 1,
+                         'the history ring must rotate inside one physical slot')
+        last_read = {}
+        for index, pass_ in enumerate(passes):
+            for tex in R._textures(pass_, 'inputs'):
+                tex = aliases.get(tex, tex)
+                if not tex.startswith('global_'):
+                    last_read[tex] = index
+        rewrites = []
+        for index, pass_ in enumerate(passes):
+            read = {aliases.get(x, x) for x in R._textures(pass_, 'inputs')}
+            for tex in R._outputs(pass_):
+                same_slot = [r for r in read
+                             if not r.startswith('global_') and allocations.get(r) == allocations.get(tex)]
+                if same_slot and tex != same_slot[0]:
+                    rewrites.append(index)
+                    self.assertEqual(last_read[same_slot[0]], index,
+                                     'slot reused while %s is still read later' % same_slot[0])
+        self.assertEqual(rewrites, [2, 3, 4, 5, 6, 7, 8],
+                         'each ring pass 2-8 must rewrite the slot it sampled; pass 9 only re-seeds')
+        # Pass 9 is the boundary: it writes h1 again but reads node_0_out (another slot).
+        self.assertEqual(allocations['node_1__h1'], allocations['node_1__h8'])
+        self.assertNotEqual(allocations['node_0_out'], allocations['node_1__h1'],
+                            'the re-seed pass must not sit on the slot it reads')
+
+    def test_slot_sharing_always_follows_the_release_order(self):
+        """Every sharer of a slot is dead strictly before the next holder is first written."""
+        graph = self.compile('noise(seed: 3).blur().write(o0)\n'
+                             'read(o0).blendMode(tex: noise(seed: 4).blur()).write(o1)')
+        passes = graph['passes']
+        allocations = graph['allocations']
+        lifetime = R._analyze_liveness(passes, R._input_aliases(passes))
+        write_at = self.first_writes(passes)
+        by_slot = {}
+        for tex, slot in allocations.items():
+            by_slot.setdefault(slot, []).append(tex)
+        self.assertTrue([s for s, texes in by_slot.items() if len(texes) > 1],
+                        'expected the pool to reuse at least one slot')
+        for slot, texes in by_slot.items():
+            ordered = sorted(texes, key=lambda t: write_at[t])
+            for previous, current in zip(ordered, ordered[1:]):
+                self.assertLess(lifetime[previous][1], write_at[current],
+                                'slot %s: %s live through pass %d, reused at pass %d'
+                                % (slot, previous, lifetime[previous][1], write_at[current]))
 
 
 if __name__ == "__main__":
