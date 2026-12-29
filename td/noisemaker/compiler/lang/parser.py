@@ -462,6 +462,20 @@ class _Parser:
         self._expect(T.RBRACE, "Expect '}'")
         return body
 
+    def _parse_condition(self):
+        # `if`/`elif` conditions tolerate comments before '(', after '(' and
+        # before ')' (canonical parser.js skips them at each of those points).
+        saved = self._current
+        self._collect_comments()
+        if self._peek().type != T.LPAREN:
+            self._current = saved
+        self._expect(T.LPAREN, "Expect '('")
+        self._collect_comments()
+        condition = self._parse_additive()
+        self._collect_comments()
+        self._expect(T.RPAREN, "Expect ')'")
+        return condition
+
     def _parse_part_body(self):
         self._expect(T.LBRACE, "Expect '{'")
         body = []
@@ -528,22 +542,27 @@ class _Parser:
         tt = self._peek().type
         if tt == T.IF:
             self._advance()
-            self._expect(T.LPAREN, "Expect '('")
-            condition = self._parse_additive()
-            self._expect(T.RPAREN, "Expect ')'")
+            condition = self._parse_condition()
             then = self._parse_block()
             elif_ = []
-            while self._peek().type == T.ELIF:
+            while True:
+                saved = self._current
+                self._collect_comments()
+                if self._peek().type != T.ELIF:
+                    self._current = saved
+                    break
                 self._advance()
-                self._expect(T.LPAREN, "Expect '('")
-                ec = self._parse_additive()
-                self._expect(T.RPAREN, "Expect ')'")
+                ec = self._parse_condition()
                 body = self._parse_block()
                 elif_.append({'condition': ec, 'then': body})
             else_branch = None
+            saved = self._current
+            self._collect_comments()
             if self._peek().type == T.ELSE:
                 self._advance()
                 else_branch = self._parse_block()
+            else:
+                self._current = saved
             return {'type': K.IfStmt, 'condition': condition, 'then': then,
                     'elif': elif_, 'else': else_branch}
         if tt == T.BREAK:
