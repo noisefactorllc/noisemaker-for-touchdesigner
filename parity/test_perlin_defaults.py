@@ -20,6 +20,21 @@ def _perlin_graph(registry, call):
     return next(p for p in graph['passes'] if p['func'] == 'perlin')['uniforms']
 
 
+def _perlin_pass(registry, call):
+    src = f'search synth\n{call}.write(o0)\nrender(o0)\n'
+    graph = compile_graph(src, registry)
+    return next(p for p in graph['passes'] if p['func'] == 'perlin')
+
+
+def _diagnostics(registry, call):
+    """Validate without compiling: compile_graph only raises on errors."""
+    from noisemaker.compiler.lang.lexer import lex
+    from noisemaker.compiler.lang.parser import parse
+    from noisemaker.compiler.lang.validator import validate
+    src = f'search synth\n{call}.write(o0)\nrender(o0)\n'
+    return validate(parse(lex(src), registry), registry)['diagnostics']
+
+
 class PerlinDefaultsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,6 +77,25 @@ class PerlinDefaultsTests(unittest.TestCase):
         self.assertEqual(rounded['octaves'], 3)
         self.assertEqual(rounded, three)
         self.assertNotEqual(rounded['octaves'], two['octaves'])
+        self.assertEqual([], _diagnostics(self.registry, 'perlin(octaves: 2.5)'))
+
+    def test_clamped_defaults_report_s002_at_the_argument(self):
+        # Out-of-range values clamp after rounding, and the S002 location is
+        # the argument literal, not the call.
+        for call, key, got, want, column in (
+                ('perlin(octaves: 9)', 'octaves', 9, 6, 17),
+                ('perlin(octaves: 0)', 'octaves', 0, 1, 17),
+                ('perlin(scale: 250)', 'scale', 250, 100, 15),
+                ('perlin(_id: "hero", octaves: 9)', 'octaves', 9, 6, 30)):
+            with self.subTest(call=call):
+                uniforms = _perlin_pass(self.registry, call)['uniforms']
+                self.assertEqual(uniforms[key], want)
+                diagnostics = _diagnostics(self.registry, call)
+                self.assertEqual(['S002'], [d['code'] for d in diagnostics])
+                self.assertEqual((2, column),
+                                 (diagnostics[0]['line'], diagnostics[0]['column']))
+                self.assertIn('clamped to %d' % want, diagnostics[0]['message'])
+                self.assertIn('got %s' % got, diagnostics[0]['message'])
 
 
 if __name__ == '__main__':

@@ -126,6 +126,8 @@ class RecursiveTextureCallTest(unittest.TestCase):
         self.assertEqual(3, errors[0]['line'])
         self.assertEqual('blendMode', errors[0]['identifier'])
         self.assertIn('Illegal chain structure', errors[0]['message'])
+        # The site is the `c()` inside `noise().c()`, not the chain input.
+        self.assertEqual(37, errors[0]['column'])
 
     def test_mutual_saved_calls_are_refused_with_s005(self):
         # `a` reads `b`, `b` reads `a`: the cycle is caught at the call site
