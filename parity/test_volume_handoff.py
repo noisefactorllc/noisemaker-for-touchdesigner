@@ -108,6 +108,27 @@ class VolumeHandoffTests(unittest.TestCase):
                              render['outputs']['color'].replace('_out', '_screenGeoBuffer'))
             self.assertEqual(render['uniforms']['volumeSize_chain_0'], SIZE)
 
+    def test_handoff_drops_inherits_flag_while_control_sets_it(self):
+        # inheritsVolumeSize marks that render3d reads its size from the bound
+        # upstream volume; a 2D starter clears the 3D cursor, so the handoff
+        # renderer must own its size instead of inheriting one it cannot see.
+        self.assertNotIn('inheritsVolumeSize', self._only(self.handoff, 'render3d'))
+        self.assertIs(self._only(self.control, 'render3d')['inheritsVolumeSize'], True)
+
+    def test_volume_size_follows_the_producer_enum(self):
+        # The size is taken from the producer's own volumeSize, not from
+        # render3d's default (64), in both the handoff and the control path.
+        registry = EffectRegistry.load_from_directory()
+        for size, enum_member in ((32, 'x32'), (128, 'x128')):
+            with self.subTest(enum_member=enum_member):
+                producer = 'noise3d(volumeSize: %s).write3d(vol0, geo0)\n' % enum_member
+                for source in (HANDOFF, CONTROL):
+                    compiled = compile_graph(
+                        HEADER + producer + source[len(HEADER) + len(PRODUCER):], registry)
+                    render = self._only(compiled, 'render3d')
+                    self.assertEqual(render['uniforms']['volumeSize'], size)
+                    self.assertEqual(render['uniforms']['volumeSize_chain_0'], size)
+
 
 if __name__ == '__main__':
     unittest.main()
