@@ -186,6 +186,130 @@ class CompileParityTests(unittest.TestCase):
                               'noise()/* a /* b */.write(o0)\n')
 
 
+class MaybeBodyCommentTests(unittest.TestCase):
+    """A `maybe(p) { ... }` body has the same comment slots as a block.
+
+    `_parse_chain_tail` leaves comments that precede `}` unconsumed (they
+    belong to no statement), so the body parser must skip them itself:
+    `{ .blur() /*c*/ }` is the same program as `{ .blur() }`, and a body of
+    nothing but comments is an empty body rather than a syntax error.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.registry = EffectRegistry.load_from_directory()
+
+    # `.blur()`/`.tint()` live in `filter`, so this class needs both namespaces.
+    HEAD2 = 'search synth, filter\n'
+
+    def program(self, src):
+        return json.dumps(compile_graph(self.HEAD2 + src, self.registry)['passes'],
+                          sort_keys=True)
+
+    def body(self, src):
+        ast_ = parse(lex('search synth, filter\n' + src + '\n'), self.registry)
+        tail = ast_['plans'][0]['chain'][1]
+        self.assertEqual(tail['type'], 'MaybeTail')
+        return tail['body']
+
+    def assertSameProgram(self, plain, commented):
+        expected = self.program(plain)
+        self.assertIn('synth.', expected)  # non-vacuity: a real effect compiled
+        self.assertEqual(self.program(commented), expected)
+
+    def test_comment_before_the_body_closer_keeps_the_step(self):
+        self.assertSameProgram('noise().maybe(1) { .blur() }.write(o0)\n',
+                               'noise().maybe(1) { .blur() ' + C + ' }.write(o0)\n')
+
+    def test_comment_before_the_closer_of_a_nested_body(self):
+        self.assertSameProgram(
+            'noise().maybe(1) { .blur().maybe(1) { .tint(color: 1) } }.write(o0)\n',
+            'noise().maybe(1) { .blur().maybe(1) { .tint(color: 1) ' + C
+            + ' } }.write(o0)\n')
+
+    def test_back_to_back_comments_before_the_closer(self):
+        self.assertSameProgram('noise().maybe(1) { .blur() }.write(o0)\n',
+                               'noise().maybe(1) { .blur() ' + C + ' ' + C
+                               + ' ' + C + ' }.write(o0)\n')
+
+    def test_comment_leading_the_first_step_attaches_to_that_step(self):
+        # The comment is an annotation on `.blur()`, never a body statement of
+        # its own: the body stays one step and differs from the plain body only
+        # by `leadingComments`.
+        plain = self.body('noise().maybe(1) { .blur() }.write(o0)')
+        commented = self.body('noise().maybe(1) { ' + C + ' .blur() }.write(o0)')
+        self.assertEqual((len(plain), len(commented)), (1, 1))
+        self.assertEqual(commented[0]['leadingComments'], [C])
+        strip_loc = lambda body: [{k: v for k, v in n.items()  # noqa: E731
+                                  if k not in ('loc', 'leadingComments')} for n in body]
+        self.assertEqual(strip_loc(commented), strip_loc(plain))
+
+    def test_body_tolerates_no_space_between_the_brace_and_the_comment(self):
+        # `{`+comment and comment+`}` with no padding at all: a body of nothing
+        # but a comment must not depend on surrounding whitespace.
+        self.assertEqual(len(self.body('noise().maybe(1){' + C + '}'
+                                       '.write(o0)')), 0)
+        self.assertSameProgram('noise().maybe(1) { .blur() }.write(o0)\n',
+                               'noise().maybe(1) {' + C + '.blur()'
+                               + C + '}.write(o0)\n')
+
+    def test_body_comments_do_not_leak_into_the_next_statement(self):
+        # The closer-side comments are consumed by the body; the comment after
+        # `}` still binds to the following statement, and nothing is lost.
+        ast_ = parse(lex('search synth, filter\n'
+                         'noise().maybe(1) { .blur() ' + C + ' } ' + C + '\n'
+                         'let x = 1\n'), self.registry)
+        self.assertEqual(len(ast_['plans']), 1)
+        self.assertEqual([v['leadingComments'] for v in ast_['vars']],
+                         [[C]])
+
+    def test_unterminated_comment_inside_the_body_is_a_lexer_error(self):
+        # An opener with no closer must not be silently swallowed as a body
+        # comment; it fails at the lexer, before the body parser runs.
+        with self.assertRaises(DslSyntaxError) as caught:
+            compile_graph(self.HEAD2 + 'noise().maybe(1) { .blur() /* x }.write(o0)\n',
+                          self.registry)
+        error = caught.exception
+        self.assertEqual(error.diagnostic['code'], 'L003')
+        self.assertEqual(error.diagnostic['stage'], 'lexer')
+        self.assertEqual((error.line, error.col), (2, 28))
+        self.assertEqual(str(error), 'Unterminated comment at line 2 col 28')
+
+    def test_a_body_of_only_comments_is_empty(self):
+        for tpl in ('noise().maybe(1) { ' + C + ' }.write(o0)',
+                    'noise().maybe(1) {' + C + '}.write(o0)',
+                    'noise().maybe(1) { ' + C + ' ' + C + ' }.write(o0)'):
+            self.assertEqual(len(self.body(tpl)), 0, tpl)
+        # An empty body still compiles: the tail is a no-op passthrough.
+        self.assertSameProgram('noise().write(o0)\n',
+                               'noise().maybe(1) { ' + C + ' }.write(o0)\n')
+
+    def test_comment_between_the_probability_and_the_body_is_not_a_slot(self):
+        # `maybe`'s `)` and `{` are read back-to-back, like a branch brace on
+        # `if` before its own slot rule: no collectComments() call, so the
+        # comment form is rejected at the `{` rather than silently skipped.
+        # The position is the comment's own start, not the `{` after it: the
+        # same rule reported at a different column for each spelling.
+        for src, col in (('noise().maybe(1) ' + C + ' { .blur() }.write(o0)\n', 18),
+                         ('noise().maybe(1)' + C + ' { .blur() }.write(o0)\n', 17)):
+            with self.assertRaises(DslSyntaxError) as caught:
+                compile_graph(HEAD + src, self.registry)
+            error = caught.exception
+            self.assertEqual(error.diagnostic['code'], 'P001')
+            self.assertEqual(error.diagnostic['stage'], 'parser')
+            self.assertEqual((error.line, error.col), (2, col))
+            self.assertEqual(str(error), "Expect '{' at line 2 col %d" % col)
+
+    def test_comment_leading_a_maybe_tail_is_collected(self):
+        # `_parse_chain`'s tail branch collects the comment before `maybe` and
+        # keeps it on the tail, so the compiled program is unchanged.
+        self.assertSameProgram('noise().maybe(1) { .blur() }.write(o0)\n',
+                               'noise()' + C + '.maybe(1) { .blur() }.write(o0)\n')
+        ast_ = parse(lex(self.HEAD2 + 'noise()' + C + '.maybe(1) { .blur() }\n'),
+                     self.registry)
+        self.assertEqual(ast_['plans'][0]['chain'][1]['leadingComments'], [C])
+
+
 class NoSeparatorSlotTests(unittest.TestCase):
     """Slots the reference grammar reads back-to-back reject the comment form."""
 

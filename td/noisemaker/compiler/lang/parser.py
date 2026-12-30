@@ -643,6 +643,9 @@ class _Parser:
         self._expect(T.RPAREN, "Expect ')'")
         self._expect(T.LBRACE, "Expect '{'")
         body = self._parse_chain_tail()
+        # Comments before '}' have no statement to attach to, exactly as in
+        # _parse_block: `{ .write(o0) /*c*/ }` must not fail on the closer.
+        self._collect_comments()
         self._expect(T.RBRACE, "Expect '}'")
         return {'type': K.MaybeTail, 'probability': probability, 'body': body,
                 'loc': ast.loc(t.line, t.col)}
