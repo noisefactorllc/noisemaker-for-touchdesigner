@@ -207,6 +207,46 @@ class Contracts2xTests(unittest.TestCase):
             with self.assertRaises(shader_includes.ShaderIncludeError):
                 shader_includes.expand_shader_includes('#include "shared/a.glsl"\n', shared_root=tmp)
 
+    def test_include_depth_boundary_and_line_endings(self):
+        def chain(links):
+            names = [f'shared/c{index}.glsl' for index in range(links)]
+
+            def resolver(target):
+                index = names.index(target)
+                if index + 1 < links:
+                    return '#include "%s"\n' % names[index + 1]
+                return 'int leaf%d;\n' % index
+
+            return resolver
+
+        # Depth counts #include edges: 8 links expand, 9 exceed MAX_INCLUDE_DEPTH.
+        for links in (8, shader_includes.MAX_INCLUDE_DEPTH):
+            out = shader_includes.expand_shader_includes(
+                '#include "%s"\n' % 'shared/c0.glsl', resolver=chain(links)
+            )
+            self.assertIn('int leaf%d;' % (links - 1), out)
+        with self.assertRaises(shader_includes.ShaderIncludeError):
+            shader_includes.expand_shader_includes(
+                '#include "shared/c0.glsl"\n', resolver=chain(shader_includes.MAX_INCLUDE_DEPTH + 1)
+            )
+
+        # A directive ends at CRLF or a lone CR, and must still start a line.
+        for newline in ('\r\n', '\r'):
+            out = shader_includes.expand_shader_includes('#include "shared/hash.glsl"%svoid main(){}%s' % (newline, newline))
+            self.assertIn('uint nm_hash_u32(uint u)', out)
+            self.assertIn('void main(){}', out)
+        crlf_dup = '#include "shared/hash.glsl"\r\n#include "shared/hash.glsl"\r\n'
+        with self.assertRaises(shader_includes.ShaderIncludeError) as ctx:
+            shader_includes.expand_shader_includes(crlf_dup)
+        self.assertIn('duplicate-include', str(ctx.exception))
+        bare_eof = shader_includes.expand_shader_includes('#include "shared/hash.glsl"')
+        self.assertIn('uint nm_hash_u32(uint u)', bare_eof)
+
+        # A directive that closes a block comment on the same line is not at line start.
+        commented = shader_includes.expand_shader_includes('/* x */#include "shared/hash.glsl"\n')
+        self.assertIn('#include "shared/hash.glsl"', commented)
+        self.assertNotIn('nm_hash_u32', commented)
+
     def test_shaders_pragma_three_precision_and_p014(self):
         for pragma, expected in (('shaders 1', '1'), ('shaders 1.5', '1.5'), ('shaders 1.0.353', '1.0.353')):
             ast = parse(lex(f'search synth\n{pragma}\nnoise().write(o0)\nrender(o0)\n'), self.registry)

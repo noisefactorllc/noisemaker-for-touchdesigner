@@ -152,6 +152,48 @@ class CubemapTests(unittest.TestCase):
                         if defect != "TEST_STALE_SOURCE":
                             self.assertFalse(report.exists())
 
+    def test_cubemap_layout_and_source_guards_agree(self):
+        """The ledger validator, the PNG assembler, and this suite share one cross layout."""
+        ledger = runpy.run_path(str(REPO / "parity/write-ledger.py"))
+        cross_script = runpy.run_path(str(REPO / "parity/cube_cross.py"))
+        expected = [list(cell) for cell in CELLS]
+        self.assertEqual(ledger["CUBEMAP_PROTOCOL"]["cross_cells"], expected)
+        self.assertEqual([list(cell) for cell in cross_script["CROSS_CELL"]], expected)
+        self.assertEqual(PROTOCOL["cross_cells"], expected)
+
+        # cubemap_sources fails closed on unsupported cases, symlinks, and empty runtimes.
+        with tempfile.TemporaryDirectory(prefix="nm-td-cube-src-") as temp:
+            root = Path(temp)
+            runtime = root / "td/noisemaker"
+            runtime.mkdir(parents=True)
+            (runtime / "probe.py").write_text("version = 1\n")
+            for relative in BOUND_FILES:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO / relative, target)
+            (root / "parity/programs").mkdir()
+            for name in CASES:
+                shutil.copy2(REPO / "parity/programs" / f"{name}.dsl", root / "parity/programs" / f"{name}.dsl")
+
+            sources = ledger["cubemap_sources"](root, CASES[0])
+            self.assertIn("td/noisemaker/probe.py", sources)
+            self.assertIn("scripts/test", sources)
+
+            with self.assertRaises(ValueError):
+                ledger["cubemap_sources"](root, "notACubemapCase")
+
+            (runtime / "alias.py").symlink_to(runtime / "probe.py")
+            with self.assertRaises(ValueError):
+                ledger["cubemap_sources"](root, CASES[0])
+            (runtime / "alias.py").unlink()
+
+            (runtime / "probe.py").unlink()
+            cache = runtime / "__pycache__"
+            cache.mkdir()
+            (cache / "probe.cpython-313.pyc").write_bytes(b"\0")
+            with self.assertRaises(ValueError):
+                ledger["cubemap_sources"](root, CASES[0])
+
     def test_stage_routes_cubemaps_outside_the_static_golden_batch(self):
         stage = runpy.run_path(str(REPO / "parity/stage_coverage.py"))
         with tempfile.TemporaryDirectory(prefix="nm-td-cube-stage-") as temp:
