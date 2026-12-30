@@ -57,8 +57,32 @@ _INTEGRATION_RULES = (
 
 
 def _finite_number(value):
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value))
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An integer literal beyond the float range cannot be a uniform; it is
+        # unusable exactly like a nan/inf one, not an exception to the frame.
+        return False
+
+
+def _valid_audio_band(band):
+    return (_finite_number(band) and float(band).is_integer()
+            and 0 <= band <= 4)
+
+
+def _integer_in(value, low, high):
+    return (_finite_number(value) and float(value).is_integer()
+            and low <= value <= high)
+
+
+def _is_hashable(value):
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
 
 
 def _member(value, name, default=None):
@@ -99,35 +123,56 @@ def _scale(value, value_range):
 def _resolve_field(value, normalized_time, value_range, external_state, depth,
                    stack, fallback, wall_time_ms):
     if automation_type(value):
-        return _evaluate(value, normalized_time, value_range, external_state,
-                         depth + 1, stack, wall_time_ms)
+        resolved = _evaluate(value, normalized_time, value_range, external_state,
+                             depth + 1, stack, wall_time_ms)
+        # A nested descriptor can overflow its own min/max span and hand back
+        # nan/inf. That is not a usable reading for the outer field, so take
+        # the same fallback a non-finite literal gets.
+        return resolved if _finite_number(resolved) else fallback
     return value if _finite_number(value) else fallback
 
 
 def _osc_sine(value):
-    return (1 - math.cos(value * _TAU)) * 0.5
+    argument = value * _TAU
+    if not math.isfinite(argument):
+        return 0.0
+    return (1 - math.cos(argument)) * 0.5
 
 
 def _osc_tri(value):
+    if not math.isfinite(value):
+        return 0.0
     fraction = value - math.floor(value)
     return 1 - abs(fraction * 2 - 1)
 
 
 def _osc_saw(value):
+    if not math.isfinite(value):
+        return 0.0
     return value - math.floor(value)
 
 
 def _osc_saw_inv(value):
+    if not math.isfinite(value):
+        return 0.0
     return 1 - _osc_saw(value)
 
 
 def _osc_square(value):
+    if not math.isfinite(value):
+        return 0.0
     return 1 if _osc_saw(value) >= 0.5 else 0
 
 
 def _hash21(px, py, seed):
-    x = math.fmod(px * 234.34 + seed, 1)
-    y = math.fmod(py * 435.345 + seed, 1)
+    x = px * 234.34 + seed
+    y = py * 435.345 + seed
+    if not (math.isfinite(x) and math.isfinite(y)):
+        # A phase or seed that overflowed the lattice multiply cannot be
+        # hashed; hold the neutral value instead of raising out of math.fmod.
+        return 0.0
+    x = math.fmod(x, 1)
+    y = math.fmod(y, 1)
     if x < 0:
         x += 1
     if y < 0:
@@ -136,6 +181,9 @@ def _hash21(px, py, seed):
 
 
 def _noise2d(px, py, seed):
+    if not (math.isfinite(px) and math.isfinite(py)):
+        # A coordinate that overflowed cannot be floored into a lattice cell.
+        return 0.0
     ix, iy = math.floor(px), math.floor(py)
     fx, fy = px - ix, py - iy
     fx = fx * fx * (3 - 2 * fx)
@@ -149,6 +197,8 @@ def _noise2d(px, py, seed):
 
 
 def _osc_noise(value, seed):
+    if not (math.isfinite(value) and math.isfinite(seed)):
+        return 0.0
     angle = math.fmod(value, 1) * _TAU
     loop_x, loop_y = math.cos(angle) * 2, math.sin(angle) * 2
     return (_noise2d(loop_x + seed, loop_y + seed, seed)
@@ -161,16 +211,26 @@ def _osc_noise2d(time, speed, seed):
     wrap, and the value-noise stage reads the result. osc() has no spatial
     position, so both stages sample a fixed position derived from the seed."""
     def periodic(x, v):
-        return (math.sin((x - v) * _TAU) + 1) * 0.5
+        argument = (x - v) * _TAU
+        if not math.isfinite(argument):
+            return 0.0
+        return (math.sin(argument) + 1) * 0.5
 
     px = (abs(math.fmod(seed, 16)) + 0.5) / 16
     py = (abs(math.fmod(math.floor(seed / 16), 16)) + 0.5) / 16
     time_noise = _noise2d(px, py, seed + 12345)
     value_noise = _noise2d(px, py, seed)
-    return periodic(periodic(time, time_noise) * speed, value_noise)
+    position = periodic(time, time_noise) * speed
+    if not math.isfinite(position):
+        return 0.0
+    return periodic(position, value_noise)
 
 
 def _osc_primitive(osc_type, value):
+    if not math.isfinite(value):
+        # An overflowed phase cannot be floored; hold the neutral sample so a
+        # speed integral at extreme magnitudes stays a finite reading.
+        return 0.0
     whole = math.floor(value)
     fraction = value - whole
     if osc_type == 0:
@@ -259,6 +319,10 @@ def _evaluate_oscillator(config, normalized_time, external_state, depth,
         3: _osc_saw_inv, 4: _osc_square,
     }
     osc_type = config.get('oscType')
+    if not _is_hashable(osc_type):
+        # An unhashable kind cannot index raw_by_type; it is a malformed
+        # descriptor, so it holds the minimum like an unknown kind.
+        return minimum
     if osc_type == 6:
         rate = _resolve_field(config.get('speed'), normalized_time,
                               _AUTOMATION_FIELD_RANGES['oscillatorSpeed'], external_state,
@@ -280,6 +344,8 @@ def _selected_entry(state, config, collection_name):
     if not isinstance(collection, dict):
         return None
     if identity:
+        if not _is_hashable(identity):
+            return None
         entry = collection.get(identity)
         if entry is None or _member(entry, 'connected', True) is not True:
             return None
@@ -304,6 +370,9 @@ def _midi_channel(state, channel_number):
     channels = _member(state, 'channels')
     if _finite_number(channel_number) and float(channel_number).is_integer():
         channel_number = int(channel_number)
+    if not _is_hashable(channel_number):
+        # A malformed channel selector must not index the snapshot.
+        channel_number = None
     if isinstance(channels, dict):
         return channels.get(str(channel_number), channels.get(channel_number,
                             channels.get('1', channels.get(1))))
@@ -331,11 +400,13 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
         return minimum
 
     def integer_in(value, low, high):
-        return _finite_number(value) and float(value).is_integer() and low <= value <= high
+        return _integer_in(value, low, high)
 
     def indexed(values, key, default=0):
         if _finite_number(key) and float(key).is_integer():
             key = int(key)
+        elif not _is_hashable(key):
+            return default
         if isinstance(values, dict):
             return values.get(key, values.get(str(key), default))
         if isinstance(values, (list, tuple)) and integer_in(key, 0, len(values) - 1):
@@ -343,6 +414,11 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
         return default
 
     mode = config.get("mode", 4)
+    if not _integer_in(mode, 0, 10):
+        # A malformed or out-of-range mode would otherwise fall through to an
+        # unnormalised legacy read (or raise comparing a str/None to an int).
+        return minimum
+    mode = int(mode)
     has_zone = "zone" in config
     if has_zone and ("channel" in config or not integer_in(config["zone"], 0, 1)):
         return minimum
@@ -366,8 +442,15 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
     key = _member(note, "key", 0)
     velocity = _member(note, "velocity", 0)
     def unit(raw, denominator, default):
-        if not _finite_number(raw):
+        if raw is None:
             raw = default
+        elif not _finite_number(raw):
+            # Present but non-finite: an unusable capture, not a missing one.
+            return minimum
+        if not 0 <= raw <= denominator:
+            # A host capture outside the documented span is not a usable
+            # reading; hold the minimum instead of leaking past min/max.
+            return minimum
         return minimum + raw / denominator * (maximum - minimum)
 
     def rest(value):
@@ -377,19 +460,19 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
         cc = config.get("cc", 1)
         if not integer_in(cc, 0, 31 if mode == 6 else 127):
             return minimum
-        raw = indexed(_member(channel, "cc14" if mode == 6 else "cc"), cc)
+        raw = indexed(_member(channel, "cc14" if mode == 6 else "cc"), cc, None)
         return unit(raw, 16383 if mode == 6 else 127, 0)
     if mode == 7:
         parameter = config.get("nrpn")
         if not integer_in(parameter, 0, 16382):
             return minimum
-        return unit(indexed(_member(channel, "nrpn"), parameter), 16383, 0)
+        return unit(indexed(_member(channel, "nrpn"), parameter, None), 16383, 0)
     if mode == 8:
-        return unit(_member(channel, "pitchBend", 8192), 16383, 8192)
+        return unit(_member(channel, "pitchBend"), 16383, 8192)
     if mode == 9:
-        return unit(_member(channel, "pressure", 0), 127, 0)
+        return unit(_member(channel, "pressure"), 127, 0)
     if mode == 10:
-        return unit(indexed(_member(channel, "polyPressure"), key), 127, 0)
+        return unit(indexed(_member(channel, "polyPressure"), key, None), 127, 0)
     raw = 0
     if mode == 0:
         raw = rest(key)
@@ -401,6 +484,9 @@ def _evaluate_midi(config, midi_state, wall_time_ms, minimum, maximum, sensitivi
         raw = rest(key if mode == 3 else velocity)
         decay = _trigger_decay(wall_time_ms, _member(note, "time", wall_time_ms), sensitivity)
         raw *= 1.0 - decay
+    if not _finite_number(raw) or not 0 <= raw <= 127:
+        # key/velocity are 0..127 and nothing upstream guarantees a clamp.
+        return minimum
     return minimum + (raw / 127) * (maximum - minimum)
 
 
@@ -451,6 +537,12 @@ def _evaluate_audio(config, state, minimum, maximum):
     if config.get('_invalid') or state is None:
         return minimum
     band = config.get('band')
+    if not _valid_audio_band(band):
+        # get_audio_input_requirements already requests no capture for a
+        # non-integer band (bool included); the evaluator must agree and read
+        # nothing rather than guessing a band from a comparison.
+        return minimum
+    band = int(band)
     if band == 0:
         raw = _member(state, 'low', 0)
     elif band == 1:
@@ -462,9 +554,23 @@ def _evaluate_audio(config, state, minimum, maximum):
     elif band == 4:
         if _member(state, 'rawReady', _member(state, 'raw_ready', False)) is not True:
             return minimum
-        raw = (max(-1, min(1, _member(state, 'raw', 0) or 0)) + 1) * 0.5
+        raw = _member(state, 'raw', 0)
+        if raw is None:
+            raw = 0
+        if isinstance(raw, bool):
+            raw = int(raw)
+        if not _finite_number(raw):
+            # The -1..1 clamp runs through min()/max(), which raises TypeError
+            # for a textual/container capture and silently saturates NaN/inf to
+            # full scale. Bands 0..3 already hold the minimum here.
+            return minimum
+        raw = (max(-1, min(1, raw)) + 1) * 0.5
     else:
         raw = 0
+    if not _finite_number(raw):
+        # A NaN/inf capture propagates through the 0..1 clamp and leaks a
+        # non-finite uniform into the graph; hold the minimum instead.
+        return minimum
     raw = max(0, min(1, raw))
     return minimum + raw * (maximum - minimum)
 
@@ -520,6 +626,10 @@ def resolve_uniform_value(value, normalized_time, param_spec=None, external_stat
     """Resolve an automation descriptor at normalized time, scaled to its consumer."""
     if not automation_type(value):
         return value
+    if not _finite_number(normalized_time):
+        # A NaN/inf normalised time aborts floor()/fmod() in every oscillator
+        # kind; hold the deterministic t=0 reading for the whole descriptor.
+        normalized_time = 0.0
     resolved = _evaluate(value, normalized_time, param_spec, external_state or {})
     if isinstance(param_spec, dict) and param_spec.get('type') == 'int':
         from ..compiler.lang.discrete_int import coerce_discrete_int, js_round

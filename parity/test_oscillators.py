@@ -488,6 +488,8 @@ class OscillatorTimeDomainEdgeTests(unittest.TestCase):
 class NestedSpeedIntegrationTests(unittest.TestCase):
     """An oscillator used as `speed` integrates; the closed form is exact."""
 
+    KINDS = range(7)
+
     def test_integrate_simple_matches_a_direct_antiderivative(self):
         def saw_primitive(value):
             whole = math.floor(value)
@@ -595,6 +597,116 @@ class NestedSpeedIntegrationTests(unittest.TestCase):
                     self.assertLessEqual(value, 1 + 1e-9)
                 self.assertEqual(values, [resolve_uniform_value(outer, i / 20)
                                           for i in range(21)])
+
+    def test_non_finite_normalized_time_holds_the_zero_reading(self):
+        # normalized_time is documented as 0..1, but a host integration bug can
+        # hand over NaN/inf. floor()/fmod() raised ValueError/OverflowError for
+        # kinds 1..5 and kind 0/6 leaked NaN, aborting the frame mid-graph.
+        for bad_time in (float("nan"), float("inf"), float("-inf")):
+            for kind in range(7):
+                for speed, offset in ((1, 0), (4.25, 0.375), (-2.5, 3.5)):
+                    with self.subTest(time=bad_time, kind=kind, speed=speed):
+                        config = oscillator(kind, speed=speed, offset=offset)
+                        resolved = resolve_uniform_value(config, bad_time)
+                        self.assertEqual(resolve_uniform_value(config, 0), resolved)
+                        self.assertTrue(math.isfinite(resolved))
+
+    def test_non_finite_time_holds_t_zero_for_nested_fields(self):
+        # The guard must apply before nested min/max/offset/seed descriptors
+        # resolve, so a nested automation sees a usable time too.
+        for bad_time in (float("nan"), float("inf")):
+            for kind in range(7):
+                for field in ("min", "max", "offset", "seed"):
+                    with self.subTest(time=bad_time, kind=kind, field=field):
+                        nested = oscillator(2, min=0, max=1)
+                        config = oscillator(kind)
+                        config[field] = nested
+                        self.assertTrue(math.isfinite(
+                            resolve_uniform_value(config, bad_time)))
+                        self.assertEqual(resolve_uniform_value(config, 0),
+                                         resolve_uniform_value(config, bad_time))
+
+    def test_unhashable_osc_kind_holds_the_minimum_instead_of_raising(self):
+        # `oscType` indexed a raw dict; a list/dict/set/bytearray raised
+        # TypeError out of resolve_uniform_value and aborted the frame.
+        for kind in ([], {}, set(), bytearray(b"x"), ["a"], {"a": 1}):
+            with self.subTest(value=type(kind).__name__):
+                config = oscillator(0, min=0.25, max=1)
+                config["oscType"] = kind
+                self.assertEqual(0.25, resolve_uniform_value(config, 0.0))
+        self.assertEqual(1, resolve_uniform_value(oscillator(0, min=0, max=1), 0.5))
+
+    def test_extreme_finite_phase_terms_stay_finite_instead_of_raising(self):
+        # speed/offset/seed are finite and individually accepted, but
+        # time * 1e308 overflows to inf, and inf reaches floor()/fmod()/sin().
+        # Every kind must hold a reading instead of raising out of the frame.
+        for field, value in (("speed", 1e308), ("speed", -1e308),
+                             ("offset", 1e308), ("offset", -1e308),
+                             ("seed", 1e308), ("seed", -1e308)):
+            for kind in self.KINDS:
+                with self.subTest(field=field, value=value, kind=kind):
+                    config = oscillator(kind)
+                    config[field] = value
+                    for time in (0.1, 2.0, 1e6):
+                        resolved = resolve_uniform_value(config, time)
+                        self.assertTrue(math.isfinite(resolved))
+                        self.assertGreaterEqual(resolved, -1e-9)
+                        self.assertLessEqual(resolved, 1 + 1e-9)
+
+    def test_nested_overflowing_field_holds_a_finite_reading_for_every_kind(self):
+        # `seed`/`min`/`max`/`offset`/`speed` accept a nested automation, and a
+        # nested descriptor with a finite but overflowing min/max span resolves
+        # to nan/inf. Kind 6 then died in math.fmod/floor on the seed
+        # (ValueError), and the other kinds leaked that nan/inf into the outer
+        # sample. Each field must fall back to its literal default instead.
+        overflow = oscillator(0, min=-1e308, max=1e308)
+        defaults = {"min": 0, "max": 1, "offset": 0, "seed": 1, "speed": 1}
+        self.assertTrue(math.isinf(resolve_uniform_value(overflow, 0.5)))
+        for kind in self.KINDS:
+            for field in ("min", "max", "offset", "seed", "speed"):
+                with self.subTest(kind=kind, field=field):
+                    nested = oscillator(kind)
+                    nested[field] = dict(overflow)
+                    literal = oscillator(kind)
+                    literal[field] = defaults[field]
+                    for time in (0.0, 0.5, 1.0):
+                        resolved = resolve_uniform_value(nested, time)
+                        self.assertTrue(math.isfinite(resolved))
+                        self.assertGreaterEqual(resolved, -1e-9)
+                        self.assertLessEqual(resolved, 1 + 1e-9)
+                        if field != "speed":
+                            # speed selects the integration path, so only the
+                            # value fields must reproduce the literal reading.
+                            self.assertEqual(resolve_uniform_value(literal, time),
+                                             resolved)
+
+    def test_integer_beyond_float_range_holds_the_fallback(self):
+        # _finite_number called math.isfinite() directly, which raises
+        # OverflowError for an integer literal past ~1.8e308, so a hostile
+        # descriptor aborted the frame from inside the finiteness check itself.
+        oversize = 10 ** 400
+        defaults = {"min": 0, "max": 1, "offset": 0, "seed": 1, "speed": 1}
+        for kind in self.KINDS:
+            for field in ("min", "max", "offset", "seed", "speed"):
+                with self.subTest(kind=kind, field=field):
+                    config = oscillator(kind)
+                    config[field] = oversize
+                    literal = oscillator(kind)
+                    literal[field] = defaults[field]
+                    for time in (0.0, 0.25, 0.5, 1.0):
+                        self.assertEqual(resolve_uniform_value(literal, time),
+                                         resolve_uniform_value(config, time))
+
+    def test_overflowing_min_max_span_is_refused_by_the_int_guard(self):
+        # min/max are finite, but minimum + raw * (maximum - minimum) overflows
+        # to inf. The discrete-int guard is the backstop that keeps a
+        # non-finite reading out of an integer parameter.
+        for kind in self.KINDS:
+            for span in ((-1e308, 1e308), (-1.5e308, 1.5e308)):
+                with self.subTest(kind=kind, span=span):
+                    config = oscillator(kind, min=span[0], max=span[1])
+                    with self.assertRaises(ValueError):
+                        resolve_uniform_value(config, 0.5, {"type": "int"})
 
 
 if __name__ == "__main__":
