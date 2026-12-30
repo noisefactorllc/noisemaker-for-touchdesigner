@@ -91,6 +91,24 @@ class AllocateResourcesTests(unittest.TestCase):
         ])
         self.assertEqual(allocations, {'A': 'phys_0', 'B': 'phys_1'})
 
+    def test_redefining_an_allocated_texid_is_a_noop_for_the_pool(self):
+        """A texId already in `allocations` is skipped, so its span is not restarted.
+
+        Liveness is one [first write, last touch] span per texId: `A` is written at
+        passes 0, 1 and 3 and read at 2 and 4, i.e. [0, 4], released only at its last
+        touch (pass 4). Writing `A` again at pass 3 therefore takes no slot and `A`
+        stays on phys_0 throughout. The only pooled slot comes from `B`, whose single
+        span [2, 2] releases it at pass 2, so `D` (pass 4) takes phys_1, not `A`.
+        """
+        allocations = allocate_resources([
+            {'outputs': {'out': 'A'}},
+            {'outputs': {'out': 'A'}},
+            {'inputs': {'t': 'A'}, 'outputs': {'out': 'B'}},
+            {'outputs': {'out': 'A'}},
+            {'inputs': {'t': 'A'}, 'outputs': {'out': 'D'}},
+        ])
+        self.assertEqual(allocations, {'A': 'phys_0', 'B': 'phys_1', 'D': 'phys_1'})
+
 
 class CompiledGraphSlotsTests(unittest.TestCase):
     """Slot reuse and allocation invariants on graphs produced by compile_graph."""
