@@ -28,6 +28,12 @@ block), `vec3(1,2,3,)`-style trailing commas must be accepted in keyword mode
 but not in array literals, and duplicate keyword keys must resolve last-wins
 without diagnostics while duplicate `subchain` keys must warn.
 
+`subchain(iterations: N)` is the 2.x loop extension (the `iterations` field of
+`passSpec` in `reference/09-authoritative-docs.md` §8.4, `int >= 1`) and is the
+only argument that takes a NUMBER instead of a STRING. Like every keyword value
+it is floored and clamped to 1, but a number token that lexes fine and still has
+no integer value must be rejected as `P006` rather than escaping the parser.
+
 Python stdlib unittest only: no TouchDesigner, no node, no browser.
 """
 
@@ -227,6 +233,50 @@ class TrailingCommaTest(unittest.TestCase):
         self.assertEqual('a', node['name'])
         self.assertIsNone(node.get('subchainArgumentDiagnostics'))
 
+    def test_doubled_comma_between_keyword_arguments_is_unexpected(self):
+        # The keyword branch consumes one COMMA then expects the next key; a
+        # second COMMA has no key to attach to. `solid(a: 1,,` — the stray
+        # comma sits at column 12.
+        self.assertEqual(
+            ('P001', 2, 12),
+            parse_error('solid(a: 1,, b: 2).write(o0)'))
+        self.assertTrue(
+            error_message('solid(a: 1,, b: 2).write(o0)')
+            .startswith('Unexpected token COMMA'))
+
+    def test_doubled_comma_inside_a_nested_object_is_unexpected(self):
+        # `solid(color: hsl(h: 0.1,,` — the stray comma is at column 25.
+        self.assertEqual(
+            ('P001', 2, 25),
+            parse_error('solid(color: hsl(h: 0.1,,)).write(o0)'))
+
+    def test_doubled_comma_never_silently_drops_a_keyword(self):
+        # Both spellings must fail; neither may yield a node with only `a`.
+        self.assertIsNotNone(parse_error('solid(a: 1,, b: 2).write(o0)'))
+        self.assertIsNotNone(parse_error('solid(a: 1, , b: 2).write(o0)'))
+
+    def test_doubled_comma_in_an_array_literal_is_unexpected(self):
+        # `let a = [1,,2]` — the stray comma is at column 12.
+        self.assertEqual(('P001', 2, 12), parse_error('let a = [1,,2]'))
+
+    def test_trailing_comma_inside_a_nested_array_value_is_accepted(self):
+        inner = call_node(
+            'solid(color: hsl(h: 0.1, s: [1, 2,])).write(o0)'
+        )['kwargs']['color']['kwargs']['s']
+        self.assertEqual('ArrayLiteral', inner['type'])
+        self.assertEqual([1.0, 2.0], [e['value'] for e in inner['elements']])
+
+    def test_missing_comma_between_keyword_arguments_is_a_close_paren_error(self):
+        # `solid(a: 1 b: 2)` — the parser expects ')' where `b` sits (column 12).
+        self.assertEqual(('P002', 2, 12), parse_error('solid(a: 1 b: 2).write(o0)'))
+
+    def test_unterminated_nested_call_reports_the_outer_close_paren(self):
+        # `solid(color: hsl(h: 0.1)` closes only the inner call; the outer call
+        # then sees `.write` where its ')' belongs (column 26).
+        self.assertEqual(
+            ('P005', 2, 26),
+            parse_error('solid(color: hsl(h: 0.1).write(o0)'))
+
 
 class DuplicateKeyTest(unittest.TestCase):
 
@@ -299,6 +349,312 @@ class DuplicateKeyTest(unittest.TestCase):
         self.assertEqual('a', node['name'])
         self.assertEqual('b', node['id'])
         self.assertIsNone(node.get('subchainArgumentDiagnostics'))
+
+
+class SubchainIterationsBoundaryTest(unittest.TestCase):
+    """`iterations:` is the only NUMBER-valued keyword; it floors, clamps to 1,
+    and must reject unrepresentable literals as P006 instead of raising
+    OverflowError out of the parser."""
+
+    def test_fractional_iterations_are_floored(self):
+        self.assertEqual(3, subchain_node('iterations: 3.9')['iterations'])
+
+    def test_zero_iterations_clamps_to_one(self):
+        self.assertEqual(1, subchain_node('iterations: 0')['iterations'])
+
+    def test_negative_iterations_is_rejected_before_clamping(self):
+        # `-` lexes as MINUS, so a negative value is not a NUMBER token and the
+        # iterations branch reports P006 at the MINUS rather than clamping it.
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: -1){ .noise() }.write(o0)'))
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: -0.5){ .noise() }.write(o0)'))
+
+    def test_unrepresentable_literal_is_a_subchain_error_not_a_crash(self):
+        # `iterations: ` starts at column 19, so `1e999` sits at column 30.
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: 1e999){ .noise() }.write(o0)'))
+        self.assertTrue(
+            error_message('solid().subchain(iterations: 1e999){ .noise() }.write(o0)')
+            .startswith('Expected number value for subchain iterations'))
+
+    def test_unrepresentable_negative_literal_is_a_subchain_error(self):
+        # `-` is a separate MINUS token, so this is caught by the type check
+        # rather than the finiteness guard; both paths must stay P006.
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: -1e999){ .noise() }.write(o0)'))
+
+    def test_non_number_iterations_value_is_a_subchain_error(self):
+        # A STRING is not accepted where a NUMBER is required.
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: "3"){ .noise() }.write(o0)'))
+
+    def test_iterations_absent_leaves_the_field_unset(self):
+        self.assertNotIn('iterations', subchain_node('name: "a"'))
+
+    def test_duplicate_iterations_is_last_value_wins_without_warning(self):
+        # Unlike name/id, `iterations` is not in the P009 repeat check.
+        node = subchain_node('iterations: 2, iterations: 3')
+        self.assertEqual(3, node['iterations'])
+        self.assertIsNone(node.get('subchainArgumentDiagnostics'))
+
+    def test_trailing_comma_after_iterations_is_accepted(self):
+        self.assertEqual(2, subchain_node('iterations: 2,')['iterations'])
+
+    def test_iterations_followed_by_a_string_keyword_keeps_both(self):
+        node = subchain_node('iterations: 2, name: "x"')
+        self.assertEqual(2, node['iterations'])
+        self.assertEqual('x', node['name'])
+        self.assertIsNone(node.get('subchainArgumentDiagnostics'))
+
+    def test_hex_literal_is_not_a_number_token_for_iterations(self):
+        # `#fff` lexes as HEX, so the required-NUMBER check fires even though
+        # the lexeme is numeric-looking. The value sits at column 30.
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: #fff){ .noise() }.write(o0)'))
+
+    def test_missing_iterations_value_is_a_subchain_error(self):
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: ){ .noise() }.write(o0)'))
+
+    def test_unrepresentable_literal_on_a_later_line_keeps_its_location(self):
+        # The guard reports the offending token, not the statement start.
+        self.assertEqual(
+            ('P006', 3, 30),
+            parse_error('let a = 1\nsolid().subchain(iterations: 1e999){ .noise() }.write(o0)'))
+
+    def test_unrepresentable_literal_inside_an_if_body_keeps_its_column(self):
+        # `if (1) { solid().subchain(iterations: ` puts `1e999` at column 39.
+        self.assertEqual(
+            ('P006', 2, 39),
+            parse_error('if (1) { solid().subchain(iterations: 1e999){ .noise() }.write(o0) }'))
+
+    def test_second_duplicate_iterations_is_the_one_reported(self):
+        # Last-wins means the *later* literal is the one that must be refused,
+        # and it is reported at its own column rather than the first one's.
+        self.assertEqual(
+            ('P006', 2, 45),
+            parse_error(
+                'solid().subchain(iterations: 3, iterations: 1e999){ .noise() }.write(o0)'))
+
+    def test_underflowing_literal_clamps_to_one_instead_of_failing(self):
+        # `1e-999` underflows to 0.0, which is finite, so it is clamped to 1
+        # rather than raised: the guard rejects only non-finite values.
+        self.assertEqual(1, subchain_node('iterations: 1e-999')['iterations'])
+
+    def test_denormal_literal_clamps_to_one(self):
+        self.assertEqual(1, subchain_node('iterations: 5e-324')['iterations'])
+
+    def test_uppercase_exponent_is_refused_like_its_lowercase_form(self):
+        self.assertEqual(
+            ('P006', 2, 30),
+            parse_error('solid().subchain(iterations: 1E999){ .noise() }.write(o0)'))
+
+    def test_subchain_parse_error_is_an_error_severity_not_a_warning(self):
+        # P006 escapes as DslSyntaxError; it is never softened into the
+        # node's warning list, so a caller that only reads diagnostics still
+        # fails loudly.
+        try:
+            parse_program('solid().subchain(iterations: 1e999){ .noise() }.write(o0)')
+        except DslSyntaxError as err:
+            self.assertEqual('error', err.diagnostic['severity'])
+        else:
+            self.fail('1e999 iterations must not parse')
+
+
+class KeywordCommaAndCommentBoundaryTest(unittest.TestCase):
+    """Commas and comments around keyword values: a comment is a separator,
+    an elided element is not, and a comma inside `[...]` is a close-bracket
+    error rather than a close-paren one."""
+
+    def test_comment_between_keyword_arguments_is_accepted(self):
+        node = call_node('solid(a: 1, /*c*/ b: 2).write(o0)')
+        self.assertEqual(['a', 'b'], list(node['kwargs']))
+
+    def test_comment_before_a_keyword_value_is_accepted(self):
+        self.assertEqual(1.0, call_node('solid(a: /*c*/ 1).write(o0)')
+                         ['kwargs']['a']['value'])
+
+    def test_comment_after_a_trailing_comma_is_accepted(self):
+        node = call_node('solid(color: hsl(h: 0.1, /*c*/)).write(o0)')
+        self.assertEqual(['h'], list(node['kwargs']['color']['kwargs']))
+
+    def test_empty_array_literal_in_a_keyword_value_is_accepted(self):
+        array = call_node('solid(a: []).write(o0)')['kwargs']['a']
+        self.assertEqual('ArrayLiteral', array['type'])
+        self.assertEqual([], array['elements'])
+
+    def test_array_closed_by_a_paren_reports_the_paren_not_the_element(self):
+        # `solid(a: [1,2,)` — trailing comma consumed, then ')' at column 15.
+        self.assertEqual(('P001', 2, 15), parse_error('solid(a: [1,2,).write(o0)'))
+        self.assertIn('RPAREN', error_message('solid(a: [1,2,).write(o0)'))
+
+    def test_elided_element_in_a_nested_array_is_unexpected(self):
+        # `solid(color: hsl(s: [1,,2]))` — the second comma is at column 24.
+        self.assertEqual(
+            ('P001', 2, 24),
+            parse_error('solid(color: hsl(s: [1,,2])).write(o0)'))
+        self.assertIn('COMMA', error_message('solid(color: hsl(s: [1,,2])).write(o0)'))
+
+    def test_let_array_of_only_a_comment_has_no_elements(self):
+        program = parse_program('let a = [ /*c*/ ]')
+        expr = program['vars'][0]['expr']
+        self.assertEqual('ArrayLiteral', expr['type'])
+        self.assertEqual([], expr['elements'])
+
+
+class NestingBudgetBoundaryTest(unittest.TestCase):
+    """The frontend takes one nesting step per open argument list and per
+    folded unary sign, and refuses the step past 512 with P001. Grouping and
+    array brackets are not part of that budget, so they must not consume it.
+
+    Reaching the 512-step budget needs more Python frames than the default
+    limit allows, so each case runs under a raised limit that is restored
+    afterwards; the budget itself is the parser's, not Python's.
+    """
+
+    def setUp(self):
+        self._saved_limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(20000)
+        self.addCleanup(sys.setrecursionlimit, self._saved_limit)
+
+    @staticmethod
+    def _nested_calls(depth):
+        return 'solid(a: %s1%s).write(o0)' % ('f(' * depth, ')' * depth)
+
+    def test_511_nested_argument_lists_are_accepted(self):
+        self.assertIsNone(parse_error(self._nested_calls(511)))
+
+    def test_512_nested_argument_lists_take_the_rejected_step(self):
+        # The opening list is the rejected step, so 512 is one too many.
+        self.assertEqual(('P001', 2), parse_error(self._nested_calls(512))[:2])
+        self.assertTrue(
+            error_message(self._nested_calls(512))
+            .startswith('Maximum nesting of 512 exceeded'))
+
+    def test_grouping_and_array_brackets_do_not_consume_the_budget(self):
+        # 513 `(` and 513 `[` nest deeper than 512 lists yet stay accepted:
+        # only argument lists and unary signs are counted.
+        self.assertIsNone(parse_error('solid(a: %s1%s).write(o0)'
+                                      % ('(' * 513, ')' * 513)))
+        self.assertIsNone(parse_error('solid(a: %s1%s).write(o0)'
+                                      % ('[' * 513, ']' * 513)))
+
+    def test_nested_keyword_lists_share_the_same_budget(self):
+        # Each `a: f(` opens a list, so the keyword form spends the budget too.
+        self.assertIsNone(parse_error(
+            'solid(%s1%s).write(o0)' % ('a: f(' * 511, ')' * 511)))
+        self.assertEqual(
+            ('P001', 2),
+            parse_error('solid(%s1%s).write(o0)'
+                        % ('a: f(' * 513, ')' * 513))[:2])
+
+
+class UnarySignNestingBudgetTest(unittest.TestCase):
+    """Unary signs spend the same 512-step budget as open argument lists, and
+    each sign releases its step when it folds, so signs share the budget of the
+    calls lexically enclosing them but never accumulate across siblings.
+
+    Like `NestingBudgetBoundaryTest`, each case needs a raised Python limit;
+    the budget under test is the parser's own.
+    """
+
+    def setUp(self):
+        self._saved_limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(20000)
+        self.addCleanup(sys.setrecursionlimit, self._saved_limit)
+
+    def test_511_signs_ahead_of_a_value_are_accepted(self):
+        self.assertIsNone(parse_error('solid(a: %s1).write(o0)' % ('- ' * 511)))
+
+    def test_512_signs_ahead_of_a_value_take_the_rejected_step(self):
+        # The 512th `-` is the step past the budget, reported at its own column.
+        self.assertEqual(
+            ('P001', 2, 1032),
+            parse_error('solid(a: %s1).write(o0)' % ('- ' * 512)))
+        self.assertTrue(
+            error_message('solid(a: %s1).write(o0)' % ('- ' * 512))
+            .startswith('Maximum nesting of 512 exceeded'))
+
+    def test_plus_signs_spend_the_budget_too(self):
+        self.assertIsNone(parse_error('solid(a: %s1).write(o0)' % ('+ ' * 511)))
+        self.assertEqual(
+            ('P001', 2, 1032),
+            parse_error('solid(a: %s1).write(o0)' % ('+ ' * 512)))
+
+    def test_signs_share_the_budget_of_the_enclosing_argument_list(self):
+        # `noise(` already took one step, so 510 more signs fit and 511 do not.
+        self.assertIsNone(parse_error('noise(outer(%s1)).write(o0)' % ('- ' * 510)))
+        self.assertEqual(
+            ('P001', 2),
+            parse_error('noise(outer(%s1)).write(o0)' % ('- ' * 511))[:2])
+
+    def test_signs_release_their_step_so_siblings_do_not_accumulate(self):
+        # 500 + 500 signs are never held at once: the first argument's signs
+        # have all folded before the second argument is parsed.
+        self.assertIsNone(
+            parse_error('vec2(%s1, %s2).write(o0)' % ('- ' * 500, '- ' * 500)))
+
+    def test_grouping_parens_do_not_spend_the_sign_budget(self):
+        self.assertIsNone(parse_error('solid(a: %s1%s).write(o0)'
+                                      % ('(' * 600, ')' * 600)))
+
+    def test_sign_run_below_the_budget_keeps_its_value(self):
+        # 511 signs is odd, so the folded value is negated exactly once.
+        self.assertEqual(
+            -1.0, call_node('solid(a: %s1).write(o0)' % ('- ' * 511))['kwargs']['a']['value'])
+        self.assertEqual(
+            1.0, call_node('solid(a: %s1).write(o0)' % ('- ' * 510))['kwargs']['a']['value'])
+
+    def test_sign_run_at_the_budget_in_a_nested_value_stays_finite(self):
+        # The budget bounds the sign run, not the value: an even run under 512
+        # signs folds back to `1`, so accepting it must not leak a bad number.
+        self.assertEqual(
+            1.0, call_node('solid(a: outer(x: %s1)).write(o0)' % ('- ' * 510))
+            ['kwargs']['a']['kwargs']['x']['value'])
+
+
+class SubchainArgumentListBoundaryTest(unittest.TestCase):
+    """The subchain argument list is a closed grammar: at most one positional
+    name, then `key: value` pairs. Anything else must be a located error or a
+    diagnostic, never a silently shortened argument list."""
+
+    def test_positional_name_then_keyword_arguments_is_a_close_paren_error(self):
+        # `solid().subchain("a", …` — the comma after the name is column 21;
+        # a positional name may not be followed by a keyword pair.
+        self.assertEqual(
+            ('P002', 2, 21),
+            parse_error('solid().subchain("a", iterations: 2){ .noise() }.write(o0)'))
+
+    def test_comment_only_value_is_not_an_expression(self):
+        # `solid(a: /*c*/ )` — comments elide, they never stand in for a value,
+        # so the `)` at column 16 is the unexpected token.
+        self.assertEqual(('P001', 2, 16), parse_error('solid(a: /*c*/ ).write(o0)'))
+
+    def test_duplicate_iterations_still_type_checks_the_last_value(self):
+        # Last-wins does not skip the NUMBER check: the `"x"` at column 45 is
+        # refused as P006 rather than silently replacing the accepted 2.
+        self.assertEqual(
+            ('P006', 2, 45),
+            parse_error(
+                'solid().subchain(iterations: 2, iterations: "x"){ .noise() }.write(o0)'))
+
+    def test_missing_comma_before_unknown_key_keeps_the_valid_argument(self):
+        # `iterations: 2 hidden: "x"` has no comma, yet the known argument is
+        # kept and both the missing comma and the unknown key are reported.
+        node = subchain_node('iterations: 2 hidden: "x"')
+        self.assertEqual(2, node['iterations'])
+        self.assertNotIn('hidden', node)
+        self.assertEqual(
+            ['P010', 'P008'],
+            [d['code'] for d in node['subchainArgumentDiagnostics']])
 
 
 if __name__ == '__main__':

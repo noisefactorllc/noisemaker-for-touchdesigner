@@ -935,7 +935,15 @@ class _Parser:
                         if self._peek().type != T.NUMBER:
                             p = self._peek()
                             raise self._parser_error_at("P006", "Expected number value for subchain iterations", p)
+                        number_token = self._peek()
                         nval = float(self._advance().lexeme)
+                        # A lexically valid but unrepresentable literal (`1e999`)
+                        # parses to infinity; `int(math.floor(inf))` raises
+                        # OverflowError, so refuse it as a controlled P006
+                        # instead of crashing out of the parser.
+                        if not math.isfinite(nval):
+                            raise self._parser_error_at(
+                                "P006", "Expected number value for subchain iterations", number_token)
                         iterations_val = int(math.floor(nval))
                         if iterations_val < 1:
                             iterations_val = 1
