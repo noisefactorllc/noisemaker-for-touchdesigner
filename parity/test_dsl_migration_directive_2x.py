@@ -20,7 +20,7 @@ import unittest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'td'))
 
-from noisemaker.compiler.lang import lexer, parser                 # noqa: E402
+from noisemaker.compiler.lang import lexer, parser, validator      # noqa: E402
 from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry   # noqa: E402
 
@@ -204,6 +204,148 @@ class MigrationGuardOrderTests(unittest.TestCase):
                 first = _failure(src)
                 self.assertEqual(first, _failure(src))
                 self.assertEqual(first, _failure(src))
+
+
+class MigrationRevisionLexicalTests(unittest.TestCase):
+    def test_leading_zeros_preserve_the_value_and_the_bound(self):
+        cases = [
+            ('padded small revision', '0000000007', 7),
+            ('padded upper bound', '0' * 40 + '4294967295', 4294967295),
+        ]
+        for name, text, value in cases:
+            with self.subTest(case=name):
+                directive = _migration(HEAD + 'migration ' + text + '\n' + BODY)
+                self.assertEqual(value, directive['value'])
+                self.assertIs(int, type(directive['value']))
+
+    def test_padding_does_not_widen_the_accepted_range(self):
+        cases = [
+            ('bare zeros', '00'),
+            ('padded past upper bound', '0' * 40 + '4294967296'),
+            ('400 digits', '9' * 400),
+        ]
+        for name, text in cases:
+            with self.subTest(case=name):
+                message, code, line, col = _failure(
+                    HEAD + 'migration ' + text + '\n' + BODY)
+                self.assertEqual('P013', code)
+                self.assertEqual((2, 11), (line, col))
+                self.assertEqual('%s at line 2 col 11' % BOUNDS, message)
+
+    def test_non_decimal_literal_forms_are_rejected_at_the_value(self):
+        # Only a plain decimal whole-number token is a revision: an exponent,
+        # hex, a fraction, a sign or a leading dot all fail at column 11.
+        for text in ('1e3', '0x10', '2.0', '.5', '+2', '-0'):
+            with self.subTest(value=text):
+                message, code, line, col = _failure(
+                    HEAD + 'migration ' + text + '\n' + BODY)
+                self.assertEqual('P013', code)
+                self.assertEqual((2, 11), (line, col))
+                self.assertEqual('%s at line 2 col 11' % BOUNDS, message)
+
+    def test_a_semicolon_before_the_revision_is_not_skipped(self):
+        # Trailing semicolons are allowed; a semicolon *before* the revision is
+        # not skipped and becomes the offending token itself.
+        cases = [
+            ('plain', 'migration ;3\n', 11),
+            ('several', 'migration ;;;\n', 11),
+            ('after a block comment', 'migration /*c*/ ;3\n', 17),
+        ]
+        for name, text, col in cases:
+            with self.subTest(case=name):
+                message, code, line, got_col = _failure(HEAD + text + BODY)
+                self.assertEqual('P013', code)
+                self.assertEqual((2, col), (line, got_col))
+                self.assertEqual('%s at line 2 col %d' % (BOUNDS, col), message)
+
+    def test_a_comment_at_end_of_input_locates_the_missing_revision(self):
+        cases = [
+            ('line comment', HEAD + 'migration //c', 14),
+            ('block comment', HEAD + 'migration /*x*/', 16),
+        ]
+        for name, src, col in cases:
+            with self.subTest(case=name):
+                message, code, line, got_col = _failure(src)
+                self.assertEqual('P013', code)
+                self.assertEqual((2, col), (line, got_col))
+                self.assertEqual('%s at line 2 col %d' % (BOUNDS, col), message)
+
+
+class MigrationMultilineCommentTests(unittest.TestCase):
+    def test_a_block_comment_spanning_lines_moves_the_error_location_only(self):
+        directive = _migration(HEAD + 'migration /*\n\n*/ 2\n' + BODY)
+        self.assertEqual(2, directive['value'])
+        self.assertEqual({'line': 2, 'col': 1}, directive['loc'])
+        message, code, line, col = _failure(HEAD + 'migration /*\n\n*/ 0\n' + BODY)
+        self.assertEqual('P013', code)
+        self.assertEqual((4, 4), (line, col))
+        self.assertEqual('%s at line 4 col 4' % BOUNDS, message)
+
+    def test_an_unterminated_block_comment_stays_a_lexer_error(self):
+        message, code, line, col = _failure(HEAD + 'migration /*')
+        self.assertEqual('L003', code)
+        self.assertEqual((2, 11), (line, col))
+
+
+class MigrationGuardScopeTests(unittest.TestCase):
+    def test_a_repeat_is_reported_before_its_own_revision_is_read(self):
+        cases = [
+            ('no revision', HEAD + 'migration 2\nmigration\n' + BODY),
+            ('comment only', HEAD + 'migration 2\nmigration /*x*/\n' + BODY),
+            ('semicolon then value', HEAD + 'migration 2\nmigration ;3\n' + BODY),
+            ('out of range repeat', HEAD + 'migration 2\nmigration 4294967296\n' + BODY),
+        ]
+        for name, src in cases:
+            with self.subTest(case=name):
+                message, code, line, col = _failure(src)
+                self.assertEqual('P013', code)
+                self.assertEqual((3, 1), (line, col))
+                self.assertEqual('Only one migration directive is allowed per program '
+                                 'at line 3 col 1', message)
+
+    def test_the_call_form_after_a_directive_is_not_a_repeat(self):
+        src = HEAD + 'migration 2\nmigration()\n' + BODY
+        self.assertEqual(2, _migration(src)['value'])
+        self.assertEqual(2, len(parser.parse(lexer.lex(src), _registry())['plans']))
+
+    def test_a_directive_inside_a_part_body_is_a_placement_error(self):
+        message, code, line, col = _failure(
+            HEAD + 'part a {\nmigration 2\n}\n' + BODY)
+        self.assertEqual('P013', code)
+        self.assertEqual((3, 1), (line, col))
+        self.assertEqual("'migration' directive must appear before other "
+                         'statements at line 3 col 1', message)
+        self.assertIsNone(_migration(HEAD + 'part a {\nmigration()\n}\n' + BODY))
+
+    def test_render_ends_the_program_before_the_directive_is_seen(self):
+        message, code, line, col = _failure(HEAD + 'render(o0)\nmigration 2\n')
+        self.assertEqual('P001', code)
+        self.assertEqual((3, 1), (line, col))
+        self.assertEqual('Expected end of input at line 3 col 1', message)
+
+
+class MigrationLocationAndValueTests(unittest.TestCase):
+    def test_the_keyword_column_follows_indentation_and_semicolons(self):
+        self.assertEqual({'line': 1, 'col': 15},
+                         _migration('search synth; migration 2\n' + BODY)['loc'])
+        self.assertEqual({'line': 2, 'col': 4},
+                         _migration(HEAD + '   migration 2\n' + BODY)['loc'])
+        message, code, line, col = _failure(HEAD + '   migration 0\n' + BODY)
+        self.assertEqual(('P013', 2, 14), (code, line, col))
+        self.assertEqual('%s at line 2 col 14' % BOUNDS, message)
+
+    def test_a_parenthesis_on_the_next_line_disqualifies_the_directive(self):
+        self.assertIsNone(_migration(HEAD + 'migration\n()\n' + BODY))
+
+    def test_revisions_above_two_to_the_twenty_four_survive_validation(self):
+        for value in (16777217, 4294967295):
+            with self.subTest(value=value):
+                src = HEAD + 'migration %d\n' % value + BODY
+                self.assertEqual(value, _migration(src)['value'])
+                validated = validator.validate(
+                    parser.parse(lexer.lex(src), _registry()), _registry())
+                self.assertEqual(value, validated['migration'])
+                self.assertIs(int, type(validated['migration']))
 
 
 if __name__ == '__main__':
