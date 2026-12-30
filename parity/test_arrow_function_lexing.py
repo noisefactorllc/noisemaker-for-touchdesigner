@@ -389,5 +389,120 @@ class BodyLineBreakTests(unittest.TestCase):
                                       ('EOF', '', 2, 5)])
 
 
+class HeadBoundaryTests(unittest.TestCase):
+    """The `()` [ws] `=>` [ws] head is exact; decoration is not part of it."""
+
+    def test_whitespace_only_body_is_empty(self):
+        # Tabs are head/body whitespace, so they trim away and leave no expr;
+        # the diagnostic spans the head plus the skipped run.
+        # The span ends after the skipped run: a trailing space is inside it,
+        # the `\n` that cuts the body is not.
+        for src, end in [('(() =>\t\t)', 8), ('(() => )', 7),
+                         ('(() => \n1)', 7)]:
+            with self.assertRaises(DslSyntaxError) as ctx:
+                lex(src)
+            diag = ctx.exception.diagnostic
+            self.assertEqual('L001', diag['code'])
+            self.assertEqual((1, 2), (diag['location']['line'],
+                                      diag['location']['column']))
+            self.assertEqual({'start': 1, 'end': end}, diag['span'])
+            self.assertIn('Empty arrow function body', diag['message'])
+
+    def test_cr_between_head_and_arrow_is_not_head_whitespace(self):
+        # Only space/tab are skipped in the head, so `(()\r=> 1)` is not an
+        # arrow at all: the `>` falls through to the catch-all at its own col.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(()\r=> 1)')
+        self.assertEqual('L001', ctx.exception.diagnostic['code'])
+        self.assertEqual((1, 6), (ctx.exception.line, ctx.exception.col))
+        self.assertIn("Unexpected character '>'", str(ctx.exception))
+
+    def test_unclosed_group_with_a_comma_is_l001_not_a_cut(self):
+        # The `,` sits at depth 1, so it is body text and the `(` never closes:
+        # L001 naming the head, spanning head through end of source.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => (a, b')
+        diag = ctx.exception.diagnostic
+        self.assertEqual('L001', diag['code'])
+        self.assertEqual({'start': 1, 'end': 12}, diag['span'])
+        self.assertEqual("Unclosed '(' in arrow function body at line 1 col 2",
+                         diag['message'])
+
+
+class BodyShelfBoundaryTests(unittest.TestCase):
+    """Which runs shelter a delimiter, and which do not."""
+
+    def test_extra_closer_after_the_body_is_its_own_token(self):
+        # The body ends at the first depth-0 `]`; the surplus one is lexed, not
+        # swallowed into the FUNC and not reported as a mismatch.
+        src = '(() => [1, 2][0]]'
+        self.assertEqual(funcs(src), [('[1, 2][0]', 1, 2)])
+        self.assertEqual(after(src), [('RBRACKET', ']', 1, 17),
+                                      ('EOF', '', 1, 18)])
+
+    def test_second_block_comment_opener_is_body_text(self):
+        # `/*` does not nest: the scan closes on the first `*/`, so the body is
+        # `a/*/*/` and the following `)` closes the enclosing group.
+        self.assertEqual(funcs('(() => a/*/*/)'), [('a/*/*/', 1, 2)])
+
+    def test_quote_inside_a_block_comment_opens_no_string(self):
+        self.assertEqual(funcs("(() => a /* ' */ , b)"), [("a /* ' */", 1, 2)])
+        self.assertEqual(after("(() => a /* ' */ , b)")[0],
+                         ('COMMA', ',', 1, 18))
+
+    def test_comment_opener_inside_a_string_is_text(self):
+        # The quote shelters `/*`, so it neither starts a comment nor lets the
+        # inner `,` cut the body.
+        self.assertEqual(funcs("(() => f('a /* b', c))"),
+                         [("f('a /* b', c)", 1, 2)])
+
+
+class BodyStringBoundaryTests(unittest.TestCase):
+
+    def test_trailing_backslash_at_end_of_source_is_l002(self):
+        # A backslash with nothing after it consumes the last char; the quote is
+        # still open, so L002 names the opening quote and ends at the source end.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex("(() => 'a\\")
+        diag = ctx.exception.diagnostic
+        self.assertEqual('L002', diag['code'])
+        self.assertEqual({'start': 7, 'end': 10}, diag['span'])
+        self.assertEqual('Unterminated string literal at line 1 col 8',
+                         diag['message'])
+
+    def test_escaped_bare_cr_keeps_the_literal_open(self):
+        # `\` + CR is an escaped break (only CRLF needs 3 chars), so the string
+        # closes on the quote and the body is not cut at the CR.
+        src = "(() => 'a\\\rb')"
+        self.assertEqual(funcs(src), [("'a\\\rb'", 1, 2)])
+        self.assertEqual(after(src), [('RPAREN', ')', 1, 14),
+                                      ('EOF', '', 1, 15)])
+
+    def test_astral_char_in_a_body_string_shifts_columns_by_two(self):
+        # Rule §1.2: one astral char is 2 UTF-16 units, so the `)` after the
+        # closed string is at col 12 and a following token at col 13.
+        src = '(() => \'\U0001F600\')x'
+        self.assertEqual(funcs(src), [("'\U0001F600'", 1, 2)])
+        self.assertEqual(after(src), [('RPAREN', ')', 1, 12),
+                                      ('IDENT', 'x', 1, 13),
+                                      ('EOF', '', 1, 14)])
+
+    def test_astral_char_before_the_failing_quote_keeps_span_in_utf16(self):
+        # The span is UTF-16 based, so the astral char earlier in the body
+        # widens both offsets by one: the quote at index 15 is offset 16.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex("(() => f('\U0001F600', 'a\\")
+        diag = ctx.exception.diagnostic
+        self.assertEqual('L002', diag['code'])
+        self.assertEqual({'start': 15, 'end': 18}, diag['span'])
+        self.assertEqual((1, 16), (diag['location']['line'],
+                                   diag['location']['column']))
+
+    def test_hex_literal_text_in_the_body_is_not_tokenized(self):
+        # `#` never reaches rule 11 inside a body: it stays FUNC text, so an
+        # invalid hex run cannot raise L001 here.
+        self.assertEqual(funcs('(() => a #fff)'), [('a #fff', 1, 2)])
+
+
 if __name__ == '__main__':
     unittest.main()
