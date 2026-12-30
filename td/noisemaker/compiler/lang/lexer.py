@@ -53,6 +53,7 @@ _SINGLE = {
     '-': T.MINUS,
     '*': T.STAR,
     '/': T.SLASH,
+    '%': T.PERCENT,
 }
 
 

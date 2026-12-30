@@ -1414,13 +1414,15 @@ class _Parser:
             node = ast.number(l + r if op == T.PLUS else l - r, node.get('loc'))
         return node
 
+    _MUL_OPS = {T.STAR: '*', T.SLASH: '/', T.PERCENT: '%'}
+
     def _parse_multiplicative(self):
         node = self._parse_unary()
-        while self._peek().type == T.STAR or self._peek().type == T.SLASH:
+        while self._peek().type in self._MUL_OPS:
             op = self._advance().type
             right = self._parse_unary()
             if self._is_deferred(node) or self._is_deferred(right):
-                deferred = {'type': K.Binary, 'op': '*' if op == T.STAR else '/', 'left': node, 'right': right}
+                deferred = {'type': K.Binary, 'op': self._MUL_OPS[op], 'left': node, 'right': right}
                 if isinstance(node, dict) and node.get('loc') is not None:
                     deferred['loc'] = node['loc']
                 node = deferred
@@ -1429,6 +1431,21 @@ class _Parser:
             r = self._to_number(right)
             if op == T.STAR:
                 value = l * r
+            elif op == T.PERCENT:
+                # Truncating remainder (JS/Rust `%`), NOT Python floored `%`:
+                # -7 % 3 == -1 and 7 % -3 == 1. `x % 0` stays deferred as a
+                # Binary node instead of folding to ZeroDivisionError/NaN.
+                if r == 0:
+                    deferred = {'type': K.Binary, 'op': '%', 'left': node, 'right': right}
+                    if isinstance(node, dict) and node.get('loc') is not None:
+                        deferred['loc'] = node['loc']
+                    node = deferred
+                    continue
+                try:
+                    value = math.fmod(l, r)
+                except ValueError:
+                    # fmod(inf, n) raises; JS `Infinity % n` is NaN.
+                    value = math.nan
             elif r == 0:
                 value = (math.nan if l == 0 or math.isnan(l) else
                          math.copysign(math.inf, math.copysign(1, l) * math.copysign(1, r)))

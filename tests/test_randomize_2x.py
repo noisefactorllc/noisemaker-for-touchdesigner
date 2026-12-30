@@ -297,8 +297,8 @@ class DiagnosticsTest(unittest.TestCase):
         err = self.assertRandomError(div, 'S012', 'division by zero')
         self.assertIs(err.non_finite, True)
         self.assertRandomError(
-            {'type': K.Binary, 'op': '%', 'left': num(1), 'right': num(2)},
-            'S012', "unsupported operator '%'",
+            {'type': K.Binary, 'op': '^', 'left': num(1), 'right': num(2)},
+            'S012', "unsupported operator '^'",
         )
         self.assertRandomError(
             {'type': K.Binary, 'op': '+', 'left': num(1), 'right': ident('x')},
@@ -307,6 +307,18 @@ class DiagnosticsTest(unittest.TestCase):
         loop = {'type': K.Binary, 'op': '+', 'left': num(1)}
         loop['right'] = loop
         self.assertRandomError(loop, 'S012', 'cyclic expression cannot be resolved')
+
+    def test_modulo_is_supported_and_truncating(self):
+        # W26 D25.4: `%` resolves like JS/Rust (math.fmod), not Python `%`.
+        for left, right, expected in ((7, 3, 1), (-7, 3, -1), (7, -3, 1), (5.5, 2, 1.5)):
+            with self.subTest(left=left, right=right):
+                got = R.resolve_random(
+                    {'type': K.Binary, 'op': '%', 'left': num(left), 'right': num(right)}, CTX)
+                self.assertEqual(got['value'], expected)
+        self.assertRandomError(
+            {'type': K.Binary, 'op': '%', 'left': num(7), 'right': num(0)},
+            'S012', 'modulo by zero',
+        )
 
     def test_seed_argument_errors(self):
         for bad in (num(1.5), num(-1), num(4294967296), {'type': K.Boolean, 'value': True}, num(3150442103)):

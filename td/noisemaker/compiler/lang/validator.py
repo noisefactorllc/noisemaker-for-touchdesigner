@@ -2349,15 +2349,10 @@ class _Validator:
                     k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
                 }
             return mapped
-        if t == K.Binary:
-            mapped = dict(node)
-            mapped['left'] = self._substitute(node.get('left'), resolving)
-            mapped['right'] = self._substitute(node.get('right'), resolving)
-            return mapped
-        if t == K.Unary:
-            mapped = dict(node)
-            mapped['arg'] = self._substitute(node.get('arg'), resolving)
-            return mapped
+        # A deferred K.Binary / K.Unary with no random call left in it reaches
+        # here (e.g. the parser's unfolded `x % 0`, W26 D25.4): it has no
+        # numeric value, so it falls through to the generic S002 + numeric
+        # default below, the same contract as any other non-number.
         if t in _AUTOMATION_FIELDS:
             args[arg_key] = self._compile_automation_descriptor(node)
             return

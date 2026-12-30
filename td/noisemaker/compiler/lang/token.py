@@ -45,6 +45,7 @@ class TokenType:
     MINUS = 'MINUS'
     STAR = 'STAR'
     SLASH = 'SLASH'
+    PERCENT = 'PERCENT'
 
     # keywords (RESERVED_KEYWORDS — reference/01 §1.3)
     LET = 'LET'

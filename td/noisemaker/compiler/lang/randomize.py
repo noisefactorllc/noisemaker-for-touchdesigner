@@ -224,6 +224,20 @@ def resolve_random(node, ctx, path=(), active=None):
                 if right == 0:
                     raise RandomCallError(node, 'division by zero', non_finite=True)
                 value = left / right
+            elif op == '%':
+                # Truncating remainder like JS/Rust `%`, not Python floored `%`.
+                # math.fmod() raises ValueError('math domain error') for an
+                # infinite dividend, so reject non-finite operands the way the
+                # '*' and '/' paths do: a diagnostic, never an escape.
+                if right == 0:
+                    raise RandomCallError(node, 'modulo by zero', non_finite=True)
+                if not math.isfinite(left):
+                    raise RandomCallError(node, f"'{op_label}' produced a non-finite number",
+                                          non_finite=True)
+                value = math.fmod(left, right)
+                # fmod() returns NaN for an infinite divisor instead of raising,
+                # so keep the shared finite check meaningful: NaN is rejected by
+                # the math.isfinite(value) guard below, like '*' and '/'.
             else:
                 raise RandomCallError(node, f"unsupported operator '{op_label}'")
             if not math.isfinite(value):
