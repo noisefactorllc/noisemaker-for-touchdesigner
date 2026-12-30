@@ -17,6 +17,9 @@ against the canonical 2.x frontend (`shaders/src/lang/parser.js`, parseArray in 
   * `reference/02-validator.md` §6 — an `ArrayLiteral` argument for a non-color,
     non-surface parameter becomes a numeric array, `argSources[key]='array'`,
     with one `S002` and a `0` placeholder per non-`Number` element.
+  * A non-finite `Number` element (`[1/0]`, `[0/0]`) rejects the whole literal:
+    one `S002` per offending element, and the parameter's default instead of
+    the array — unless the offence is nested, which is a plain non-`Number`.
 
 Python stdlib unittest only: no TouchDesigner, no node, no browser.
 """
@@ -137,6 +140,75 @@ class ElementExpressionsTest(unittest.TestCase):
         self.assertEqual([1.0, 0.0, 0.0, 1.0], node['elements'][0]['value'])
         self.assertEqual('a', node['elements'][1]['value'])
         self.assertEqual(1.0, node['elements'][2]['value'])
+
+
+class NonFiniteElementTest(unittest.TestCase):
+    """A non-finite NUMBER element rejects the whole literal (02 §6).
+
+    Same contract vecN() uses: one `S002` per offending element, naming the
+    value and pointing at that element, and the parameter's own default in
+    place of the array (never a partial array, never `0`).
+    """
+
+    def test_infinite_element_reports_once_and_falls_back_to_the_default(self):
+        diag, value, sources = validated_image_size('media(imageSize: [1/0, 2]).write(o0)')
+        self.assertEqual(1, len(diag))
+        code, loc = diag[0]
+        self.assertEqual('S002', code)
+        self.assertEqual({'line': 2, 'column': 19}, loc)
+        # Not `[0, 2.0]` and not a truncated literal: the default stands in.
+        self.assertEqual([1024, 1024], value)
+        self.assertIsNone(sources)
+
+    def test_non_finite_element_names_the_offending_value(self):
+        for body, identifier in (('media(imageSize: [1/0]).write(o0)', 'Infinity'),
+                                 ('media(imageSize: [-1/0]).write(o0)', '-Infinity'),
+                                 ('media(imageSize: [0/0]).write(o0)', '[Number]'),
+                                 ('media(imageSize: [1e400]).write(o0)', 'Infinity')):
+            with self.subTest(body=body):
+                graph = validate(parse_program(body), registry())
+                diags = graph['diagnostics']
+                self.assertEqual(1, len(diags))
+                self.assertEqual('S002', diags[0]['code'])
+                self.assertEqual(identifier, diags[0]['identifier'])
+                self.assertIn('requires a finite number', diags[0]['message'])
+
+    def test_nan_element_identifier_matches_the_vec_constructor_form(self):
+        # `vec2(0/0, 1)` and a `[0/0]` element label the value the same way,
+        # so a consumer cannot tell the two spellings apart by identifier.
+        def identifiers(body):
+            graph = validate(parse_program(body), registry())
+            return [(d['code'], d['identifier']) for d in graph['diagnostics']]
+        self.assertEqual(identifiers('media(imageSize: vec2(0/0, 1)).write(o0)'),
+                         identifiers('media(imageSize: [0/0]).write(o0)'))
+
+    def test_each_non_finite_element_is_reported_in_element_order(self):
+        graph = validate(parse_program('media(imageSize: [1/0, 2/0]).write(o0)'),
+                         registry())
+        self.assertEqual([('S002', 19), ('S002', 24)],
+                         [(d['code'], d['location']['column'])
+                          for d in graph['diagnostics']])
+
+    def test_non_finite_element_wins_over_a_later_non_number_element(self):
+        graph = validate(parse_program('media(imageSize: [1/0, true]).write(o0)'),
+                         registry())
+        self.assertEqual(['Argument out of range', 'Array element must be a number'],
+                         [d['message'].split(' for ')[0] for d in graph['diagnostics']])
+        self.assertEqual([1024, 1024], graph['plans'][0]['chain'][0]['args']['imageSize'])
+
+    def test_non_finite_inside_a_nested_literal_is_only_a_non_number_element(self):
+        # Nesting is not flattened, so the inner `[1/0]` is not a Number
+        # element of the outer list: one "must be a number", not a fallback.
+        diag, value, sources = validated_image_size('media(imageSize: [[1/0]]).write(o0)')
+        self.assertEqual([('S002', {'line': 2, 'column': 19})], diag)
+        self.assertEqual([0], value)
+        self.assertEqual({'imageSize': 'array'}, sources)
+
+    def test_all_finite_literal_is_unaffected(self):
+        diag, value, sources = validated_image_size('media(imageSize: [1.5, -0.0]).write(o0)')
+        self.assertEqual([], diag)
+        self.assertEqual([1.5, -0.0], value)
+        self.assertEqual({'imageSize': 'array'}, sources)
 
 
 class NestedArrayLiteralTest(unittest.TestCase):
