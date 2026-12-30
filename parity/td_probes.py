@@ -220,9 +220,20 @@ class Checks:
         self.report = report
         self.failures = []
         self.rows = {}
-        for row in report.get('steps') or []:
+        if not isinstance(report, dict):
+            # A report the probe wrote but that is not an object cannot be checked;
+            # fail the phase by name rather than crashing the launcher.
+            self.fail('the report is %s, not a JSON object' % _short(report))
+            return
+        steps = report.get('steps')
+        steps = steps if isinstance(steps, list) else []
+        for row in steps:
             if isinstance(row, dict):
-                self.rows.setdefault(row.get('step'), []).append(row)
+                name = row.get('step')
+                if not isinstance(name, str):
+                    self.fail('a step is named %s, expected a name' % _short(name))
+                    continue
+                self.rows.setdefault(name, []).append(row)
         if report.get('phase') != phase:
             self.fail('the report is for phase %s, not %r' % (_short(report.get('phase')), phase))
         if not self.rows:
@@ -270,7 +281,8 @@ class Checks:
 
     def folder(self, expected):
         self.check('project-opened', 'project.folder',
-                   lambda value: bool(value) and os.path.realpath(value) == os.path.realpath(expected),
+                   lambda value: isinstance(value, str) and bool(value) and
+                   os.path.realpath(value) == os.path.realpath(expected),
                    'the directory this phase opened')
 
 
@@ -292,7 +304,7 @@ def check_workflow_build(report):
     for name in ('cook-1280', 'resize-320x240', 'recover-valid-dsl'):
         c.check(name, 'stats', lambda stats: isinstance(stats, dict) and isinstance(stats.get('mean'), (int, float))
                 and abs(stats['mean'] - DOC_MEAN) <= DOC_MEAN_TOLERANCE, 'the documented solid colour')
-    c.check('invalid-dsl', 'raised', lambda value: isinstance(value, str) and bool(value),
+    c.check('invalid-dsl', 'raised', lambda value: isinstance(value, str) and bool(value.strip()),
             'the error set_dsl raises for an invalid program')
     c.equals('recover-valid-dsl', 'recovered', True)
     c.no_errors('recover-valid-dsl', 'top_errors')
@@ -300,7 +312,13 @@ def check_workflow_build(report):
     if resized is not None:
         c.check('recover-valid-dsl', 'sha256', lambda value: bool(value) and value == resized.get('sha256'),
                 'the resized render again')
-    c.check('save-project', 'size', lambda value: isinstance(value, int) and value > 0, 'a saved project')
+    # True is an int in Python; a recorded boolean is not a size.
+    c.check('save-project', 'size',
+            lambda value: isinstance(value, int) and not isinstance(value, bool) and value > 0,
+            'a saved project')
+    if not isinstance(report, dict):
+        c.fail('the report is %s, not a JSON object' % _short(report))
+        return c.failures
     if report.get('verdict') != 'complete':
         c.fail('verdict is %s, expected complete' % _short(report.get('verdict')))
     return c.failures
@@ -326,16 +344,22 @@ def _check_installed_kit(c, folder):
     c.present('kit-onstart-build-present', 'output_top', 'the kit output TOP')
     tree = c.step('kit-tree')
     if tree is not None:
-        checks = tree.get('checks') or {}
-        missing = sorted(name for name, entry in checks.items() if not (entry or {}).get('present'))
+        checks = tree.get('checks')
+        if not isinstance(checks, dict):
+            c.fail('kit-tree: checks is %s, expected the recorded file checks' % _short(checks))
+            checks = {}
+        missing = sorted(name for name, entry in checks.items()
+                         if not (isinstance(entry, dict) and entry.get('present')))
         if not checks or missing:
             c.fail('kit-tree: missing %s' % (', '.join(missing) or 'every file'))
-        if not (checks.get('engine/noisemaker/shaders') or {}).get('frag_count'):
+        shaders = checks.get('engine/noisemaker/shaders')
+        if not (isinstance(shaders, dict) and shaders.get('frag_count')):
             c.fail('kit-tree: the kit carries no shaders')
     c.equals('probe-started', 'host_present_at_probe_start', True)
     row = c.equals('rebuild-and-connect', 'rebuild_returned', True)
     if row is not None:
-        attempt = row.get('connect_attempt') or {}
+        attempt = row.get('connect_attempt')
+        attempt = attempt if isinstance(attempt, dict) else {}
         refused = attempt.get('silently_refused') is True and 'exception' not in attempt
         if row.get('wired') is not True and not refused:
             c.fail('rebuild-and-connect: out is not wired and no silent refusal was recorded')
@@ -354,8 +378,10 @@ def check_kit(phase, report, folder):
         c.folder(folder)
         opened = c.present('project-opened', 'program_sha256', 'the program hash')
         row = c.step('rebuild-failure')
-        if row is not None and (row.get('failure') or {}).get('raised') is not True:
-            c.fail('rebuild-failure: rebuild() did not raise for a broken program.dsl')
+        if row is not None:
+            failure = row.get('failure')
+            if not (isinstance(failure, dict) and failure.get('raised') is True):
+                c.fail('rebuild-failure: rebuild() did not raise for a broken program.dsl')
         c.equals('rebuild-failure', 'host_present', True)
         if opened is not None:
             c.equals('program-restored', 'sha256', opened.get('program_sha256'))
@@ -369,16 +395,26 @@ def check_kit(phase, report, folder):
         driven = c.step('custom-parameters-driven')
         if driven is not None and enumeration is not None and isinstance(enumeration.get('customPars'), list):
             expected = len(enumeration['customPars'])
-            if driven.get('count') != expected or len(driven.get('driven') or []) != expected:
-                c.fail('custom-parameters-driven: drove %s of %d enumerated parameters' % (_short(driven.get('count')), expected))
-            names = sorted(str((entry or {}).get('name')) for entry in enumeration['customPars'])
-            if sorted(str((entry or {}).get('par')) for entry in driven.get('driven') or []) != names:
+            recorded_count = driven.get('count')
+            rows = driven.get('driven')
+            rows = rows if isinstance(rows, list) else []
+            # A recorded "1.0" or True is not a count of parameters driven.
+            if (isinstance(recorded_count, bool) or recorded_count != expected
+                    or len(rows) != expected):
+                c.fail('custom-parameters-driven: drove %s of %d enumerated parameters'
+                       % (_short(recorded_count), expected))
+            names = sorted(str((entry if isinstance(entry, dict) else {}).get('name'))
+                           for entry in enumeration['customPars'])
+            if sorted(str((entry if isinstance(entry, dict) else {}).get('par')) for entry in rows) != names:
                 c.fail('custom-parameters-driven: the driven parameters are not the enumerated ones')
-        for entry in (driven or {}).get('driven') or []:
+        rows = (driven or {}).get('driven')
+        for entry in rows if isinstance(rows, list) else []:
+            entry = entry if isinstance(entry, dict) else {}
             name = entry.get('par')
             if 'error' in entry or 'restore_error' in entry:
                 c.fail('custom parameter %s: %s' % (name, entry.get('error') or entry.get('restore_error')))
-            if (entry.get('render') or {}).get('meaningful') is not True:
+            render = entry.get('render')
+            if not (isinstance(render, dict) and render.get('meaningful') is True):
                 c.fail('custom parameter %s: no meaningful render after the change' % name)
             if entry.get('rebuild_returned') is not True:
                 c.fail('custom parameter %s: rebuild() did not return' % name)
@@ -492,10 +528,19 @@ class Probes:
     def phase(self, label, toe, env, report_path, check, crash_path=None, logs=()):
         for stale in (report_path, crash_path, *logs):
             if stale is not None:
-                Path(stale).unlink(missing_ok=True)
+                # A path the probe cannot have written (a directory, an unreadable
+                # file) is left for the checks below to fail by name.
+                with contextlib.suppress(OSError):
+                    Path(stale).unlink(missing_ok=True)
         td_log = self.work / ('%s.log' % label.replace(' ', '-'))
-        run = run_touchdesigner(self.td_bin, toe, env, td_log, self.timeout, self.grace)
         failures = []
+        try:
+            run = run_touchdesigner(self.td_bin, toe, env, td_log, self.timeout, self.grace)
+        except OSError as err:
+            # A TD_BIN that exists and is executable but cannot be started (a bad
+            # interpreter line, a binary for another host) fails the phase by name.
+            self.record(label, ['TouchDesigner could not be started: %s' % err])
+            return False
         if run.timed_out:
             failures.append('TouchDesigner did not quit within %d s and was stopped (an unactivated '
                             'license blocks at its activation dialog)' % self.timeout)
@@ -506,20 +551,25 @@ class Probes:
         lines = []
         if crash_path is not None and Path(crash_path).exists():
             try:
-                fatal = json.loads(Path(crash_path).read_text()).get('fatal')
-            except ValueError:
-                fatal = 'unreadable crash report'
+                crash = json.loads(Path(crash_path).read_text())
+            except (OSError, ValueError):
+                crash = None
+            # A crash report that parses but is not an object carries no message.
+            fatal = crash.get('fatal') if isinstance(crash, dict) else 'unreadable crash report'
             failures.append('the probe wrote a crash report: %s' % _last_line(fatal))
         if not Path(report_path).exists():
             failures.append('the probe wrote no report')
         else:
             try:
                 report = json.loads(Path(report_path).read_text())
+            except OSError as err:
+                failures.append('the report is not readable: %s' % err)
             except ValueError as err:
                 failures.append('the report is not JSON: %s' % err)
             else:
                 failures.extend(check(report))
-                lines.extend(str(line) for line in (report.get('log') or [])[-LOG_TAIL:])
+                log = report.get('log') if isinstance(report, dict) else None
+                lines.extend(str(line) for line in (log if isinstance(log, list) else [])[-LOG_TAIL:])
         if failures:
             for path in (*logs, td_log):
                 lines.extend(_tail(path))
@@ -611,7 +661,9 @@ def main(env=None, argv=()):
     try:
         with open(os.path.join(reference, 'package.json')) as fh:
             engine_version = json.load(fh)['version']
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
+        engine_version = None
+    if not isinstance(engine_version, str) or not engine_version.strip():
         print('td-probes: no engine version in NM_REFERENCE_ROOT/package.json', file=sys.stderr)
         return 1
     sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True,
@@ -619,7 +671,12 @@ def main(env=None, argv=()):
     if len(sha) != 40:
         print('td-probes: cannot read this checkout\'s commit', file=sys.stderr)
         return 1
-    work = tempfile.mkdtemp(prefix='td-probes.', dir=env.get('RUNNER_TEMP') or None)
+    try:
+        work = tempfile.mkdtemp(prefix='td-probes.', dir=env.get('RUNNER_TEMP') or None)
+    except OSError as err:
+        print('td-probes: cannot make a scratch directory under %s (set RUNNER_TEMP): %s'
+              % (redact(env.get('RUNNER_TEMP') or tempfile.gettempdir()), redact(err)), file=sys.stderr)
+        return 1
     return Probes(REPO, td_bin, reference, engine_version, sha, work, env).run_all()
 
 

@@ -39,6 +39,39 @@ def executable(directory, name, body):
     return path
 
 
+def can_execute(directory):
+    """Whether a file in directory can be run: some hosts mount temp dirs noexec."""
+    probe = Path(directory) / 'executable-probe'
+    probe.write_text('#!%s\nimport sys\nsys.exit(0)\n' % sys.executable)
+    probe.chmod(0o755)
+    try:
+        # A noexec mount refuses to run the probe at all.
+        return subprocess.run([str(probe)], capture_output=True).returncode == 0
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            probe.unlink()
+
+
+def temp_dir():
+    """A temporary directory the stand-in executables can be run from.
+
+    The system temp directory is mounted noexec on some hosts, so a directory
+    beside this checkout is tried next; without one the tests report that they
+    could not run rather than passing on a probe that never ran.
+    """
+    for candidate in (None, str(td_probes.REPO)):
+        try:
+            directory = tempfile.TemporaryDirectory(dir=candidate)
+        except OSError:
+            continue
+        if can_execute(directory.name):
+            return directory
+        directory.cleanup()
+    raise unittest.SkipTest('no temporary directory here can run the stand-in executables')
+
+
 # --- reports as the probes record them on a licensed host -------------------
 
 DOC_STATS = {'all_black': False, 'unique_bytes': -1, 'mean': 0.674927}
@@ -140,7 +173,7 @@ def step(report, name):
 class ProcessTests(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = temp_dir()
         self.dir = Path(self.tmp.name)
         self.log = self.dir / 'td.log'
 
@@ -236,7 +269,7 @@ class InterruptedLauncherTests(unittest.TestCase):
     """However the launcher ends, it leaves no process of its run behind."""
 
     def run_and_interrupt(self, *signals, ignore_term=False):
-        with tempfile.TemporaryDirectory() as tmp:
+        with temp_dir() as tmp:
             tmp = Path(tmp)
             pids = tmp / 'pids'
             td = executable(tmp, 'touchdesigner', INTERRUPTIBLE % str(pids))
@@ -433,6 +466,70 @@ class ReportCheckTests(unittest.TestCase):
         report['steps'].append(dict(step(report, 'uninstall')))
         self.assert_fails(td_probes.check_kit('remove', report, self.FOLDER), 'uninstall: recorded 2 times')
 
+    def test_a_report_that_is_not_an_object_fails_instead_of_crashing(self):
+        for report in ([], {}, 'build', 3, None, [{'step': 'render'}]):
+            with self.subTest(report=report):
+                failures = td_probes.check_workflow_build(report)
+                self.assertTrue(failures)
+                self.assertTrue(any('not a JSON object' in failure or 'records no steps' in failure
+                                    for failure in failures), failures)
+
+    def test_a_step_whose_fields_are_not_objects_fails_on_that_field(self):
+        cases = [
+            ('build', 'kit-tree', {'checks': 'every file is there'}, 'checks is'),
+            ('build', 'kit-tree', {'checks': {'program.dsl': True}}, 'missing program.dsl'),
+            ('build', 'kit-tree', {'checks': {'program.dsl': {'present': True},
+                                              'engine/noisemaker/shaders': 'three'}}, 'no shaders'),
+            ('build', 'rebuild-and-connect', {'connect_attempt': 'refused'}, 'no silent refusal'),
+            ('build', 'project-opened', {'project.folder': 17}, 'the directory this phase opened'),
+            ('recover', 'rebuild-failure', {'failure': 'DslSyntaxError'}, 'did not raise'),
+            ('recover', 'rebuild-failure', {'failure': {'raised': 'yes'}}, 'did not raise'),
+            ('parameters', 'enumeration', {'customPars': [None, 'Speed']}, 'the driven parameters'),
+            ('parameters', 'custom-parameters-driven',
+             {'driven': ['Speed'], 'count': 1}, 'drove'),
+            ('parameters', 'custom-parameters-driven',
+             {'driven': [{'par': 'Speed', 'render': 'kit.png', 'rebuild_returned': True}], 'count': 1},
+             'custom parameter Speed: no meaningful render'),
+        ]
+        for phase, name, change, text in cases:
+            with self.subTest(phase=phase, step=name, change=change):
+                report = kit_report(phase, self.FOLDER)
+                step(report, name).update(change)
+                self.assert_fails(td_probes.check_kit(phase, report, self.FOLDER), text)
+
+    def test_a_boolean_is_not_a_size_or_a_count(self):
+        # True is an int in Python: a real size and a real count are neither.
+        report = workflow_report('build')
+        step(report, 'save-project')['size'] = True
+        self.assert_fails(td_probes.check_workflow_build(report), 'size is True')
+        for count in (True, 1.0, '1'):
+            with self.subTest(count=count):
+                report = kit_report('parameters', self.FOLDER)
+                step(report, 'enumeration')['customPars'] = [{'name': 'Speed'}, {'name': 'Gain'}]
+                step(report, 'custom-parameters-driven')['driven'] = [
+                    {'par': 'Speed', 'render': {'meaningful': True}, 'rebuild_returned': True},
+                    {'par': 'Gain', 'render': {'meaningful': True}, 'rebuild_returned': True}]
+                step(report, 'custom-parameters-driven')['count'] = count
+                self.assert_fails(td_probes.check_kit('parameters', report, self.FOLDER), 'drove')
+
+    def test_a_blank_error_message_is_not_the_error_that_was_raised(self):
+        report = workflow_report('build')
+        step(report, 'invalid-dsl')['raised'] = '  \n\t'
+        self.assert_fails(td_probes.check_workflow_build(report), 'raised')
+
+    def test_steps_and_driven_rows_that_are_not_lists_fail_instead_of_crashing(self):
+        # A record written as a number or a boolean used to raise TypeError out of the checks.
+        for value in (True, 1, 1.0):
+            with self.subTest(steps=value):
+                report = workflow_report('build')
+                report['steps'] = value
+                self.assert_fails(td_probes.check_workflow_build(report), 'records no steps')
+            with self.subTest(driven=value):
+                report = kit_report('parameters', self.FOLDER)
+                step(report, 'enumeration')['customPars'] = [{'name': 'Speed'}]
+                step(report, 'custom-parameters-driven').update(count=1, driven=value)
+                self.assert_fails(td_probes.check_kit('parameters', report, self.FOLDER), 'drove')
+
     def test_a_fatal_or_failed_step_fails_the_report(self):
         report = kit_report('recover', self.FOLDER)
         report['steps'].append({'step': 'FATAL-recover', 'error': 'Traceback\nRuntimeError: no renderer'})
@@ -440,6 +537,54 @@ class ReportCheckTests(unittest.TestCase):
         report = workflow_report('build')
         step(report, 'save-project')['error'] = 'PermissionError: denied'
         self.assert_fails(td_probes.check_workflow_build(report), 'PermissionError: denied')
+
+    def test_a_step_that_is_named_by_something_else_fails_by_name(self):
+        for name in (None, 5, 1.5, True, ['render'], {'step': 'render'}):
+            with self.subTest(step=name):
+                report = workflow_report('build')
+                report['steps'].append({'step': name})
+                self.assert_fails(td_probes.check_workflow_build(report),
+                                  'a step is named %r, expected a name' % (name,))
+
+    def test_a_phase_without_checks_fails_by_name(self):
+        self.assert_fails(td_probes.check_kit('bogus', {'phase': 'bogus', 'steps': [{'step': 'x'}]},
+                                              self.FOLDER), "no checks for kit phase 'bogus'")
+
+    def test_the_opened_folder_is_compared_as_a_directory_and_not_as_text(self):
+        with temp_dir() as tmp:
+            folder = Path(tmp) / 'kit'
+            folder.mkdir()
+            (Path(tmp) / 'link').symlink_to(folder)
+            # A trailing separator and a symlink name the same directory.
+            for recorded in (str(folder) + os.sep, str(Path(tmp) / 'link'), str(folder)):
+                with self.subTest(recorded=recorded):
+                    self.assertEqual(td_probes.check_kit('build', kit_report('build', recorded), folder), [])
+            # A directory inside it does not.
+            self.assert_fails(td_probes.check_kit('build', kit_report('build', str(folder / 'sub')), folder),
+                              'the directory this phase opened')
+
+    def test_a_long_or_blank_value_is_shortened_for_the_message(self):
+        # A failure message quotes the value; a long one is cut and an empty one
+        # is named, so the message still says what was wrong.
+        long_value = 'x' * 5000
+        report = workflow_report('build')
+        step(report, 'resize-320x240')['width'] = long_value
+        failures = td_probes.check_workflow_build(report)
+        self.assert_fails(failures, 'width is')
+        self.assertTrue(any(len(failure) < 300 for failure in failures if 'width is' in failure), failures)
+        report = kit_report('recover', self.FOLDER)
+        report['steps'].append({'step': 'FATAL-recover', 'error': ' \n\t'})
+        self.assert_fails(td_probes.check_kit('recover', report, self.FOLDER), 'FATAL-recover: no message')
+
+    def test_a_boolean_field_rejects_the_integer_one(self):
+        for phase, name, field in (('build', 'connect-top', 'connected'),
+                                   ('reopen', 'cleanup', 'clean'),
+                                   ('reopen', 'recook-after-reopen', 'bytes_match_build_render')):
+            with self.subTest(field=field):
+                report = workflow_report(phase)
+                step(report, name)[field] = 1
+                check = td_probes.check_workflow_build if phase == 'build' else td_probes.check_workflow_reopen
+                self.assert_fails(check(report), 'expected True')
 
 
 class FakeProbes(td_probes.Probes):
@@ -479,11 +624,15 @@ text = json.dumps(reports['kit' if kit else 'workflow'][phase]).replace(
 out = os.environ['NM_KIT_OUT'] if kit else os.path.join(os.environ['NM_TD_REPO'], 'parity', 'out', 'workflow')
 os.makedirs(out, exist_ok=True)
 if phase not in os.environ.get('FAKE_TD_SILENT', '').split(','):
+    text = os.environ['FAKE_TD_GARBAGE_TEXT'] if os.environ.get('FAKE_TD_GARBAGE') == phase else text
+    if os.environ.get('FAKE_TD_TRUNCATE') == phase:
+        text = text[:len(text) // 2]
     open(os.path.join(out, 'report.%s.json' % phase), 'w').write(text)
 if not kit and phase == 'build':
     open(os.path.join(out, 'nm_workflow_saved.toe'), 'w').write('saved')
 if os.environ.get('FAKE_TD_CRASH') == phase:
-    open(os.path.join(out, 'report.%s.crash.json' % phase), 'w').write(json.dumps({'phase': phase, 'fatal': 'Traceback\\nRuntimeError: boom'}))
+    text = os.environ.get('FAKE_TD_CRASH_TEXT') or json.dumps({'phase': phase, 'fatal': 'Traceback\\nRuntimeError: boom'})
+    open(os.path.join(out, 'report.%s.crash.json' % phase), 'w').write(text)
 sys.exit(int(os.environ.get('FAKE_TD_EXIT_' + phase.upper(), '0')))
 '''
 
@@ -491,7 +640,7 @@ sys.exit(int(os.environ.get('FAKE_TD_EXIT_' + phase.upper(), '0')))
 class OrchestrationTests(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = temp_dir()
         root = Path(self.tmp.name)
         self.repo, self.work, self.log = root / 'repo', root / 'work', root / 'calls.jsonl'
         self.repo.mkdir()
@@ -514,6 +663,22 @@ class OrchestrationTests(unittest.TestCase):
             code = probes.run_all()
         calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         return code, probes, calls, out.getvalue()
+
+    def test_a_touchdesigner_that_cannot_be_started_fails_by_name(self):
+        # A TD_BIN that exists and is executable but has a bad interpreter line, so
+        # exec fails with OSError, used to raise out of the launcher.
+        with temp_dir() as tmp:
+            td = Path(tmp) / 'touchdesigner'
+            td.write_text('#!/no/such/interpreter\n')
+            td.chmod(0o755)
+            self.assertTrue(os.access(td, os.X_OK))
+            self.td = str(td)
+            code, probes, calls, out = self.run_probes()
+            self.assertEqual(code, 1, out)
+            self.assertTrue(any('could not be started' in failure
+                                for failure in probes.results['workflow build']),
+                            probes.results['workflow build'])
+            self.assertEqual(probes.results['workflow reopen'], ['not run: the build phase failed'])
 
     def test_every_phase_runs_in_order_and_the_run_passes(self):
         code, probes, calls, out = self.run_probes()
@@ -585,6 +750,67 @@ class OrchestrationTests(unittest.TestCase):
         self.assertIn('the probe wrote no report', probes.results['kit build'])
         self.assertIn('the probe wrote no report', probes.results['workflow build'])
 
+    def test_a_stale_crash_report_does_not_fail_a_clean_phase(self):
+        # The launcher clears the paths a previous run left, so an old crash report
+        # beside a report this run wrote is not read as this run's crash.
+        out = self.work / 'kit-qual'
+        out.mkdir(parents=True)
+        (out / 'report.build.crash.json').write_text(json.dumps({'phase': 'build', 'fatal': 'old crash'}))
+        (out / '_kit_log.build.txt').write_text('old log\n')
+        code, probes, calls, out_text = self.run_probes()
+        self.assertEqual(code, 0, out_text)
+        self.assertEqual(probes.results['kit build'], [])
+
+    def test_a_report_that_is_not_json_fails_the_phase(self):
+        code, probes, calls, out = self.run_probes(FAKE_TD_TRUNCATE='build')
+        self.assertEqual(code, 1)
+        self.assertTrue(any('the report is not JSON' in failure for failure in probes.results['kit build']),
+                        probes.results['kit build'])
+        self.assertEqual(probes.results['kit relocate'], ['not run: the build phase failed'])
+
+    def test_a_report_that_is_json_but_not_an_object_fails_the_phase(self):
+        # Without the guard this stands for check_kit and the launcher crashes with AttributeError.
+        for text in ('[]', '"build"', '3'):
+            with self.subTest(text=text):
+                self.work = Path(self.tmp.name) / ('work-not-object-%s' % text.strip('"[]'))
+                self.work.mkdir()
+                code, probes, calls, out = self.run_probes(FAKE_TD_GARBAGE='build', FAKE_TD_GARBAGE_TEXT=text)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(any('not a JSON object' in failure for failure in probes.results['kit build']),
+                                probes.results['kit build'])
+                self.assertEqual(probes.results['kit relocate'], ['not run: the build phase failed'])
+
+    def test_a_crash_report_that_is_not_an_object_still_fails_the_phase(self):
+        # A crash report of the wrong shape is unreadable, not the JSON that used to raise.
+        for text in ('[]', '"boom"', '3', 'null'):
+            with self.subTest(text=text):
+                self.work = Path(self.tmp.name) / ('work-crash-%s' % text.strip('"[]'))
+                self.work.mkdir()
+                code, probes, calls, out = self.run_probes(FAKE_TD_CRASH='reopen',
+                                                           FAKE_TD_CRASH_TEXT=text)
+                self.assertEqual(code, 1, out)
+                self.assertIn('the probe wrote a crash report: unreadable crash report',
+                              probes.results['workflow reopen'])
+
+    def test_a_report_path_that_cannot_be_read_fails_the_phase(self):
+        # A directory in the report's place is not a report: the phase fails by
+        # name instead of raising out of the launcher.
+        out = self.work / 'kit-qual'
+        (out / 'report.build.json').mkdir(parents=True)
+        code, probes, calls, out_text = self.run_probes(FAKE_TD_SILENT='build')
+        self.assertEqual(code, 1)
+        self.assertTrue(any('is not readable' in failure for failure in probes.results['kit build']),
+                        probes.results['kit build'])
+        self.assertEqual(probes.results['kit relocate'], ['not run: the build phase failed'])
+
+    def test_a_crash_report_path_that_cannot_be_read_fails_the_phase(self):
+        out = self.work / 'kit-qual'
+        (out / 'report.license.crash.json').mkdir(parents=True)
+        code, probes, calls, out_text = self.run_probes()
+        self.assertEqual(code, 1)
+        self.assertIn('the probe wrote a crash report: unreadable crash report',
+                      probes.results['kit license'])
+
     def test_paths_in_the_log_are_shown_relative(self):
         step(self.reports['kit']['build'], 'render')['top_errors'] = 'error in %s/kit/x.frag' % self.work
         code, probes, calls, out = self.run_probes()
@@ -612,7 +838,7 @@ class MainTests(unittest.TestCase):
         self.assertIn('no TouchDesigner binary', err)
 
     def test_a_missing_reference_fails_by_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with temp_dir() as tmp:
             td = executable(tmp, 'touchdesigner', 'pass\n')
             code, err = self.run_main({'TD_BIN': str(td)})
             self.assertEqual(code, 1)
@@ -621,6 +847,34 @@ class MainTests(unittest.TestCase):
             code, err = self.run_main({'TD_BIN': str(td), 'NM_REFERENCE_ROOT': tmp})
             self.assertEqual(code, 1)
             self.assertIn('no engine version', err)
+
+    def test_a_scratch_directory_that_cannot_be_made_fails_by_name(self):
+        # A RUNNER_TEMP that does not exist, or is a file, used to raise out of main().
+        with temp_dir() as tmp:
+            td = executable(tmp, 'touchdesigner', 'pass\n')
+            (Path(tmp) / 'shaders').mkdir()
+            (Path(tmp) / 'package.json').write_text('{"version": "1.0.0"}')
+            base = {'TD_BIN': str(td), 'NM_REFERENCE_ROOT': tmp, 'HOME': tmp}
+            for name, runner_temp in (('missing', Path(tmp) / 'nope'),
+                                      ('a file', td)):
+                with self.subTest(runner_temp=name):
+                    code, err = self.run_main(dict(base, RUNNER_TEMP=str(runner_temp)))
+                    self.assertEqual(code, 1, err)
+                    self.assertIn('cannot make a scratch directory', err)
+                    self.assertIn('set RUNNER_TEMP', err)
+
+    def test_a_malformed_package_json_fails_by_name(self):
+        # A list, a string, a number or a non-string version used to crash the launcher.
+        for content in ('[]', '"1.0.0"', '3', '{}', 'null', '{"version": 3}',
+                        '{"version": {}}', '{"version": "  "}'):
+            with self.subTest(content=content):
+                with temp_dir() as tmp:
+                    td = executable(tmp, 'touchdesigner', 'pass\n')
+                    (Path(tmp) / 'shaders').mkdir()
+                    (Path(tmp) / 'package.json').write_text(content)
+                    code, err = self.run_main({'TD_BIN': str(td), 'NM_REFERENCE_ROOT': tmp})
+                    self.assertEqual(code, 1, err)
+                    self.assertIn('no engine version', err)
 
 
 if __name__ == '__main__':
