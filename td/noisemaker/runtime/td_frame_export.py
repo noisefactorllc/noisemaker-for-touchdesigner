@@ -70,7 +70,13 @@ class TouchDesignerFrameExportAdapter:
         top = slot["top"]
         top.lock = False
         top.inputConnectors[0].connect(texture)
-        top.cook(force=True)
+        try:
+            top.cook(force=True)
+        except Exception:
+            # A cook failure is the same aborted begin() as a failed schedule or extent check:
+            # without this the queue's next enqueue would reuse a slot still wired to a stale source.
+            top.inputConnectors[0].disconnect()
+            raise
         extent = (int(top.width), int(top.height))
         expected = (slot["width"], slot["height"])
         if extent != expected:
@@ -90,7 +96,12 @@ class TouchDesignerFrameExportAdapter:
             # older request if this reusable Null TOP has been polled before, so it is discarded.
             top.numpyArray(delayed=True)
         except Exception:
+            # A failed schedule must leave the slot as clean as a failed extent check: the lock
+            # only exists to freeze a *pending* download, and the stale connection would keep the
+            # previous source wired into a slot the queue hands back to the pool immediately.
             slot["pending"] = False
+            top.inputConnectors[0].disconnect()
+            top.lock = False
             raise
 
     def poll(self, slot):
@@ -102,9 +113,13 @@ class TouchDesignerFrameExportAdapter:
         try:
             pixels = slot["top"].numpyArray(delayed=True)
         except Exception:
+            # The download is gone, so the frozen texture is worthless: release the lock and the
+            # source connection instead of pinning them until the next begin() for this slot.
             slot["pixels"] = None
             slot["pending"] = False
             slot["ready"] = False
+            slot["top"].inputConnectors[0].disconnect()
+            slot["top"].lock = False
             raise
         if pixels is None:
             return False

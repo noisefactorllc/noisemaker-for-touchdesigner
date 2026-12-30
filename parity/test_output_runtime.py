@@ -374,6 +374,63 @@ class TouchDesignerFrameExportTests(unittest.TestCase):
         self.assertTrue(adapter.poll(slot))
         self.assertEqual(len(adapter.read(slot)["data"]), 16)
 
+    def test_failed_begin_releases_the_lock_and_source_for_immediate_reuse(self):
+        parent = FakeParent()
+        adapter = td_frame_export.TouchDesignerFrameExportAdapter(parent)
+        descriptor = {
+            "width": 2, "height": 2, "format": "rgba8unorm",
+            "colorSpace": "srgb", "alphaMode": "straight", "fps": 60,
+        }
+        with mock.patch.object(td_frame_export, "_td", return_value="nullTOP"):
+            slot = adapter.create_slot(0, descriptor)
+        top = slot["top"]
+
+        # A schedule that raises must not leave the slot locked and wired to a stale source: the
+        # queue hands the slot back to the pool on the very next enqueue.
+        top.arrays[:] = [RuntimeError("schedule failed")]
+        with self.assertRaisesRegex(RuntimeError, "schedule failed"):
+            adapter.begin(slot, FakeSource(), 0)
+        self.assertFalse(slot["pending"])
+        self.assertFalse(top.lock)
+        self.assertIsNone(top.inputConnectors[0].source)
+
+        # The released slot must accept a new source and export it, not stay frozen on the old one.
+        other = FakeSource()
+        other.width = other.height = 2
+        top.arrays[:] = [None, np.zeros((2, 2, 4), dtype=np.float32)]
+        adapter.begin(slot, other, 1)
+        self.assertTrue(top.lock)
+        self.assertEqual(top.inputConnectors[0].source, other)
+        self.assertTrue(adapter.poll(slot))
+        self.assertEqual(len(adapter.read(slot)["data"]), 16)
+
+        # A failed delayed download likewise must not pin the lock until the next begin().
+        top.arrays[:] = [None, RuntimeError("download failed")]
+        adapter.begin(slot, FakeSource(), 2)
+        with self.assertRaisesRegex(RuntimeError, "download failed"):
+            adapter.poll(slot)
+        self.assertFalse(slot["pending"])
+        self.assertFalse(top.lock)
+        self.assertIsNone(top.inputConnectors[0].source)
+
+        # A failing cook() aborts begin() before the extent check, so it must disconnect too.
+        def fail_cook(force=False):
+            raise RuntimeError("cook failed")
+
+        top.cook = fail_cook
+        top.arrays[:] = [None]
+        with self.assertRaisesRegex(RuntimeError, "cook failed"):
+            adapter.begin(slot, FakeSource(), 3)
+        self.assertFalse(slot["pending"])
+        self.assertFalse(top.lock)
+        self.assertIsNone(top.inputConnectors[0].source)
+
+        # After the released abort the same slot must still export normally.
+        del top.cook
+        top.arrays[:] = [None, np.zeros((2, 2, 4), dtype=np.float32)]
+        adapter.begin(slot, FakeSource(), 4)
+        self.assertTrue(adapter.poll(slot))
+
 
 class FakeOutput:
     def __init__(self):
