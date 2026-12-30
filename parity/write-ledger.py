@@ -33,7 +33,7 @@ PRESENT_HERO_PROTOCOL = {
 def requested_authority(root):
     try:
         pin_source = (root / "scripts" / "test").read_text()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise ValueError("Cannot read the requested authority pin.") from error
     match = re.search(r'^NM_REFERENCE_SHA_PINNED="([0-9a-f]{40})"$', pin_source, re.M)
     requested = os.environ.get("NM_REFERENCE_SHA", match.group(1) if match else "")
@@ -69,7 +69,14 @@ def hero_protocol(root):
     # pin in scripts/test (or the explicit NM_REFERENCE_SHA). verified_authority() proves
     # the reference is at that commit before hero evidence is produced or graded, and
     # accumulate_row() rejects evidence whose recorded protocol names another authority.
-    return {**PRESENT_HERO_PROTOCOL, "reference_sha": requested_authority(root)}
+    # Copy the list members too: a caller that mutates the returned frames or samples
+    # would otherwise rewrite the canonical protocol for the rest of the process.
+    protocol = dict(PRESENT_HERO_PROTOCOL)
+    for name, value in PRESENT_HERO_PROTOCOL.items():
+        if isinstance(value, list):
+            protocol[name] = list(value)
+    protocol["reference_sha"] = requested_authority(root)
+    return protocol
 
 
 # Multi-frame cases graded by parity/accumulate.sh at frames 1, 2 and 8 from a zeroed start.
@@ -374,10 +381,18 @@ def ledger_binding(root, ledger_path=None):
     except OSError as error:
         raise ValueError("cannot bind the ledger: %s" % error) from error
     if head.returncode != 0:
-        raise ValueError("cannot bind the ledger: %s" % head.stderr.strip()[:200])
+        # Name the exit status when git said nothing on stderr, so the report is
+        # never the empty "cannot bind the ledger: ".
+        detail = (head.stderr or "").strip()[:200] or "git rev-parse exited %d" % head.returncode
+        raise ValueError("cannot bind the ledger: %s" % detail)
     binding = {"source": head.stdout.strip(), "pin": authority["commit"], "authority": authority}
     if ledger_path is not None:
-        binding["ledger_sha256"] = hashlib.sha256(Path(ledger_path).read_bytes()).hexdigest()
+        try:
+            binding["ledger_sha256"] = hashlib.sha256(Path(ledger_path).read_bytes()).hexdigest()
+        except OSError as error:
+            # main() only degrades on ValueError; a raw OSError would escape after the
+            # ledger was already replaced, leaving an unbound ledger and no report.
+            raise ValueError("cannot bind the ledger: %s" % error) from error
     return binding
 
 
