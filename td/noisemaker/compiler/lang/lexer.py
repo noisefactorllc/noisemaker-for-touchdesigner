@@ -75,6 +75,16 @@ def _is_hex(c):
     return ('0' <= c <= '9') or ('a' <= c <= 'f') or ('A' <= c <= 'F')
 
 
+def _u16_len(text):
+    """UTF-16 code-unit length of `text`, i.e. JS `string.length`.
+
+    Counted rather than encoded: a lone surrogate (U+D800..U+DFFF) is one code
+    unit in JS, but a strict `utf-16-le` encode raises `UnicodeEncodeError` on
+    it, which would escape as a crash instead of an L001/L002 diagnostic.
+    """
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
+
+
 def _scan_exponent(src, k, n):
     """Scan an exponent starting at `src[k]` ('e' or 'E').
 
@@ -160,8 +170,8 @@ def lex(src):
 
     def fail(code, message, start, end):
         error_line, column = pos_at(start)
-        start_u16 = len(src[:start].encode("utf-16-le")) // 2
-        end_u16 = len(src[:end].encode("utf-16-le")) // 2
+        start_u16 = _u16_len(src[:start])
+        end_u16 = _u16_len(src[:end])
         diag = {
             'code': code,
             'stage': _diag.stage(code),
@@ -199,7 +209,7 @@ def lex(src):
             while j < n and src[j] != '\n':
                 j += 1
             tokens.append(Token(T.COMMENT, src[i:j], start_line, start_col))
-            col += len(src[i:j].encode("utf-16-le")) // 2
+            col += _u16_len(src[i:j])
             i = j
             continue
 
@@ -389,9 +399,9 @@ def lex(src):
                 blanked = src[i:j]
                 if '\n' in blanked:
                     line += blanked.count('\n')
-                    col = len(blanked.rsplit('\n', 1)[-1].encode("utf-16-le")) // 2 + 1
+                    col = _u16_len(blanked.rsplit('\n', 1)[-1]) + 1
                 else:
-                    col += len(blanked.encode("utf-16-le")) // 2
+                    col += _u16_len(blanked)
                 i = j
                 continue
             # else fall through: '(' handled by single-char punctuation below
@@ -431,9 +441,9 @@ def lex(src):
             # multi-line col fixup (reference/01 §1.4 rule 15)
             lines = content.split('\n')
             if len(lines) > 1:
-                col = len(lines[-1].encode("utf-16-le")) // 2 + 4
+                col = _u16_len(lines[-1]) + 4
             else:
-                col += len(src[i:j + 3].encode("utf-16-le")) // 2
+                col += _u16_len(src[i:j + 3])
             i = j + 3
             continue
 
@@ -464,9 +474,9 @@ def lex(src):
             # An escaped line break advances the logical line (LF, or the LF of
             # CRLF); the col is the UTF-16 length of the last line, plus the
             # closing quote and opening quote/delimiter handoff.
-            col = (len(content.rsplit('\n', 1)[-1].encode("utf-16-le")) // 2 + 2
+            col = (_u16_len(content.rsplit('\n', 1)[-1]) + 2
                    if '\n' in content
-                   else col + len(src[i:j + 1].encode("utf-16-le")) // 2)
+                   else col + _u16_len(src[i:j + 1]))
             line += content.count('\n')
             i = j + 1
             continue
