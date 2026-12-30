@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "td"))
 from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
-from noisemaker.compiler.lang.parser import parse  # noqa: E402
+from noisemaker.compiler.lang.parser import DslSyntaxError, parse  # noqa: E402
 from noisemaker.compiler.lang.validator import UnsupportedDsl, validate  # noqa: E402
 
 # What a JS serializer emits when it stringifies an AST node object.
@@ -51,10 +51,12 @@ COLOR_ARROW = ("search classicNoisedeck\n"
                "read(o0).colorLab(paletteOffset: ()=>0.25).write(o1)\n")
 ARRAY_ARROW = "search synth\nsolid(color: [()=>0.5, 0, 0]).write(o0)\n"
 
-# The exact set the arrow lexer breaks a body on at paren depth 0
+# The exact set the arrow lexer breaks a body on at group depth 0
 # (lexer.py:303-328: `c == ',' or c == ';' or c == '\n' or c == '}'`).
 # Whitespace is NOT a terminator -- `()=>sin(state.x) * 2` is one body.
 _CUT = re.compile(r"[,;}\n]")
+_OPENERS = {"(": ")", "[": "]"}
+_SHELTER = ("\"", "'")
 
 
 def find_funcs(node, out=None):
@@ -80,14 +82,35 @@ def strip_locs(node):
 
 
 def _at_depth_zero(src):
+    """Yield each body character the lexer would test for a cut: outside quoted
+    runs and block comments, at bracket depth 0. Mirrors the body scan at
+    lexer.py:336-388, so a `,` inside a string, a comment, or a nested group is
+    not mistaken for a terminator."""
     depth = 0
-    for ch in src:
-        if ch == "(":
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch in _SHELTER:
+            i += 1
+            while i < n and src[i] != ch and src[i] not in "\n\r":
+                if src[i] == "\\":
+                    # `\` + CRLF is one break (3 chars), else 2.
+                    i += 3 if src[i + 1:i + 3] == "\r\n" else 2
+                else:
+                    i += 1
+            i += 1  # closing quote (absent only for an unterminated run)
+            continue
+        if src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch in _OPENERS:
             depth += 1
-        elif ch == ")":
+        elif ch in (")", "]"):
             depth -= 1
         elif depth == 0:
             yield ch
+        i += 1
 
 
 def emit_arg(node):
@@ -252,6 +275,96 @@ class UnparserArrowBindingTests(unittest.TestCase):
         self.assertEqual(uniforms["colorLab"]["paletteOffset"], [0.78, 0.68, 0.15])
         self.assertNotIn(LEAK, json.dumps(uniforms))
         self.assertNotIn('"type": "Func"', json.dumps(uniforms))
+
+    # (4) malformed / boundary bodies the lexer legally accepts ----------------
+
+
+    def test_bodies_with_sheltered_or_nested_cut_chars_round_trip(self):
+        """A `,`/`)`/`;` inside a quoted run, a block comment, or a nested group
+        is body text (lexer.py:340-388), so the emitter's depth-0 scan must not
+        mistake it for a terminator and refuse a body the lexer produced."""
+        for body in ("\"a,b\"", "'x);y'", "sin(state.x) /* , ; ) */ * 2",
+                     "[1,2][0]", "vec2(1, 2).x"):
+            with self.subTest(body=body):
+                source = "search synth\nnoise(scaleX: ()=>%s).write(o0)\n" % body
+                tree = self.parse(source)
+                self.assertEqual([f["src"] for f in find_funcs(tree)], [body])
+                self.assertEqual(emit_dsl(tree), source)
+
+    def test_body_that_would_cut_really_does_end_at_the_cut(self):
+        """Guard the guard: at depth 0 a `,` still ends the body, so the scan is
+        not merely permissive. `()=>1, 2` binds `1` and leaves `, 2` behind."""
+        tree = self.parse("search synth\nsolid(vec2(1, 2), ()=>1, 3).write(o0)\n")
+        self.assertEqual([f["src"] for f in find_funcs(tree)], ["1"])
+
+    def test_min_and_max_body_lengths_are_preserved_verbatim(self):
+        """One-character and long bodies are stored and emitted untouched; the
+        `{<30 chars>...}` truncation is a diagnostic-only concern."""
+        for body in ("0", "x" * 200):
+            with self.subTest(length=len(body)):
+                source = "search synth\nnoise(scaleX: ()=>%s).write(o0)\n" % body
+                tree = self.parse(source)
+                self.assertEqual([f["src"] for f in find_funcs(tree)], [body])
+                self.assertEqual(emit_dsl(tree), source)
+
+    def test_empty_and_whitespace_only_bodies_are_rejected_by_the_lexer(self):
+        """`` ()=> `` and `()=>   ` are L001, not empty Func nodes -- a body of
+        no text must never reach the emitter as a stringified object."""
+        for body in ("", "   "):
+            with self.subTest(body=repr(body)):
+                with self.assertRaises(DslSyntaxError) as caught:
+                    self.parse("search synth\nnoise(scaleX: ()=>%s).write(o0)\n" % body)
+                self.assertIn("Empty arrow function body", str(caught.exception))
+                self.assertNotIn(LEAK, str(caught.exception))
+
+    def test_prototype_named_kwarg_does_not_become_a_bound_param(self):
+        """`__proto__`/`constructor` are ordinary kwargs: an unknown-argument
+        S001 each, never a silently accepted parameter and never pollution."""
+        for name in ("__proto__", "constructor", "prototype"):
+            with self.subTest(name=name):
+                source = "search synth\nnoise(scaleX: 1, %s: 2).write(o0)\n" % name
+                tree = self.parse(source)
+                kwargs = tree["plans"][0]["chain"][0]["kwargs"]
+                self.assertIn(name, kwargs)
+                diags = validate(tree, self.registry)["diagnostics"]
+                self.assertEqual([(d["code"], d["identifier"]) for d in diags],
+                                 [("S001", "2")])
+                self.assertNotIn("scaleY", kwargs)
+                self.assertIn("Unknown argument", diags[0]["message"])
+
+    def test_falsy_literal_argument_is_named_by_its_text_not_its_type(self):
+        """`String(0)` is `"0"` and `String(false)` is `"false"`, so a rejected
+        falsy literal's identifier is that text -- not the `[Number]` /
+        `[Boolean]` type tag reserved for values with no text (NaN, undefined)."""
+        for arg, ident in (("0", "0"), ("0.0", "0"), ("false", "false"),
+                           ("true", "true")):
+            with self.subTest(arg=arg):
+                source = "search synth\nsolid(color: %s).write(o0)\n" % arg
+                diags = validate(self.parse(source), self.registry)["diagnostics"]
+                self.assertEqual([(d["code"], d["identifier"]) for d in diags],
+                                 [("S002", ident)])
+                self.assertNotIn("[Number]", diags[0]["identifier"])
+                self.assertNotIn("[Boolean]", diags[0]["identifier"])
+
+    def test_nan_derived_literal_keeps_the_no_text_type_tag(self):
+        """Boundary of the rule above: a folded `0 / 0` is a Number whose value
+        the JSON clone drops (H4), so it has no text and keeps the `[Number]`
+        tag rather than being named `NaN`."""
+        source = "search synth\nsolid(color: 0 / 0).write(o0)\n"
+        diags = validate(self.parse(source), self.registry)["diagnostics"]
+        self.assertEqual([(d["code"], d["identifier"]) for d in diags],
+                         [("S002", "[Number]")])
+
+    def test_falsy_arrow_body_identifier_is_the_body_text(self):
+        """The falsy rule also reaches `COUNT`-like arrow bodies: `()=>0` and
+        `()=>false` are named `{0}`/`{false}`, not `{[Func]}`."""
+        for body, ident in (("0", "0"), ("false", "false")):
+            with self.subTest(body=body):
+                source = ("search classicNoisedeck\n"
+                          "read(o0).colorLab(paletteOffset: ()=>%s).write(o1)\n" % body)
+                diags = validate(self.parse(source), self.registry)["diagnostics"]
+                self.assertEqual([(d["code"], d["identifier"]) for d in diags],
+                                 [("S002", "{%s}" % ident)])
 
 
 if __name__ == "__main__":

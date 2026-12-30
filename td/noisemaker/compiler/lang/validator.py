@@ -779,8 +779,13 @@ class _Validator:
             return "{" + s[:30] + ("..." if len(s) > 30 else "") + "}"
         if node.get('name'):
             return node['name']
-        value = node.get('value')
-        if value and not (isinstance(value, float) and math.isnan(value)):
+        if 'value' not in node:
+            return "[" + str(t) + "]"
+        value = node['value']
+        # `String(0)` is "0" and `String(false)` is "false", so a falsy value is
+        # still a printable identifier; only a value that has no text at all --
+        # NaN (which the JSON clone drops, H4) or "" -- takes the `[<type>]` tag.
+        if value is not None and value != "" and not (isinstance(value, float) and math.isnan(value)):
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 return _jsnum(value)
             return _literal_text(value)
