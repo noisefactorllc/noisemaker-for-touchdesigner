@@ -615,6 +615,73 @@ class TestEffectValidator(unittest.TestCase):
         self.assertTrue(any("unknown filter 'bilinear'" in e for e in errors),
                          f'missing filter-value report: {errors}')
 
+    # ------------------------------------------------------------------
+    # Range-bound totality: a malformed default must be diagnosed, never
+    # raise, when vector bounds are present.
+    # ------------------------------------------------------------------
+
+    def test_wrong_length_vector_defaults_against_vector_bounds_are_diagnosed(self):
+        # Each case has a default whose length disagrees with the declared
+        # type width while vector min/max of the correct width are present.
+        # The validator must report the default and stay silent about the
+        # range (the range itself is well formed) instead of raising.
+        cases = [
+            ('vec2', [1, 2, 3], [0, 0], [9, 9],
+             '"default" must be an array of 2 finite numbers'),
+            ('vec3', [1, 2, 3, 4], [0, 0, 0], [9, 9, 9],
+             '"default" must be an array of 3 finite numbers'),
+            ('vec4', [1, 2, 3, 4, 5], [0] * 4, [9] * 4,
+             '"default" must be an array of 4 finite numbers'),
+            ('mat3', [1] * 10, [0] * 9, [9] * 9,
+             '"default" must be an array of 9 finite numbers'),
+            ('color', [1, 2, 3, 4], [0] * 3, [9] * 3,
+             '"default" must be a 3-component color array'),
+        ]
+        for spec_type, default, min_, max_, expected in cases:
+            with self.subTest(type=spec_type, default=default):
+                d = valid_definition()
+                d['globals'] = {'probe': {'type': spec_type, 'default': default,
+                                          'min': min_, 'max': max_}}
+                errors = validate_effect_definition(d)  # must not raise
+                self.assertEqual(
+                    len([e for e in errors if 'probe' in e and expected in e]), 1,
+                    f'expected exactly one {expected!r} report, got: {errors}')
+                self.assertEqual(
+                    [e for e in errors if 'outside the declared range' in e], [],
+                    f'a wrong-length default must not be range-checked: {errors}')
+
+    def test_mismatched_bound_shapes_and_default_lengths_never_raise(self):
+        d = valid_definition()
+        # Scalar min with array max, and a default long enough to overrun the
+        # array bound once the shapes disagree.
+        d['globals'] = {'probe': {'type': 'vec2', 'default': [1, 2, 3],
+                                  'min': 0, 'max': [9, 9]}}
+        errors = validate_effect_definition(d)
+        self.assertEqual(
+            len([e for e in errors if 'must both be scalars or both be arrays' in e]), 1)
+        # A default that fits the type but not a shorter array bound.
+        d['globals'] = {'probe': {'type': 'vec3', 'default': [1, 2, 3],
+                                  'min': [0, 0], 'max': [9, 9]}}
+        errors = validate_effect_definition(d)
+        self.assertEqual(
+            len([e for e in errors if '"min" must be an array of 3' in e]), 1)
+        self.assertEqual(
+            len([e for e in errors if '"max" must be an array of 3' in e]), 1)
+
+    def test_malformed_containers_never_raise_across_declaration_sections(self):
+        # Every section accepts an arbitrary JSON value without throwing.
+        sections = ('globals', 'passes', 'textures', 'textures3d', 'uniformLayout',
+                    'uniformLayouts', 'paramAliases', 'tiling', 'samplingRadius',
+                    'cooperatingGroups', 'drawKeys', 'includes', 'state', 'uniforms')
+        containers = (None, 0, 1.5, 'x', True, [], [None], {}, {'k': None})
+        for section in sections:
+            for container in containers:
+                with self.subTest(section=section, container=repr(container)):
+                    d = valid_definition()
+                    d[section] = container
+                    errors = validate_effect_definition(d)
+                    self.assertIsInstance(errors, list)
+
     def test_validator_rejects_mipmaps_persistent_on_3d_specs_and_non_booleans(self):
         errors = validate_effect_definition(self._mip_probe_definition(
             {'acc': {'width': 64, 'height': 64, 'mipmaps': 'yes', 'persistent': 1}},

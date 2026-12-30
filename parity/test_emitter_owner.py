@@ -152,6 +152,70 @@ class EmitterOwnerTests(unittest.TestCase):
                                           'global_rgba_id_other@render.pointsEmit'})
         self.assertFalse(named_particle & other_particle)
 
+    def test_explicit_id_matching_an_auto_node_key_stays_distinct(self):
+        # An anonymous step's auto key is node_N. A later explicit _id of the
+        # same text must not alias that owner: the named resource is awaited
+        # under its identity while the anonymous one binds by node.
+        named = _graph('pointsEmit(_id: "node_1")', self.registry)
+        anonymous = _graph('pointsEmit()', self.registry)
+        self.assertEqual(list(named['elementKeys']), ['node_1'])
+        self.assertEqual(named['elementKeys']['node_1']['key'], 'id_node_1@render.pointsEmit')
+        named_particle = {k for k in named['textures'] if k.startswith(PARTICLE)}
+        anon_particle = {k for k in anonymous['textures'] if k.startswith(PARTICLE)}
+        self.assertEqual(named_particle, {
+            'global_xyz_id_node_1@render.pointsEmit',
+            'global_vel_id_node_1@render.pointsEmit',
+            'global_rgba_id_node_1@render.pointsEmit'})
+        self.assertEqual(anon_particle, {'global_xyz_node_1', 'global_vel_node_1',
+                                         'global_rgba_node_1'})
+        self.assertFalse(named_particle & anon_particle)
+        record = named['stepStateKeys'][
+            str(_life_writes(named)[0]['stepIndex'])]['shared']['global_xyz']
+        self.assertEqual((record['ownerIdentity'], record['ownerKey']),
+                         ('node_1', 'id_node_1@render.pointsEmit'))
+
+    def test_duplicate_explicit_id_keeps_one_owner_and_falls_back_to_node_key(self):
+        # Two elements carrying the same _id: the first keeps the identity, the
+        # second degrades to the anonymous node key. Neither raises, and the
+        # life modifier after each one reads the resource its own emitter wrote.
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        src = ('search synth, points, render\nseed 7\n'
+               'noise().pointsEmit(_id: "e").life().pointsEmit(_id: "e").life()'
+               '.pointsRender().write(o0)\nrender(o0)')
+        diagnostics = validate(parse(lex(src), self.registry), self.registry)['diagnostics']
+        self.assertEqual([d['code'] for d in diagnostics], ['S010'])
+        self.assertIn('duplicate _id', diagnostics[0]['message'].lower())
+        self.assertTrue(diagnostics[0]['message'].startswith('Duplicate _id: "e"'))
+
+        graph = compile_graph(src, self.registry)
+        # Exactly one element owns the name; the duplicate is not recorded.
+        self.assertEqual(list(graph['elementKeys']), ['e'])
+        emitters = _emitter_writes(graph)
+        self.assertEqual(len(emitters), 2)
+        first, second = emitters
+        self.assertEqual(first['outputs']['outXYZ'], 'global_xyz_id_e@render.pointsEmit')
+        self.assertEqual(second['outputs']['outXYZ'], 'global_xyz_node_3')
+        modifiers = _life_writes(graph)
+        self.assertEqual([p['inputs']['velTex'] for p in modifiers],
+                         ['global_vel_id_e@render.pointsEmit', 'global_vel_node_3'])
+        self.assertEqual([p['outputs']['outVel'] for p in modifiers],
+                         ['global_vel_id_e@render.pointsEmit', 'global_vel_node_3'])
+        named_record = graph['stepStateKeys'][str(modifiers[0]['stepIndex'])]['shared']['global_vel']
+        fallback_record = graph['stepStateKeys'][str(modifiers[1]['stepIndex'])]['shared']['global_vel']
+        self.assertEqual((named_record['ownerIdentity'], named_record['ownerKey']),
+                         ('e', 'id_e@render.pointsEmit'))
+        self.assertIsNone(fallback_record['ownerIdentity'])
+        self.assertIsNone(fallback_record['ownerKey'])
+        # Both owners' particle state is allocated and disjoint.
+        particle = {k for k in graph['textures'] if k.startswith(PARTICLE)}
+        self.assertEqual(particle, {
+            'global_xyz_id_e@render.pointsEmit', 'global_vel_id_e@render.pointsEmit',
+            'global_rgba_id_e@render.pointsEmit',
+            'global_xyz_node_3', 'global_vel_node_3', 'global_rgba_node_3'})
+
     def test_unlabelled_and_named_emitters_do_not_share_state(self):
         src = ('search synth, points, render\nseed 7\n'
                'noise().pointsEmit().life().pointsEmit(_id: "emit").life()'

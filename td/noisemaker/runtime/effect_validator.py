@@ -521,8 +521,12 @@ def _validate_range_bounds(spec, errors, label):
                     break
 
     # Default containment: broadcast scalar bounds, compare componentwise.
+    # Only vector defaults that match the type's declared width are comparable
+    # against vector bounds; a wrong-length default is already reported by
+    # _validate_default, so comparing it here would index past the bounds.
     dflt = spec.get('default')
-    if isinstance(dflt, list) and all(_is_finite_number(v) for v in dflt) and \
+    if isinstance(dflt, list) and len(dflt) == dims and \
+            all(_is_finite_number(v) for v in dflt) and \
             'min' in bound_values and 'max' in bound_values:
         for i in range(len(dflt)):
             mn = bound_values['min'][0] if len(bound_values['min']) == 1 else bound_values['min'][i]
@@ -648,6 +652,21 @@ def _validate_globals(globals_, errors, context):
 
         if 'ui' in spec:
             _validate_ui(spec['ui'], errors, f"{label}.ui", context)
+
+
+def _declared_texture_names(source):
+    """Names declared in `textures`/`textures3d`.
+
+    A malformed (non-object) container declares nothing: _validate_texture_map
+    already reports it, and iterating a bool/number here would raise. Strings
+    and lists iterate but cannot name a texture, so only dict keys count.
+    """
+    names = set()
+    for key in ('textures', 'textures3d'):
+        container = source.get(key)
+        if _is_obj(container):
+            names |= set(container)
+    return names
 
 
 def _validate_texture_map(textures, errors, container_name):
@@ -824,7 +843,7 @@ def _validate_pass(source, pass_, index, errors, context):
                 if not isinstance(value, str) and not _is_finite_number(value):
                     errors.append(f"{label}: defines['{key}'] must be a string or finite number")
 
-    declared_textures = set(source.get('textures') or {}) | set(source.get('textures3d') or {})
+    declared_textures = _declared_texture_names(source)
 
     if 'inputs' in pass_:
         inputs = pass_['inputs']
