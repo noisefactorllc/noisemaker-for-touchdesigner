@@ -14,12 +14,12 @@ command -v gh >/dev/null || { echo "export-kit-reserve: gh is required" >&2; exi
 tag="export-kit-pending-$SHA"
 ref="refs/tags/$tag"
 endpoint="repos/$REPO/git/ref/tags/$tag"
+# `-f ref=` can make the API answer "Validation Failed" for an existing ref
+# WITHOUT failing `gh`, so a zero exit alone does not prove the ref exists. Only
+# a create response that echoes back this exact SHA counts as a successful
+# reservation; anything else falls through to the verification read below.
 if created="$(gh api -X POST "repos/$REPO/git/refs" -f "ref=$ref" -f "sha=$SHA" \
-    --jq '.object.sha' 2>/dev/null)"; then
-  if [ "$created" != "$SHA" ]; then
-    echo "export-kit-reserve: created tag returned the wrong SHA" >&2
-    exit 2
-  fi
+    --jq '.object.sha' 2>/dev/null)" && [ "$created" = "$SHA" ]; then
   echo "reserved $ref at $SHA"
   exit 0
 fi

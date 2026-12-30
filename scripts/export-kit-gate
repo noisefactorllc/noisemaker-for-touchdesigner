@@ -26,13 +26,20 @@ usage() {
 }
 
 # An explicitly passed empty argument is refused; only a missing argument
-# falls back to GITHUB_SHA.
+# falls back to GITHUB_SHA. The bare `scripts/export-kit-gate <repo-url>` form
+# in the usage line is honoured too: a LONE argument that cannot be a SHA and
+# carries a scheme or path separator is the URL, with the SHA from GITHUB_SHA.
+URL="${2:-}"
 if [ "$#" -ge 1 ]; then
-	SHA="$1"
+	if [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-fA-F]{40}$ ]] && [[ "$1" == *[:/]* ]]; then
+		URL="$1"
+		SHA="${GITHUB_SHA:-}"
+	else
+		SHA="$1"
+	fi
 else
 	SHA="${GITHUB_SHA:-}"
 fi
-URL="${2:-}"
 
 [ -n "$SHA" ] || { echo "export-kit-gate: no SHA argument and no GITHUB_SHA" >&2; usage; }
 # tr instead of ${SHA,,}: macOS ships bash 3.2, which lacks the case expansion.
@@ -47,6 +54,12 @@ command -v git >/dev/null || { echo "export-kit-gate: git is required" >&2; exit
 if [ -z "$URL" ]; then
 	URL="$(git -C "$ROOT" remote get-url origin 2>/dev/null)" || {
 		echo "export-kit-gate: no repo URL argument and no origin remote" >&2
+		exit 2
+	}
+	# A remote that exists but has no URL yields an empty string with status 0;
+	# `ls-remote ""` would then probe the local filesystem, so refuse it here.
+	[ -n "$URL" ] || {
+		echo "export-kit-gate: origin remote has no URL" >&2
 		exit 2
 	}
 fi

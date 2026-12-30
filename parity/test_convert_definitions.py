@@ -1,4 +1,5 @@
 """Regression tests for tools/convert-definitions.mjs texture policy, CLI validation, and atomicity."""
+import contextlib
 import json
 import os
 import subprocess
@@ -292,6 +293,133 @@ class TestConvertDefinitionsCli(unittest.TestCase):
                     )
                     self.assertEqual(res.returncode, 2, f'stderr={res.stderr!r}')
                     self.assertFalse(out_dir.exists(), f'output dir must not be written for {argv}')
+
+
+class TestConvertDefinitionsPortableEnvelope(unittest.TestCase):
+    """A portable-effect envelope the tool cannot honour must abort the run.
+
+    assertSupportedPortableEnvelope rejects an unknown format or version before
+    any projection; the contract is fail-closed: exit 1 and nothing written.
+    """
+
+    @contextlib.contextmanager
+    def _run_with(self, envelope):
+        """Run the converter on one probe effect. Yields inside the scratch
+        directory, so `out_dir` is still on disk when the caller inspects it:
+        returning after the block exits would make `assertFalse(out_dir.exists())`
+        pass no matter what the tool wrote.
+
+        Usage: `with self._run_with(env) as (res, out_dir): ...`
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_root = root / 'ref'
+            effects_dir = ref_root / 'shaders' / 'effects'
+            probe_dir = effects_dir / 'synth' / 'envelopeProbe'
+            probe_dir.mkdir(parents=True)
+            (effects_dir / 'manifest.json').write_text(
+                json.dumps({'synth/envelopeProbe': {'starter': False}}),
+                encoding='utf-8',
+            )
+            (probe_dir / 'definition.json').write_text(
+                json.dumps({'name': 'EnvelopeProbe', 'namespace': 'synth',
+                            'func': 'envelopeProbe', 'globals': {}, 'passes': [],
+                            **envelope}),
+                encoding='utf-8',
+            )
+            out_dir = root / 'out'
+            env = {
+                **os.environ,
+                'NM_REFERENCE_ROOT': str(ref_root),
+                'NM_OUT_DIR': str(out_dir),
+            }
+            res = subprocess.run(
+                ['node', str(CONVERTER), 'synth/envelopeProbe'],
+                cwd=str(REPO), env=env, capture_output=True, text=True,
+            )
+            yield res, out_dir
+
+    def test_unsupported_format_fails_closed(self):
+        with self._run_with(
+                {'format': 'noisemaker-portable-effect-v3', 'version': 2}) as (res, out_dir):
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn('unsupported portable effect format', res.stderr)
+            self.assertIn('definition.json', res.stderr)
+            self.assertFalse(out_dir.exists())
+
+    def test_unsupported_version_fails_closed(self):
+        with self._run_with(
+                {'format': 'noisemaker-portable-effect', 'version': 3}) as (res, out_dir):
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn('unsupported portable effect version', res.stderr)
+            self.assertFalse(out_dir.exists())
+
+    def test_non_integer_version_fails_closed(self):
+        # A quoted "2" is not Number.isInteger, so it must be rejected too.
+        with self._run_with(
+                {'format': 'noisemaker-portable-effect', 'version': '2'}) as (res, out_dir):
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn('unsupported portable effect version', res.stderr)
+            self.assertFalse(out_dir.exists())
+
+    def test_supported_v2_envelope_is_projected_without_envelope_keys(self):
+        # The guard must not over-reject: a supported envelope still converts,
+        # and its own `format`/`version` keys stay out of the emitted JSON.
+        with self._run_with(
+                {'format': 'noisemaker-portable-effect', 'version': 2}) as (res, out_dir):
+            self.assertEqual(res.returncode, 0, res.stderr)
+            emitted = json.loads((out_dir / 'synth' / 'envelopeProbe.json').read_text(encoding='utf-8'))
+            self.assertEqual(emitted['func'], 'envelopeProbe')
+            self.assertNotIn('format', emitted)
+            self.assertNotIn('version', emitted)
+
+    def test_json_definition_without_envelope_is_accepted(self):
+        # `format` is optional; a plain definition.json with no envelope (the
+        # pre-portable shape) must keep converting rather than trip the guard.
+        with self._run_with({}) as (res, out_dir):
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((out_dir / 'synth' / 'envelopeProbe.json').is_file())
+
+    def test_unsupported_envelope_reports_the_offending_file(self):
+        # The diagnostic must locate the file: an envelope error inside a
+        # definition.js names that path, not just the effect.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_root = root / 'ref'
+            effects_dir = ref_root / 'shaders' / 'effects'
+            probe_dir = effects_dir / 'synth' / 'jsEnvelopeProbe'
+            probe_dir.mkdir(parents=True)
+            (effects_dir / 'manifest.json').write_text(
+                json.dumps({'synth/jsEnvelopeProbe': {'starter': False}}),
+                encoding='utf-8',
+            )
+            def_path = probe_dir / 'definition.js'
+            def_path.write_text(
+                'export default class JsEnvelopeProbe {\n'
+                '  name = "JsEnvelopeProbe"\n'
+                '  namespace = "synth"\n'
+                '  func = "jsEnvelopeProbe"\n'
+                '  format = "noisemaker-portable-effect"\n'
+                '  version = 1\n'
+                '  globals = {}\n'
+                '  passes = []\n'
+                '}\n',
+                encoding='utf-8',
+            )
+            out_dir = root / 'out'
+            env = {
+                **os.environ,
+                'NM_REFERENCE_ROOT': str(ref_root),
+                'NM_OUT_DIR': str(out_dir),
+            }
+            res = subprocess.run(
+                ['node', str(CONVERTER), 'synth/jsEnvelopeProbe'],
+                cwd=str(REPO), env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn('unsupported portable effect version', res.stderr)
+            self.assertIn(str(def_path), res.stderr)
+            self.assertFalse(out_dir.exists())
 
 
 if __name__ == '__main__':
