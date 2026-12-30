@@ -106,10 +106,41 @@ def _safe_name(s):
     return native_op_name(s)
 
 
+def _blank_block_comments(source):
+    """Blank `/* ... */` spans while keeping their line breaks and any `//` comment text.
+
+    `_parse_input_order` reads a `// NM_INPUTS:` line comment, so line-comment text must survive
+    (only block spans are removed); a `/*` opened inside a `//` comment opens nothing.
+    """
+    out = []
+    i = 0
+    n = len(source)
+    while i < n:
+        if source.startswith('//', i):
+            end = i + 2
+            while end < n and source[end] not in '\r\n':
+                end += 1
+            out.append(source[i:end])
+            i = end
+        elif source.startswith('/*', i):
+            end = i + 2
+            while end < n and not source.startswith('*/', end):
+                end += 1
+            out.append(''.join(ch for ch in source[i:end] if ch in '\r\n'))
+            out.append(' ')
+            i = min(end + 2, n)
+        else:
+            out.append(source[i])
+            i += 1
+    return ''.join(out)
+
+
 def _parse_input_order(frag_text):
     """Read the `// NM_INPUTS: name=0 other=1` header the transpiler emits.
-    Returns an ordered list of sampler names (index = list position)."""
-    m = _NM_INPUTS_RE.search(frag_text)
+
+    Returns an ordered list of sampler names (index = list position). A header spelled inside a
+    block comment is documentation, not a directive, so block spans are blanked first."""
+    m = _NM_INPUTS_RE.search(_blank_block_comments(frag_text))
     if not m:
         return []
     body = m.group(1).strip()
