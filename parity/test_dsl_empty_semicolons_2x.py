@@ -421,5 +421,228 @@ class BlockLevelSemicolonTests(DslErrorCase):
         self.assertEqual(len(ast["plans"][0]["then"]), 1)
 
 
+class ProgramEntryPointTests(DslErrorCase):
+    """`parse()` must not require callers to hand it a well-formed EOF tail."""
+
+    def test_empty_token_list_reports_missing_search(self):
+        # §3.1 loops `while peek != EOF`; with no token at all the cursor has
+        # nothing to peek at. An empty program must still be the documented
+        # P004 diagnostic, not an IndexError from the cursor.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse([], registry())
+        err = ctx.exception
+        self.assertEqual((err.diagnostic["code"], err.line, err.col), ("P004", 1, 1), str(err))
+        self.assertIn(MISSING_SEARCH, str(err))
+
+    def test_token_list_without_eof_is_not_indexed_past_the_end(self):
+        # A token list truncated before its EOF terminator: the implicit EOF is
+        # synthesised at the end of the last token, so the truncated statement
+        # raises its own ding rather than IndexError.
+        for src, code, line, col in (
+            ("search synth\nnoise(0.5).write(o0);;", None, None, None),
+            ("search synth;;", None, None, None),
+        ):
+            with self.subTest(src=src):
+                toks = [t for t in lex(src) if t.type != "EOF"]
+                ast = parse(toks, registry())
+                self.assertEqual(len(ast["plans"]), 1 if "\n" in src else 0)
+                self.assertEqual(ast["namespace"]["searchOrder"], ["synth"])
+
+    def test_truncated_token_list_still_reports_the_real_error(self):
+        toks = [t for t in lex("search synth\nnoise(") if t.type != "EOF"]
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse(toks, registry())
+        err = ctx.exception
+        self.assertEqual(err.diagnostic["code"], "P001", str(err))
+        self.assertEqual((err.line, err.col), (2, 7), str(err))
+        self.assertIn("Unexpected token EOF at line 2 col 7", str(err))
+
+    def test_truncated_semicolon_run_keeps_its_own_eof_position(self):
+        # A single-line last token only advances col, so the synthesised EOF
+        # must land where the lexer would have put it (`;;` -> one past the
+        # second `;`), not at the token's start.
+        src = "search synth;;"
+        self.assertEqual(tokens(src)[-1], ("EOF", "", 1, 15))
+        toks = [t for t in lex(src) if t.type != "EOF"]
+        ast = parse(toks, registry())
+        self.assertEqual(len(ast["plans"]), 0)
+        self.assertEqual(ast["namespace"]["searchOrder"], ["synth"])
+
+    def test_truncated_multiline_last_token_advances_the_line(self):
+        # '/* a\nb */' ends on line 2, so a synthesised EOF that ignores the
+        # newlines inside the lexeme would report the P004 at (1, 10) - a
+        # position no token ever occupies. The true terminator is (2, 5).
+        src = "/* a\nb */"
+        self.assertEqual(tokens(src)[-1], ("EOF", "", 2, 5))
+        self.assertDslError(src, "P004", 2, 5, MISSING_SEARCH)
+        toks = [t for t in lex(src) if t.type != "EOF"]
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse(toks, registry())
+        err = ctx.exception
+        self.assertEqual((err.diagnostic["code"], err.line, err.col),
+                         ("P004", 2, 5), str(err))
+
+    def test_every_truncation_reports_the_lexer_eof_position(self):
+        # Non-vacuity: each source is trivia-only, so the P004 lands on the
+        # synthesised terminator, and each really does span lines.
+        cases = ("/* a\nb */", "// c\n/* a\nb */", "\n\n/*x\ny\nz*/",
+                 ";;\n/* one */")
+        for src in cases:
+            with self.subTest(src=src):
+                body = [t for t in tokens(src) if t[0] != "EOF"]
+                self.assertTrue(body, src)
+                self.assertTrue(all(t[0] in ("COMMENT", "SEMICOLON") for t in body), src)
+                self.assertEqual(tokens(src)[-1][0], "EOF")
+                full = tokens(src)[-1]
+                toks = [t for t in lex(src) if t.type != "EOF"]
+                with self.assertRaises(DslSyntaxError) as ctx:
+                    parse(toks, registry())
+                err = ctx.exception
+                self.assertEqual((err.line, err.col), (full[2], full[3]), str(err))
+
+    def test_truncated_list_ending_in_multiline_comment_keeps_it_as_trivia(self):
+        # With `search` present the truncated comment is legal trailing trivia:
+        # the synthesised EOF must still terminate the loop, not run off the end.
+        toks = [t for t in lex("search synth\n/* a\nb */") if t.type != "EOF"]
+        ast = parse(toks, registry())
+        self.assertEqual(ast["plans"], [])
+        self.assertEqual(ast["trailingComments"], ["/* a\nb */"])
+
+    def test_dict_tokens_without_coordinates_do_not_raise_type_error(self):
+        # §1.1 makes line/col part of a token, but `parse()` already accepts
+        # dict token lists; a hand-built one missing them must fall back to
+        # 1:1 instead of failing while synthesising the EOF.
+        for toks in ([{"type": "SEMICOLON", "lexeme": ";"}],
+                     [{"type": "SEMICOLON"}, {"type": "SEMICOLON"}]):
+            with self.subTest(toks=toks):
+                with self.assertRaises(DslSyntaxError) as ctx:
+                    parse(toks, registry())
+                err = ctx.exception
+                self.assertEqual(
+                    (err.diagnostic["code"], err.line, err.col),
+                    ("P004", 1, 1), str(err))
+                self.assertIn(MISSING_SEARCH, str(err))
+
+    def test_astral_lexeme_eof_matches_the_lexer(self):
+        # §1.2 counts UTF-16 code units, so one astral scalar costs 2 columns
+        # (the convention the sibling token/span parity tests use). A
+        # synthesised terminator that counts Python chars lands one column
+        # short per astral scalar and names a position no token occupies.
+        cases = (
+            "/* \U0001F600 */",
+            "/* a\U0001F600b\U0001F600 */",
+            "/* \U0001F600\nx */",
+            "// \U0001F600\n/* \U0001F600 */",
+            ";;\n/* \U0001F600 */",
+            "/* \u00e9\U0001F600 */",
+        )
+        for src in cases:
+            with self.subTest(src=ascii(src)):
+                full = tokens(src)[-1]
+                self.assertEqual(full[0], "EOF")
+                self.assertTrue(all(t[0] in ("COMMENT", "SEMICOLON")
+                                    for t in tokens(src)[:-1]), ascii(src))
+                toks = [t for t in lex(src) if t.type != "EOF"]
+                with self.assertRaises(DslSyntaxError) as ctx:
+                    parse(toks, registry())
+                err = ctx.exception
+                self.assertEqual((err.line, err.col), (full[2], full[3]), str(err))
+                self.assertDslError(src, "P004", full[2], full[3], MISSING_SEARCH)
+
+    def test_lone_surrogate_lexeme_counts_one_unit(self):
+        # A lone surrogate is one UTF-16 unit in JS but raises on a strict
+        # `utf-16-le` encode, so the width must be counted, not encoded.
+        src = "/* \ud83d */"
+        full = tokens(src)[-1]
+        self.assertEqual(full, ("EOF", "", 1, 8))
+        toks = [t for t in lex(src) if t.type != "EOF"]
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse(toks, registry())
+        err = ctx.exception
+        self.assertEqual((err.line, err.col), (1, 8), str(err))
+
+    def test_dict_tokens_with_unusable_coordinates_fall_back_to_1_1(self):
+        # The documented fallback covers values that are not a usable
+        # coordinate, not just absent ones: `bool` is an `int` subclass, and
+        # 0/negative is already rejected by `_parser_error`'s location check.
+        # Accepting them reports line=None and drops the diagnostic location.
+        for loc in ({"line": True, "col": 1}, {"line": 1, "col": True},
+                    {"line": 0, "col": 1}, {"line": 1, "col": 0},
+                    {"line": 1, "col": -3}, {"line": -2, "col": 1}):
+            tok = dict({"type": "SEMICOLON", "lexeme": ";"}, **loc)
+            with self.subTest(loc=loc):
+                with self.assertRaises(DslSyntaxError) as ctx:
+                    parse([tok], registry())
+                err = ctx.exception
+                self.assertEqual(
+                    (err.diagnostic["code"], err.line, err.col),
+                    ("P004", 1, 1), str(err))
+                self.assertEqual(err.diagnostic["location"],
+                                 {"line": 1, "column": 1}, str(err))
+
+    def test_truncated_string_token_eof_stays_in_its_own_extent(self):
+        # A STRING lexeme is delimiter-stripped (§1.4 rule 15/16), so the
+        # synthesised terminator cannot recover the closing quote: only that it
+        # stays on the literal's line and no earlier than its own start.
+        src = "search synth\nnoise('ab')"
+        empty = [t for t in lex(src) if t.type not in ("RPAREN", "EOF")]
+        self.assertEqual((empty[-1].type, empty[-1].lexeme), ("STRING", "ab"))
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse(empty, registry())
+        err = ctx.exception
+        self.assertEqual(err.diagnostic["code"], "P002", str(err))
+        self.assertEqual(err.line, 2, str(err))
+        self.assertGreaterEqual(err.col, empty[-1].col, str(err))
+
+    def test_dict_tokens_with_coordinates_still_use_them(self):
+        toks = [{"type": "SEMICOLON", "lexeme": ";", "line": 2, "column": 4}]
+        with self.assertRaises(DslSyntaxError) as ctx:
+            parse(toks, registry())
+        err = ctx.exception
+        self.assertEqual((err.line, err.col), (2, 5), str(err))
+
+
+class DirectiveTrailingSemicolonTests(DslErrorCase):
+    """Every directive consumed by §3.1 2a-e eats its own semicolon run."""
+
+    def test_directive_semicolon_runs_do_not_leak_into_the_next_statement(self):
+        ast = parse(lex("search synth;;\nseed 5;;;\ngamut p3;\nnoise(0.5).write(o0)\n"),
+                    registry())
+        self.assertEqual(len(ast["plans"]), 1)
+        self.assertEqual(ast["seed"]["value"], 5)
+        self.assertEqual(ast["gamut"]["value"], "p3")
+
+    def test_shaders_semicolon_run_precedes_the_first_statement(self):
+        ast = parse(lex("search synth\nshaders 1.0;;;\nnoise(0.5).write(o0)\n"), registry())
+        self.assertEqual(ast["shaders"]["value"], "1.0")
+        self.assertEqual(len(ast["plans"]), 1)
+
+    def test_leading_semicolons_before_search_are_skipped(self):
+        self.assertEqual(
+            passes(";;;\nsearch synth\nnoise(0.5).write(o0)\n"), ["noise", "blit"])
+
+    def test_semicolon_run_does_not_reset_the_search_was_seen_flag(self):
+        # 2a advances past `;` then continues, so a second `search` after a run
+        # is still the documented P004, not a second accepted directive.
+        self.assertDslError(
+            "search synth\n;;\nsearch filter\n",
+            "P004",
+            3,
+            1,
+            "Only one search directive is allowed per program",
+        )
+
+    def test_directive_semicolon_run_does_not_reset_body_statement_tracking(self):
+        # has_body_statements() must stay true across a `;` run, or `seed` after
+        # a statement would be silently accepted out of position.
+        self.assertDslError(
+            "search synth\nnoise(0.5).write(o0)\n;;\nseed 5\n",
+            "P011",
+            4,
+            1,
+            "'seed' directive must appear before other statements",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

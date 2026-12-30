@@ -94,7 +94,46 @@ def parse(tokens, registry=None, options=None, **kwargs):
             normalized.append(Token(tok.get('type'), tok.get('lexeme', ''), tok.get('line'), tok.get('col', tok.get('column'))))
         else:
             normalized.append(tok)
+    # `_parse_program` stops on EOF and dereferences `_tokens[current]`, so an
+    # empty stream or one whose terminator was truncated must not reach it as a
+    # bare IndexError. §1.1 makes a trailing EOF token part of the contract;
+    # restore it rather than crash on a caller-built token list. The position is
+    # the end of the last lexeme: a multi-line COMMENT/STRING lexeme moves the
+    # line too, so counting only columns would name a spot the lexer never
+    # reaches. Columns are UTF-16 code units, counted rather than encoded so a
+    # lone surrogate stays one unit instead of raising (§1.2). Tokens without
+    # usable line/col - absent, `bool`, or non-positive, all of which
+    # `_parser_error` would otherwise reject while synthesising the EOF - fall
+    # back to 1:1.
+    if not normalized or getattr(normalized[-1], 'type', None) != T.EOF:
+        line, col = 1, 1
+        if normalized:
+            last = normalized[-1]
+            if _usable_coord(last.line) and _usable_coord(last.col):
+                lexeme = last.lexeme or ''
+                breaks = lexeme.count('\n')
+                if breaks:
+                    line = last.line + breaks
+                    col = _u16_len(lexeme.rsplit('\n', 1)[-1]) + 1
+                else:
+                    line = last.line
+                    col = last.col + _u16_len(lexeme)
+        normalized.append(Token(T.EOF, '', line, col))
     return _Parser(normalized, registry, opts)._parse_program()
+
+
+def _usable_coord(value):
+    """True for a 1-based coordinate `_parser_error` will keep (not `bool`)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _u16_len(text):
+    """Columns contributed by `text`: 2 per astral scalar, else 1 (§1.2).
+
+    Counted, not encoded: a lone surrogate is one UTF-16 unit in JS but raises
+    on a strict `utf-16-le` encode, which must not escape as a crash here.
+    """
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
 
 
 class _Parser:
