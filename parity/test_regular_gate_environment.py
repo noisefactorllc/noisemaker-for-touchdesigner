@@ -102,6 +102,35 @@ uv() {
             text=True,
         )
 
+    def test_gate_shard_arithmetic_does_not_read_leading_zero_as_octal(self):
+        source = (REPO / 'scripts/test').read_text()
+        start = source.index('ALL_GATES=(check_lex')
+        end = source.index('gate_label() {')
+        block = source[start:end]
+        # gate_label() and run_gate sit outside this slice, so the selected gates have to be
+        # printed here: an empty selection must fail the assertion instead of passing it.
+        script = ('set -euo pipefail\nGATES_SKIPPED=0\n' + block
+                  + 'printf "GATE_RUN=%s\\n" "${GATE_RUN[*]:-}"\n')
+        cases = (
+            ({}, 'check_lex check_parse check_validate check_graph'),
+            ({'NM_SHARD_INDEX': '0', 'NM_SHARD_COUNT': '08'}, 'check_lex'),
+            ({'NM_SHARD_INDEX': '00', 'NM_SHARD_COUNT': '08'}, 'check_lex'),
+            ({'NM_SHARD_INDEX': '01', 'NM_SHARD_COUNT': '08'}, 'check_parse'),
+            ({'NM_SHARD_INDEX': '0', 'NM_SHARD_COUNT': '010'}, 'check_lex'),
+            ({'NM_SHARD_INDEX': '1', 'NM_SHARD_COUNT': '8'}, 'check_parse'),
+            ({'NM_SHARD_INDEX': '3', 'NM_SHARD_COUNT': '4'}, 'check_graph'),
+        )
+        for shard_env, expected in cases:
+            with self.subTest(shard_env=shard_env):
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ('NM_SHARD_INDEX', 'NM_SHARD_COUNT')}
+                env.update(shard_env)
+                res = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                                     env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stderr, '')
+                self.assertEqual(res.stdout.strip(), 'GATE_RUN=' + expected)
+
     def test_single_shard_env_var_exits_2_without_traceback(self):
         target = 'parity/test_changed_files_' + 'filter.py'
         for partial in ({'NM_SHARD_INDEX': '0'}, {'NM_SHARD_COUNT': '2'}):

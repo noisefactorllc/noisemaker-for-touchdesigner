@@ -8,6 +8,11 @@ import stat
 import subprocess
 
 
+def _overlaps(one, other):
+    """Report whether two inventory paths claim the same file or one needs the other as a directory."""
+    return one == other or one.startswith(other + '/') or other.startswith(one + '/')
+
+
 def verify_archive(root, git_dir, requested, *, materialize=False):
     root, git_dir = Path(root), Path(git_dir)
     if not re.fullmatch(r'[0-9a-f]{40}', requested):
@@ -102,6 +107,8 @@ def verify_archive(root, git_dir, requested, *, materialize=False):
                 raise ValueError('Unsupported reference alias.')
             alias = {'path': path, 'target': 'share', 'git_blob': blob}
         elif mode in ('100644', '100755'):
+            if any(_overlaps(path, existing) for existing in expected):
+                raise ValueError('Unsupported reference tree entry.')
             expected[path] = (mode, blob)
         else:
             raise ValueError('Unsupported reference file mode.')
@@ -114,10 +121,8 @@ def verify_archive(root, git_dir, requested, *, materialize=False):
             # A projection is a regular file, so it may not stand where the tree already has a
             # file, nor above or below one: `shaders/share/a` conflicts with both a committed
             # `shaders/share/a` and a committed `shaders/share/a/b`.
-            for existing in expected:
-                if (existing == projected or existing.startswith(projected + '/')
-                        or projected.startswith(existing + '/')):
-                    raise ValueError('Reference alias projection overlaps a committed file.')
+            if any(_overlaps(projected, existing) for existing in expected):
+                raise ValueError('Reference alias projection overlaps a committed file.')
             expected[projected] = value
     if materialize:
         if any(root.iterdir()):

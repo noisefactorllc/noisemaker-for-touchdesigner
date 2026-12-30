@@ -57,6 +57,54 @@ class ReleaseReferenceTests(unittest.TestCase):
                 module.verify_archive(destination, self.store, self.commit, materialize=True)
         self.assertEqual(list(destination.iterdir()), [])
 
+    def make_commit(self, raw_tree, message):
+        """Write a deliberately malformed tree plus the commit that points at it."""
+        tree = self.git('hash-object', '-t', 'tree', '-w', '--stdin', '--literally',
+                        data=raw_tree).decode().strip()
+        content = (f'tree {tree}\nauthor Test <test@example.invalid> 0 +0000\n'
+                   f'committer Test <test@example.invalid> 0 +0000\n\n{message}\n').encode()
+        return self.git('hash-object', '-t', 'commit', '-w', '--stdin', '--literally',
+                        data=content).decode().strip()
+
+    def test_duplicate_tree_entries_reject(self):
+        module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+            'archive_release', ROOT / 'parity/reference_archive.py'))
+        module.__spec__.loader.exec_module(module)
+        first = self.git('hash-object', '-w', '--stdin', data=b'payload\n').decode().strip()
+        second = self.git('hash-object', '-w', '--stdin', data=b'other\n').decode().strip()
+        commit = self.make_commit(b'100644 dup.bin\0' + bytes.fromhex(first)
+                                  + b'100644 dup.bin\0' + bytes.fromhex(second),
+                                  'duplicate fixture')
+        self.assertEqual(self.git('ls-tree', '-r', commit).count(b'\tdup.bin'), 2)
+        for payload in (b'payload\n', b'other\n'):
+            with self.subTest(payload=payload):
+                kept = self.root / 'dup.bin'
+                kept.write_bytes(payload)
+                kept.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, 'Unsupported reference tree entry'):
+                    module.verify_archive(self.root, self.store, commit)
+
+    def test_file_standing_over_a_committed_directory_rejects_before_writing(self):
+        # `share` is a blob while `share/x.bin` needs `share` to be a directory, so no checkout can
+        # hold both; materialization must refuse up front instead of writing `share` and then
+        # failing with a raw filesystem error from the nested entry.
+        module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+            'archive_release', ROOT / 'parity/reference_archive.py'))
+        module.__spec__.loader.exec_module(module)
+        outer = self.git('hash-object', '-w', '--stdin', data=b'shell\n').decode().strip()
+        inner = self.git('hash-object', '-w', '--stdin', data=b'nested\n').decode().strip()
+        commit = self.make_commit(b'100644 share\0' + bytes.fromhex(outer)
+                                  + b'100644 share/x.bin\0' + bytes.fromhex(inner),
+                                  'file over directory')
+        self.assertEqual(self.git('ls-tree', '-r', commit).count(b'\tshare\n'), 1)
+        for materialize in (False, True):
+            with self.subTest(materialize=materialize):
+                root = Path(self.temp.name) / f'over{int(materialize)}'
+                root.mkdir()
+                with self.assertRaisesRegex(ValueError, 'Unsupported reference tree entry'):
+                    module.verify_archive(root, self.store, commit, materialize=materialize)
+                self.assertEqual(list(root.iterdir()), [])
+
     def test_release_uses_external_regular_dependencies(self):
         workflow = (ROOT / '.github/workflows/export-kit.yml').read_text()
         self.assertIn('reference_archive.py --materialize', workflow)

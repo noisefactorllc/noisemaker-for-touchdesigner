@@ -317,7 +317,7 @@ ALL_GATES=(check_lex check_parse check_validate check_graph)
 GATE_RUN=()
 if [[ -n "${NM_SHARD_INDEX+x}" && -n "${NM_SHARD_COUNT+x}" ]]; then
   for i in "${!ALL_GATES[@]}"; do
-    if (( i % NM_SHARD_COUNT == NM_SHARD_INDEX )); then GATE_RUN+=("${ALL_GATES[$i]}"); fi
+    if (( i % 10#$NM_SHARD_COUNT == 10#$NM_SHARD_INDEX )); then GATE_RUN+=("${ALL_GATES[$i]}"); fi
   done
 else
   GATE_RUN=("${ALL_GATES[@]}")
