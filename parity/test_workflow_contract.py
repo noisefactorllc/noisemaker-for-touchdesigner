@@ -38,6 +38,26 @@ MAIN_ONLY_CONDITIONS = (
     re.compile(r"github\.event\.workflow_run\.head_branch\s*==\s*'main'"),
 )
 
+# A condition that names main but excludes it: `!(github.ref == 'refs/heads/main')`
+# holds precisely when the run is *not* on main, and `github.ref != '...main'`
+# says the same outright. Neither is main-only, whatever the positive pattern
+# above matches inside it.
+EXCLUDES_MAIN_CONDITIONS = (
+    re.compile(r"!\s*\(?\s*github\.ref\s*==\s*'refs/heads/main'"),
+    re.compile(r"!\s*\(?\s*github\.event\.workflow_run\.head_branch\s*==\s*'main'"),
+    re.compile(r"github\.ref\s*!=\s*'refs/heads/main'"),
+    re.compile(r"github\.event\.workflow_run\.head_branch\s*!=\s*'main'"),
+)
+
+
+def _unquoted(condition):
+    """A condition with double quotes folded to single ones.
+
+    GitHub accepts either quote character in an expression, so `"refs/heads/main"`
+    must read the same as `'refs/heads/main'` to every check below.
+    """
+    return condition.replace('"', "'")
+
 
 def _lines(name):
     lines = []
@@ -124,8 +144,14 @@ def jobs(name):
 
 
 def condition_runs_only_for_main(condition):
-    # A condition with an alternative can hold outside main.
-    return "||" not in condition and any(pattern.search(condition) for pattern in MAIN_ONLY_CONDITIONS)
+    condition = _unquoted(condition)
+    # A condition with an alternative can hold outside main, and one that
+    # negates main holds only outside it.
+    if "||" in condition:
+        return False
+    if any(pattern.search(condition) for pattern in EXCLUDES_MAIN_CONDITIONS):
+        return False
+    return any(pattern.search(condition) for pattern in MAIN_ONLY_CONDITIONS)
 
 
 def runs_only_for_main(name, condition):
@@ -143,6 +169,7 @@ def runs_only_for_main(name, condition):
 
 
 def admits_2x(condition):
+    condition = _unquoted(condition)
     return "refs/heads/main" not in condition or "refs/heads/2.x" in condition
 
 
@@ -206,6 +233,29 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("dispatch-2x", jobs("export-kit.yml"))
         self.assertIn("push", triggers("tests.yml"))
         self.assertIn("schedule", triggers("export-kit.yml"))
+
+    def test_a_condition_that_negates_main_is_not_main_only(self):
+        for condition in ("!(github.ref == 'refs/heads/main')",
+                          "! (github.ref == 'refs/heads/main')",
+                          "github.ref != 'refs/heads/main'",
+                          '!(github.event.workflow_run.head_branch == "main")',
+                          "github.event.workflow_run.head_branch != 'main'"):
+            with self.subTest(condition=condition):
+                self.assertFalse(condition_runs_only_for_main(condition),
+                                 f"{condition} can run outside main")
+                self.assertFalse(runs_only_for_main("export-kit.yml", condition),
+                                 f"{condition} can run outside main by trigger too")
+
+    def test_a_double_quoted_main_condition_reads_as_main_only(self):
+        for condition in ('github.ref == "refs/heads/main"',
+                          "github.event.workflow_run.head_branch == \"main\""):
+            with self.subTest(condition=condition):
+                self.assertTrue(condition_runs_only_for_main(condition),
+                                f"{condition} runs only for main")
+
+    def test_a_2x_aware_condition_admits_2x_when_double_quoted(self):
+        self.assertTrue(admits_2x('github.ref == "refs/heads/main" || github.ref == "refs/heads/2.x"'))
+        self.assertFalse(admits_2x('github.ref == "refs/heads/main"'))
 
 
 if __name__ == "__main__":
