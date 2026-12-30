@@ -195,6 +195,23 @@ def _str_of(obj, key):
     return v if isinstance(v, str) else None
 
 
+def _decl_name(decl):
+    """Normalize a passthrough declaration: blank and 'none' name no resource.
+
+    Mirrors the outputGeo normalization in the chain loop so a bare `outputXyz: ""`
+    cannot mint a `node_<id>_` lane id that is never allocated. A declaration that does
+    name a resource is returned without its surrounding whitespace, so a padded
+    `outputXyz: " inputXyz"` resolves exactly like `inputXyz` instead of minting a
+    `node_<id>_ inputXyz` id that no pass allocates.
+    """
+    if not isinstance(decl, str):
+        return None
+    stripped = decl.strip()
+    if not stripped or stripped == 'none':
+        return None
+    return stripped
+
+
 def _num_or(obj, key, fallback):
     v = obj.get(key) if isinstance(obj, dict) else None
     return v if (isinstance(v, (int, float)) and not isinstance(v, bool)) else fallback
@@ -827,7 +844,7 @@ class _Expander:
             # scope. Texture entries stay registered; only the cursors are dropped.
             if (not self._legacy_1x and step.get('inlineStarter')
                     and not self._creates_particle_textures
-                    and not effect_def.output_xyz
+                    and not _decl_name(effect_def.output_xyz)
                     and not self._texture_map.get(node_id + '_outXyz')
                     and _find_cooperating_group_resource(effect_def, 'global_xyz') is None):
                 self._current_input_xyz = None
@@ -1802,6 +1819,9 @@ class _Expander:
         return scoped_param
 
     def _apply_agent_passthrough(self, decl, out_key, node_id, chain_scope_id, reuse_keyword, cursor):
+        # A blank or 'none' declaration names no resource, exactly like the outputGeo
+        # path above (reference/03 §4.10): it must not mint a `node_x_` lane id.
+        decl = _decl_name(decl)
         if decl is None or out_key in self._texture_map:
             return cursor
         if decl == reuse_keyword:

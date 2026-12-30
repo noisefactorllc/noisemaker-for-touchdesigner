@@ -62,6 +62,50 @@ class InlineParticleResetTests(unittest.TestCase):
         spec = graph['textures'].get(sampler['inputs']['xyzTex'])
         self.assertNotEqual(spec and spec['width'], {'param': 'stateSize_node_1', 'default': 256})
 
+    def test_repeated_inline_reset_lands_on_one_own_scope(self):
+        # A second non-forwarding inline starter must not re-derive a scope from the
+        # emitter it already discarded: every deposit still shares one own scope.
+        graph = _graph('noise().pointsEmit(stateSize: x64).solid().solid()'
+                       '.pointsRender().write(o0)', self.registry)
+        samplers = [p for p in _deposits(graph) if 'xyzTex' in p.get('inputs', {})]
+        self.assertTrue(samplers)
+        scopes = {p['inputs']['xyzTex'].split('global_xyz', 1)[1] for p in samplers}
+        self.assertEqual(len(scopes), 1, scopes)
+        # The suffix carries no per-node id: it is the chain scope, not the emitter's
+        # `_node_1` lane that the first starter already superseded.
+        for scope in scopes:
+            self.assertNotIn('node_1', scope)
+        # One starter and two starters must land on the same scope: the second reset
+        # does not shift the draw onto a fresh allocation.
+        single = _graph('noise().pointsEmit(stateSize: x64).solid()'
+                        '.pointsRender().write(o0)', self.registry)
+        single_scope = {p['inputs']['xyzTex'].split('global_xyz', 1)[1]
+                        for p in _deposits(single) if 'xyzTex' in p.get('inputs', {})}
+        self.assertEqual(scopes, single_scope)
+        for p in samplers:
+            self.assertEqual(p['uniforms'].get('stateSize'), 256, p.get('progName'))
+
+    def test_deposit_lanes_share_one_scope_suffix(self):
+        # xyz and rgba must come from the same particle scope, else a draw mixes two
+        # unrelated allocations. velTex is not part of the particle reader contract.
+        graph = _graph('noise().pointsEmit(stateSize: x64).solid()'
+                       '.pointsRender().write(o0)', self.registry)
+        for p in _deposits(graph):
+            inputs = p.get('inputs', {})
+            if 'xyzTex' not in inputs:
+                continue
+            self.assertIn('rgbaTex', inputs, p.get('progName'))
+            self.assertEqual(inputs['rgbaTex'].split('global_rgba', 1)[1],
+                             inputs['xyzTex'].split('global_xyz', 1)[1], p.get('progName'))
+            self.assertNotIn('velTex', inputs, p.get('progName'))
+        # The emitter still initializes exactly once, before the first deposit.
+        init = [i for i, p in enumerate(graph['passes'])
+                if p.get('func') == 'pointsEmit' and p.get('progName') == 'init']
+        self.assertEqual(len(init), 1)
+        first_deposit = next(i for i, p in enumerate(graph['passes'])
+                             if p.get('func') == 'pointsRender')
+        self.assertLess(init[0], first_deposit)
+
     def test_direct_emitter_keeps_x64(self):
         graph = _graph('noise().pointsEmit(stateSize: x64).life()'
                        '.pointsRender().write(o0)', self.registry)
