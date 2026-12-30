@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "td"))
 
+from noisemaker.compiler.lang import enums  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
@@ -103,7 +104,14 @@ class BareOscKindShadowTests(unittest.TestCase):
     substitutes through `symbols`, which the unrelated `gain` let checks.
     Custom lets whose name is not a standard member keep reaching the symbol
     table, as before.
+
+    The exception covers exactly the eight established oscKind member names
+    below, not every name in the oscType head: `sawtooth`/`linear` are oscType
+    members with no oscKind spelling and stay ordinary symbols.
     """
+
+    ESTABLISHED = ['sine', 'tri', 'saw', 'sawInv', 'square', 'noise',
+                   'noise1d', 'noise2d']
 
     def compile_with_lets(self, kind, expression):
         source = (
@@ -140,6 +148,37 @@ class BareOscKindShadowTests(unittest.TestCase):
 
     def test_bare_noise2d_matches_qualified_noise2d(self):
         self.assert_kind("noise2d", 6)
+
+    def test_every_established_member_name_matches_its_qualified_form(self):
+        # All eight oscKind names, not just the three spot-checked above: each
+        # bare spelling must compile to the member's own number (no S002, no
+        # kind-0 fallback) while the same-name let keeps binding `offset`.
+        for kind in self.ESTABLISHED:
+            with self.subTest(kind=kind):
+                number = enums.try_get_head('oscKind')[kind]['value']
+                self.assert_kind(kind, number)
+
+    def test_osc_type_head_names_without_an_osc_kind_spelling_stay_symbols(self):
+        # `sawtooth` and `linear` are members of the oscType head but not of
+        # oscKind, so they are not part of the eight-name set: a same-name let
+        # still supplies the kind slot through `symbols`. The let is bound to a
+        # valid kind number here, so a symbol miss would show up as S002.
+        for kind, number in (('sawtooth', 2), ('linear', 1)):
+            with self.subTest(kind=kind):
+                self.assertNotIn(kind, enums.try_get_head('oscKind'))
+                source = (
+                    "search synth\n"
+                    "let %s = %d\n"
+                    "let gain = 0.25\n"
+                    "noise(scaleX: osc(type: %s, offset: gain)).write(o0)\n"
+                    "render(o0)" % (kind, number, kind)
+                )
+                result = validate(parse(lex(source), REGISTRY), REGISTRY)
+                codes = [diag.get("code") for diag in result["diagnostics"]]
+                descriptor = result["plans"][0]["chain"][0]["args"]["scaleX"]
+                self.assertEqual([], codes)
+                self.assertEqual(float(number), float(descriptor["oscType"]))
+                self.assertEqual(0.25, descriptor["offset"])
 
     def test_custom_let_name_still_resolves_through_symbols(self):
         # Not an oscKind member, so this is an ordinary variable: the fix must
