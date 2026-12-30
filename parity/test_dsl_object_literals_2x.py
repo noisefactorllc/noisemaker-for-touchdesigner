@@ -371,5 +371,146 @@ class PropertyDiagnosticTest(unittest.TestCase):
         self.assertEqual({('P001', 2, 7)}, seen)
 
 
+class PropertyCommentTest(unittest.TestCase):
+    """Inline `/*...*/` never blocks the property list (reference/01 §4.2)."""
+
+    def test_comment_between_name_and_colon(self):
+        node = call_node('solid(a /*c*/ : 1).write(o0)')
+        self.assertEqual(['a'], list(node['kwargs']))
+        self.assertEqual(1.0, node['kwargs']['a']['value'])
+
+    def test_comment_after_the_colon_is_skipped(self):
+        node = call_node('solid(a: /*c*/ 1).write(o0)')
+        self.assertEqual(1.0, node['kwargs']['a']['value'])
+
+    def test_comment_before_the_comma_keeps_the_next_property(self):
+        node = call_node('solid(a: 1 /*c*/, b: 2).write(o0)')
+        self.assertEqual(['a', 'b'], list(node['kwargs']))
+        self.assertEqual(2.0, node['kwargs']['b']['value'])
+
+    def test_comment_after_the_comma_keeps_the_next_property(self):
+        node = call_node('solid(a: 1, /*c*/ b: 2).write(o0)')
+        self.assertEqual(['a', 'b'], list(node['kwargs']))
+
+    def test_comment_before_rparen_after_a_trailing_comma(self):
+        node = call_node('solid(a: 1, /*c*/).write(o0)')
+        self.assertEqual(['a'], list(node['kwargs']))
+
+    def test_comment_only_list_is_still_an_empty_object(self):
+        # A comment is not a property, so the call carries no `kwargs` at all.
+        self.assertNotIn('kwargs', call_node('solid(/*a*/ /*b*/).write(o0)'))
+
+    def test_comment_inside_a_nested_object_value(self):
+        inner = call_node('solid(a: hsl(h: /*c*/ 0.1)).write(o0)')
+        self.assertEqual(['h'], list(inner['kwargs']['a']['kwargs']))
+        self.assertEqual(0.1, inner['kwargs']['a']['kwargs']['h']['value'])
+
+    def test_comment_between_duplicate_keys_still_collapses(self):
+        node = call_node('solid(a: 1, /*c*/ a: 2).write(o0)')
+        self.assertEqual(['a'], list(node['kwargs']))
+        self.assertEqual(2.0, node['kwargs']['a']['value'])
+
+
+class EmptyNestedObjectTest(unittest.TestCase):
+
+    def test_nested_call_without_properties_is_a_bare_call(self):
+        color = call_node('solid(color: hsl()).write(o0)')['kwargs']['color']
+        self.assertEqual('Call', color['type'])
+        self.assertEqual('hsl', color['name'])
+        self.assertEqual([], color['args'])
+        self.assertNotIn('kwargs', color)
+
+    def test_nested_call_with_only_a_comment_is_a_bare_call(self):
+        color = call_node('solid(color: hsl(/*c*/)).write(o0)')['kwargs']['color']
+        self.assertNotIn('kwargs', color)
+
+
+class MixedArgumentTest(unittest.TestCase):
+
+    def test_positional_after_a_property_is_kept_out_of_kwargs(self):
+        node = call_node('solid(a: 1, 2).write(o0)')
+        self.assertEqual(['a'], list(node['kwargs']))
+        self.assertEqual(1, len(node['args']))
+        self.assertEqual(2.0, node['args'][0]['value'])
+        self.assertTrue(node.get('_mixedArgs'))
+
+    def test_positional_before_a_property_marks_the_same_mixed_form(self):
+        node = call_node('solid(1, a: 2).write(o0)')
+        self.assertEqual(['a'], list(node['kwargs']))
+        self.assertEqual(1.0, node['args'][0]['value'])
+        self.assertTrue(node.get('_mixedArgs'))
+
+    def test_kwargs_only_call_is_not_marked_mixed(self):
+        self.assertIsNone(call_node('solid(a: 2).write(o0)').get('_mixedArgs'))
+
+
+class ReservedNameTest(unittest.TestCase):
+
+    def test_output_ref_is_not_a_property_name(self):
+        # `solid(` is 6 characters, so `o0` starts at column 7 and the leftover
+        # `:` at column 9 is not part of a property list: P002.
+        self.assertEqual(('P002', 2, 9), parse_error('solid(o0: 1).write(o0)'))
+        self.assertTrue(error_message('solid(o0: 1)').startswith("Expect ')'"))
+
+    def test_statement_keyword_name_is_p001_at_the_keyword(self):
+        self.assertEqual(('P001', 2, 7), parse_error('solid(render: 1).write(o0)'))
+        self.assertTrue(
+            error_message('solid(render: 1)').startswith('Unexpected token RENDER'))
+
+
+class KwargSpecialFormTest(unittest.TestCase):
+    """`read` / `osc` / `from` read their arguments out of the same object."""
+
+    def test_read_skip_is_only_set_for_a_true_boolean(self):
+        self.assertTrue(call_node('read(tex: o0, _skip: true).write(o0)')['_skip'])
+
+    def test_read_skip_ignores_a_false_boolean(self):
+        self.assertNotIn('_skip', call_node('read(tex: o0, _skip: false).write(o0)'))
+
+    def test_read_skip_ignores_a_number(self):
+        self.assertNotIn('_skip', call_node('read(tex: o0, _skip: 1).write(o0)'))
+
+    def test_osc_type_kwarg_selects_the_oscillator_transform(self):
+        node = call_node('osc(type: 2, min: 0.5).write(o0)')
+        self.assertEqual('Oscillator', node['type'])
+        self.assertEqual(2.0, node['oscType']['value'])
+        self.assertEqual(0.5, node['min']['value'])
+
+    def test_osc_unknown_parameter_is_a_diagnostic(self):
+        self.assertEqual(('P003', 2, 1), parse_error('osc(type: 2, bogus: 1).write(o0)'))
+
+    def test_from_rejects_named_arguments(self):
+        self.assertEqual(('P007', 2, 1), parse_error('from(synth, solid(), a: 1)'))
+        self.assertTrue(
+            error_message('from(synth, solid(), a: 1)')
+            .startswith("'from' does not support named arguments"))
+
+
+class PropertyNestingBudgetTest(unittest.TestCase):
+    """An open argument list is one of the 512 nesting steps."""
+
+    def test_511_signs_inside_a_kwarg_are_accepted(self):
+        node = call_node('solid(a: %s1).write(o0)' % ('-' * 511))
+        self.assertEqual(-1.0, node['kwargs']['a']['value'])
+
+    def test_512_signs_inside_a_kwarg_hit_the_cap(self):
+        # The 512th sign is the step past the budget: P001 at column 521.
+        self.assertEqual(('P001', 2, 521),
+                         parse_error('solid(a: %s1).write(o0)' % ('-' * 512)))
+        self.assertTrue(
+            error_message('solid(a: %s1)' % ('-' * 512))
+            .startswith('Maximum nesting of 512 exceeded'))
+
+
+class PropertyLocationTest(unittest.TestCase):
+
+    def test_multiline_object_keeps_each_value_location(self):
+        node = call_node('solid(\n  a: 1,\n  color: hsl(\n    h: 0.1)\n).write(o0)')
+        self.assertEqual({'line': 3, 'col': 6}, node['kwargs']['a']['loc'])
+        self.assertEqual({'line': 4, 'col': 10}, node['kwargs']['color']['loc'])
+        self.assertEqual({'line': 5, 'col': 8},
+                         node['kwargs']['color']['kwargs']['h']['loc'])
+
+
 if __name__ == '__main__':
     unittest.main()
