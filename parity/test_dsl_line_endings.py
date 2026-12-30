@@ -46,6 +46,44 @@ def idents(src):
     return [(t.lexeme, t.line, t.col) for t in lex(src) if t.type == 'IDENT']
 
 
+def fail_at(src):
+    """The DslSyntaxError `src` raises, for the diagnostic-path tests below."""
+    try:
+        lex(src)
+    except DslSyntaxError as exc:
+        return exc
+    raise AssertionError('expected DslSyntaxError from %r' % (src,))
+
+
+def geometric_location(src, offset):
+    """1-based (line, col) of Python index `offset`, derived from the rule.
+
+    Walks the source with the pinned semantics instead of hand-counting: a
+    leading BOM costs nothing, only LF breaks a line, and a column is one UTF-16
+    code unit (so an astral char is two). Used to check that the lexer's own
+    line/col counter and its span index agree, rather than to restate what it
+    printed.
+    """
+    off = 1 if src.startswith('\ufeff') else 0
+    line, col = 1, 1
+    for ch in src[off:offset]:
+        if ch == '\n':
+            line, col = line + 1, 1
+        else:
+            col += 2 if ord(ch) > 0xFFFF else 1
+    return (line, col)
+
+
+def index_of_u16(src, offset):
+    """Python index of UTF-16 code-unit `offset` (`span` offsets are code units)."""
+    seen = 0
+    for i, ch in enumerate(src):
+        if seen >= offset:
+            return i
+        seen += 2 if ord(ch) > 0xFFFF else 1
+    return len(src)
+
+
 class LineBreakTests(unittest.TestCase):
     def test_lf_advances_line_and_resets_column(self):
         self.assertEqual(idents('a\nb'),
@@ -222,6 +260,147 @@ class CrlfCompileTests(unittest.TestCase):
         self.assertEqual([p.get('effectKey') for p in crlf['passes']], lf_keys)
         self.assertEqual([p['uniforms'] for p in crlf['passes']],
                          [p['uniforms'] for p in lf['passes']])
+
+
+class CrUnicodeBoundaryTests(unittest.TestCase):
+    """Byte/char boundaries the pinned rules imply but the suite never pinned."""
+
+    def test_tab_is_one_column_and_still_does_not_break(self):
+        # Tabs are one unit (not 4/8), and a tab before CRLF must not be read as
+        # a second break: `b` is line 2 col 1, EOF col 2.
+        self.assertEqual(positions('a\tb'), [
+            ('IDENT', 'a', 1, 1), ('IDENT', 'b', 1, 3), ('EOF', '', 1, 4)])
+        self.assertEqual(positions('a\t\r\nb'), [
+            ('IDENT', 'a', 1, 1), ('IDENT', 'b', 2, 1), ('EOF', '', 2, 2)])
+
+    def test_crlf_after_a_multibyte_astral_keeps_columns_wide(self):
+        # The astral char is 2 UTF-16 units, so `@` after the CRLF is at 2:1
+        # and the *span* is 2 units wide, not 1 (index vs code-unit split).
+        err = fail_at('\U0001F600\r\n@')
+        self.assertEqual((err.line, err.col), (1, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 0, 'end': 2})
+        err = fail_at('"\U0001F600"\r\n@')
+        self.assertEqual((err.line, err.col), (2, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 6, 'end': 7})
+
+    def test_bare_cr_at_the_very_end_is_not_a_line(self):
+        # A trailing CR only widens the column; a trailing CRLF breaks the line.
+        self.assertEqual(positions('//c\r'), [
+            ('COMMENT', '//c\r', 1, 1), ('EOF', '', 1, 5)])
+        self.assertEqual(positions('\r\n'), [('EOF', '', 2, 1)])
+        self.assertEqual(positions('\r'), [('EOF', '', 1, 2)])
+
+
+class TripleQuoteBoundaryTests(unittest.TestCase):
+    def test_empty_last_content_line_places_the_closer_on_the_next_line(self):
+        # `"""a\n"""` has an empty final content line: the closer opens line 2,
+        # so `z` is at 2:4, not 1:something. CRLF must agree exactly.
+        lf = [('STRING', 'a\n', 1, 1), ('IDENT', 'z', 2, 4), ('EOF', '', 2, 5)]
+        self.assertEqual(positions('"""a\n"""z'), lf)
+        self.assertEqual(positions('"""a\r\n"""z'),
+                         [('STRING', 'a\r\n', 1, 1), ('IDENT', 'z', 2, 4),
+                          ('EOF', '', 2, 5)])
+        self.assertEqual(positions('"""a\n\n"""z')[1], ('IDENT', 'z', 3, 4))
+
+    def test_trailing_cr_in_the_last_content_line_costs_one_unit(self):
+        # Content ending in a CR before the closer keeps the CR in the lexeme
+        # and shifts the next token one unit right, in both spellings.
+        self.assertEqual(positions('"""a\nb\r"""z'), [
+            ('STRING', 'a\nb\r', 1, 1), ('IDENT', 'z', 2, 6),
+            ('EOF', '', 2, 7)])
+        self.assertEqual(positions('"""a\r\nb\r"""z'),
+                         [('STRING', 'a\r\nb\r', 1, 1), ('IDENT', 'z', 2, 6),
+                          ('EOF', '', 2, 7)])
+
+    def test_unterminated_triple_quote_span_covers_the_whole_source(self):
+        err = fail_at('"""a')
+        self.assertEqual(err.diagnostic['code'], 'L002')
+        self.assertEqual(err.diagnostic['span'], {'start': 0, 'end': 4})
+        # The CR of a CRLF makes the span one unit longer, same location.
+        for src in ('x\n"""a\nb', 'x\r\n"""a\r\nb'):
+            err = fail_at(src)
+            self.assertEqual((err.line, err.col), (2, 1), src)
+            # An unterminated string spans from its quote to the end of input.
+            self.assertEqual(err.diagnostic['span'],
+                             {'start': src.index('"""'), 'end': len(src)}, src)
+
+
+class DiagnosticPathTests(unittest.TestCase):
+    """L003/L004/L005 and the geo-BOM path recording no line at all."""
+
+    def test_unterminated_block_comment_reports_its_own_start(self):
+        # L003 points at the `/*`, not at EOF: line 2 here, and the CRLF
+        # spelling shifts only the span offsets.
+        for src, span in (('x\n/*a\nb', {'start': 2, 'end': 7}),
+                          ('x\r\n/*a\r\nb', {'start': 3, 'end': 9})):
+            err = fail_at(src)
+            self.assertEqual(err.diagnostic['code'], 'L003', src)
+            self.assertEqual((err.line, err.col), (2, 1), src)
+            self.assertEqual(err.diagnostic['span'], span, src)
+        # A lone CR never splits the comment, so it stays a 1:1 diagnostic.
+        err = fail_at('/*a\rb')
+        self.assertEqual((err.line, err.col), (1, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 0, 'end': 5})
+
+    def test_out_of_range_output_ref_after_bare_cr_vs_crlf(self):
+        # L004 uses the ref token's own start: col 4 after a bare CR (same
+        # logical line), 2:1 after the CRLF that really breaks.
+        err = fail_at('o0\ro9')
+        self.assertEqual(err.diagnostic['code'], 'L004')
+        self.assertEqual((err.line, err.col), (1, 4))
+        self.assertEqual(err.diagnostic['span'], {'start': 3, 'end': 5})
+        err = fail_at('o0\r\no9')
+        self.assertEqual((err.line, err.col), (2, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 4, 'end': 6})
+
+    def test_malformed_exponent_span_ignores_the_trailing_break(self):
+        # The trailing CR of a CRLF is outside the literal, so both spellings
+        # report the same 3-char span and the same location.
+        for src in ('let a = 1e+\n', 'let a = 1e+\r\n'):
+            err = fail_at(src)
+            self.assertEqual(err.diagnostic['code'], 'L005', src)
+            self.assertEqual((err.line, err.col), (1, 9), src)
+            self.assertEqual(err.diagnostic['span'], {'start': 8, 'end': 11}, src)
+
+    def test_every_lexer_diagnostic_location_agrees_with_its_span_index(self):
+        # Cross-check the two independent conventions on one source each: the
+        # span offset is in UTF-16 code units, so it is mapped back to an index
+        # before the geometric walk. A disagreeing pair is the bug to report,
+        # so nothing here is hand-typed.
+        for src in ('@', 'a\ufeff', '\ufeff@', 'o0\ro9', 'o0\r\no9',
+                    'let a = 1e+\r\n', 'x\r\n/*a\r\nb', 'x\r\n"""a\r\nb',
+                    'let s = "abc\r\n', '()\r\n=> 1', '(a\r\n) => 1',
+                    'a\t\ufeff', '"\U0001F600"\r\n@', '\U0001F600\r\n@'):
+            err = fail_at(src)
+            start = err.diagnostic['span']['start']
+            self.assertEqual((err.line, err.col),
+                             geometric_location(src, index_of_u16(src, start)),
+                             (src, err.diagnostic))
+
+
+class BomBoundaryTests(unittest.TestCase):
+    def test_leading_bom_leaves_the_first_diagnostic_at_line_one(self):
+        # The BOM is dropped before position tracking, so a bad char right
+        # after it is 1:1 while its span still starts at index 1.
+        err = fail_at('\ufeff@')
+        self.assertEqual(err.diagnostic['code'], 'L001')
+        self.assertEqual((err.line, err.col), (1, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 1, 'end': 2})
+        # BOM then CRLF: the CR is whitespace and the LF breaks, so `@` is 2:1.
+        err = fail_at('\ufeff\r\n@')
+        self.assertEqual((err.line, err.col), (2, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 3, 'end': 4})
+
+    def test_bom_before_an_unterminated_comment_does_not_shift_the_line(self):
+        err = fail_at('\ufeff\r\n/*')
+        self.assertEqual(err.diagnostic['code'], 'L003')
+        self.assertEqual((err.line, err.col), (2, 1))
+        self.assertEqual(err.diagnostic['span'], {'start': 3, 'end': 5})
+
+    def test_interior_bom_is_a_column_not_a_line(self):
+        err = fail_at('a\t\ufeff')
+        self.assertEqual((err.line, err.col), (1, 3))
+        self.assertEqual(err.diagnostic['span'], {'start': 2, 'end': 3})
 
 
 if __name__ == '__main__':
