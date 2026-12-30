@@ -1518,6 +1518,7 @@ class _Parser:
                 literal = token.lexeme
                 while (nxt is not None and nxt.type == T.NUMBER
                        and nxt.lexeme.startswith('.')
+                       and nxt.line == token.line
                        and nxt.col == token.col + len(literal)):
                     literal += nxt.lexeme
                     self._advance()

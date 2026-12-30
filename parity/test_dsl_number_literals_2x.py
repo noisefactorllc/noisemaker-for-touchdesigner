@@ -21,6 +21,7 @@ instead of the literal start all fail.
 Python stdlib unittest only: no TouchDesigner, no node, no browser.
 """
 
+import math
 import time
 import unittest
 from pathlib import Path
@@ -305,6 +306,190 @@ class DeterminismAndProgressTests(unittest.TestCase):
     def test_long_digit_run_lexes_as_one_number(self):
         src = '1' * 4000
         self.assertEqual(numbers(src), [src])
+
+
+class GluedFractionRunScopeTests(unittest.TestCase):
+    """A glued `.`-fragment run stops at the end of its own source line."""
+
+    def test_run_does_not_absorb_a_coincident_fragment_on_a_later_line(self):
+        # Line 3's `.3` starts at column 14, exactly where the run's next
+        # fragment would start if the run were allowed to continue past the
+        # newline, so this is the shape a column-only comparison swallowed.
+        src = 'search synth\nlet a = 1.2.3\n' + ' ' * 13 + '.3\n'
+        self.assertEqual(numbers(src), ['1.2', '.3', '.3'])
+        err = parse_error(src)
+        self.assertEqual(err.diagnostic['code'], 'P001')
+        self.assertEqual(err.diagnostic['stage'], 'parser')
+        self.assertEqual((err.line, err.col), (2, 9))
+        self.assertIn("Malformed number literal '1.2.3'", err.message)
+        self.assertNotIn('1.2.3.3', err.message)
+        # Non-vacuity: the diagnostic equals the same-line-only program's.
+        baseline = parse_error('search synth\nlet a = 1.2.3\n')
+        self.assertEqual(err.message, baseline.message)
+
+    def test_run_does_not_absorb_across_a_crlf_break(self):
+        src = 'search synth\r\nlet a = 1.2.3\r\n' + ' ' * 13 + '.3\r\n'
+        err = parse_error(src)
+        self.assertEqual((err.line, err.col), (2, 9))
+        self.assertIn("Malformed number literal '1.2.3'", err.message)
+        self.assertNotIn('1.2.3.3', err.message)
+
+    def test_run_does_not_absorb_across_an_intervening_comment(self):
+        src = ('search synth\nlet a = 1.2.3\n// note\n' + ' ' * 13 + '.3\n')
+        err = parse_error(src)
+        self.assertEqual((err.line, err.col), (2, 9))
+        self.assertIn("Malformed number literal '1.2.3'", err.message)
+        self.assertNotIn('1.2.3.3', err.message)
+
+    def test_same_line_run_is_still_reported_whole(self):
+        for literal in ('1.2.3', '1.2.3.4', '.5.5.5'):
+            with self.subTest(literal=literal):
+                err = parse_error('search synth\nlet a = %s\n' % literal)
+                self.assertEqual(err.diagnostic['code'], 'P001')
+                self.assertEqual((err.line, err.col), (2, 9))
+                self.assertIn("Malformed number literal '%s'" % literal, err.message)
+
+    def test_glued_run_inside_array_and_call_argument_keeps_its_column(self):
+        for src, col in (('search synth\nlet a = [1.2.3]\n', 10),
+                         ('search synth\nblur(radiusX: 1.2.3).out(o0)\n', 15)):
+            with self.subTest(src=src):
+                err = parse_error(src)
+                self.assertEqual(err.diagnostic['code'], 'P001')
+                self.assertEqual((err.line, err.col), (2, col))
+                self.assertIn("Malformed number literal '1.2.3'", err.message)
+
+    def test_newline_separated_array_elements_are_not_a_glued_run(self):
+        src = 'search synth\nlet a = [1.2,\n' + ' ' * 13 + '.3]\n'
+        program = parse(lex(src), registry())
+        elements = program['vars'][0]['expr']['elements']
+        self.assertEqual([(e['type'], e['value'], e['loc']) for e in elements],
+                         [('Number', 1.2, {'line': 2, 'col': 10}),
+                          ('Number', 0.3, {'line': 3, 'col': 14})])
+
+    def test_whitespace_separated_fragments_are_not_a_glued_run(self):
+        # A separator breaks the column chain, so the second fragment is the
+        # ordinary "Expected identifier" diagnostic, not a malformed literal.
+        for separator, col in ((' ', 13), ('\t', 13), ('  ', 14)):
+            with self.subTest(separator=separator):
+                err = parse_error('search synth\nlet a = 1.2%s.3\n' % separator)
+                self.assertEqual(err.diagnostic['code'], 'P001')
+                self.assertNotIn('Malformed number literal', err.message)
+                self.assertIn('Expected identifier', err.message)
+                self.assertEqual((err.line, err.col), (2, col))
+
+
+class ExponentBoundaryTests(unittest.TestCase):
+    """Where a well-formed exponent ends and the next token starts."""
+
+    def test_trailing_dot_after_an_exponent_stays_a_dot(self):
+        for lexeme in ('1e3.', '.5e2.'):
+            with self.subTest(lexeme=lexeme):
+                self.assertEqual(tokens(lexeme), [
+                    ('NUMBER', lexeme[:-1], 1, 1),
+                    ('DOT', '.', 1, len(lexeme)),
+                    ('EOF', '', 1, len(lexeme) + 1),
+                ])
+        # `1e3.` is NUMBER + DOT, so the '.' is the statement error site and the
+        # mantissa is never rewritten into a "malformed literal".
+        err = parse_error('search synth\nlet a = 1e3.\n')
+        self.assertEqual(err.diagnostic['code'], 'P001')
+        self.assertEqual((err.line, err.col), (2, 12))
+        self.assertNotIn('Malformed number literal', err.message)
+
+    def test_identifier_glued_after_an_exponent_is_a_separate_token(self):
+        for lexeme, ident in (('1e5foo', 'foo'), ('1e5_', '_')):
+            with self.subTest(lexeme=lexeme):
+                self.assertEqual(tokens(lexeme), [
+                    ('NUMBER', '1e5', 1, 1),
+                    ('IDENT', ident, 1, 4),
+                    ('EOF', '', 1, len(lexeme) + 1),
+                ])
+
+    def test_overflowing_literal_keeps_its_value_and_lexeme(self):
+        self.assertEqual(numbers('1e400'), ['1e400'])
+        self.assertEqual(var_value('1e400'), float('inf'))
+        self.assertEqual(var_value('-1e400'), float('-inf'))
+        self.assertEqual(var_value('1e-400'), 0.0)
+        self.assertEqual(math.copysign(1.0, var_value('1e-400')), 1.0)
+        self.assertEqual(math.copysign(1.0, var_value('-0e0')), -1.0)
+        self.assertEqual(var_value('5e-324'), 5e-324)
+
+
+class MalformedTailScopeTests(unittest.TestCase):
+    """The L005 span covers the scanned literal only, in UTF-16 units."""
+
+    def test_tail_stops_at_the_first_non_digit(self):
+        for src, literal in (('1e+x', '1e+'), ('1e+abc', '1e+'),
+                             ('1E-_x', '1E-'), ('1e+\u00e9', '1e+')):
+            with self.subTest(src=src):
+                err = lex_error(src)
+                self.assertEqual(err.diagnostic['code'], 'L005')
+                self.assertIn("Malformed number literal '%s'" % literal, err.message)
+                self.assertEqual((err.line, err.col), (1, 1))
+                self.assertEqual(err.diagnostic['span'],
+                                 {'start': 0, 'end': len(literal)})
+
+    def test_astral_prefix_keeps_utf16_columns_and_span(self):
+        # reference/01 §1.2: columns and spans are UTF-16 code units, so the
+        # supplementary character in the string costs two of them. A
+        # per-codepoint count reports column 15 and offset 27 here.
+        src = 'search synth\nlet a = "\U0001d11e" + 1e+\n'
+        err = lex_error(src)
+        self.assertEqual(err.diagnostic['code'], 'L005')
+        self.assertEqual((err.line, err.col), (2, 16))
+        self.assertEqual(err.diagnostic['location'], {'line': 2, 'column': 16})
+        self.assertEqual(err.diagnostic['span'], {'start': 28, 'end': 31})
+        self.assertEqual(src.index('1e+'), 27)
+
+
+class IterationsFoldingTests(unittest.TestCase):
+    """`iterations:` folds a finite literal to int and refuses the rest."""
+
+    SRC = ('search synth\n'
+           'solid().subchain(iterations: %s){ .noise() }.write(o0)\n')
+
+    def _iterations(self, literal):
+        program = parse(lex(self.SRC % literal), registry())
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                if node.get('type') == 'Subchain' and 'iterations' in node:
+                    found.append(node['iterations'])
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(program)
+        return found
+
+    def test_unrepresentable_literal_is_a_diagnostic_not_an_overflow_error(self):
+        # `float('9' * 400)` is inf and `int(math.floor(inf))` raises
+        # OverflowError, so the frontend has to emit a located P006 instead.
+        for literal in ('1e400', '1e309', '9' * 400):
+            with self.subTest(literal=literal[:8]):
+                err = parse_error(self.SRC % literal)
+                self.assertEqual(err.diagnostic['code'], 'P006')
+                self.assertEqual(err.diagnostic['stage'], 'parser')
+                self.assertEqual(err.diagnostic['severity'], 'error')
+                self.assertIn('Expected number value for subchain iterations',
+                              err.message)
+                self.assertEqual(err.diagnostic['location'],
+                                 {'line': 2, 'column': 30})
+                self.assertEqual((self.SRC % literal).split('\n')[1][err.col - 1],
+                                 literal[0])
+
+    def test_underflow_and_largest_finite_literals_still_fold(self):
+        self.assertEqual(self._iterations('4'), [4])
+        self.assertEqual(self._iterations('2.9'), [2])
+        # Underflow to 0.0 is finite, so the existing clamp to 1 applies.
+        self.assertEqual(self._iterations('1e-400'), [1])
+        self.assertEqual(self._iterations('5e-324'), [1])
+        (big,) = self._iterations('1e308')
+        self.assertIsInstance(big, int)
+        self.assertEqual(big, int(1e308))
 
 
 if __name__ == '__main__':
