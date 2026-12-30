@@ -932,6 +932,11 @@ class _Expander:
                 value = _num_default(def_)
                 if global_name in step['args']:
                     av = step['args'][global_name]
+                    # Part-bound numeric args arrive as the validator's
+                    # `{_varRef, value}` round-trip wrapper (reference/02 §6.10);
+                    # reference/03 §4.5 reads `argVal.value` out of it.
+                    if isinstance(av, dict) and '_varRef' in av and 'value' in av:
+                        av = av['value']
                     if av is None:
                         value = None
                     elif isinstance(av, bool):
@@ -947,8 +952,22 @@ class _Expander:
         # global. (hlsl re-sorts by define name — a latent bug invisible to its 12-program corpus.)
         suffix = []
         for k, v in pairs:
-            defines[k] = int(v) if math.isfinite(v) else None
-            sv = ("true" if v != 0.0 else "false") if k in bool_defines else _js_number_string(float(v))
+            # `math.isfinite` (and `float`) raise OverflowError for an int too large to
+            # convert to a float (e.g. a 401-digit JSON integer). JS `Number(x)` yields
+            # +/-Infinity for the same literal, so such an int must take the non-finite
+            # path instead of aborting expansion. NaN keeps its own spelling, so the
+            # non-finite branch must go through `_js_number_string` rather than a sign test.
+            try:
+                finite = math.isfinite(v)
+                fv = float(v) if finite else v
+            except OverflowError:
+                finite = False
+                fv = math.inf if v > 0 else -math.inf
+            defines[k] = int(v) if finite else None
+            if k in bool_defines:
+                sv = "true" if v != 0.0 else "false"
+            else:
+                sv = _js_number_string(fv)
             suffix.append("__" + k + "_" + sv)
         return defines, raw_values, "".join(suffix)
 

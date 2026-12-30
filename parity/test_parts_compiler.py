@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compiler parity for part declarations and expansion at use sites."""
+import json
 import os
 import sys
 import unittest
@@ -75,6 +76,39 @@ class TestPartsCompiler(unittest.TestCase):
         self.assertEqual((use['type'], use['target']['name']), (K.Use, 'tone'))
         chain = self._validate(body)['plans'][0]['chain']
         self.assertEqual([s['args']['mode']['value'] for s in chain[1:4]], [2, 1, 0])
+
+    def test_numeric_override_feeds_define_of_part_bound_call(self):
+        # A part-bound number keeps its binding name in `{_varRef, value}` so local
+        # overrides survive; the expander must read `value` out of that wrapper when
+        # it derives a define. Reading the wrapper as an opaque dict silently fell back
+        # to the part's own let (300) and dropped the override (2) from the program.
+        direct = compile_graph(source('noise(loopOffset: 2).write(o0)'), self.registry)
+        bound = compile_graph(
+            source('part p { let k = 300\n noise(loopOffset: k) }\n'
+                   'noise().use(p, k: 2).write(o0)'), self.registry)
+        self.assertEqual(direct['passes'][0]['defines']['LOOP_OFFSET'], 2)
+        self.assertEqual(direct['passes'][0]['program'].split('__')[1:],
+                         bound['passes'][1]['program'].split('__')[1:])
+        self.assertEqual(bound['passes'][1]['defines'],
+                         {'COLOR_MODE': 1, 'LOOP_OFFSET': 2, 'NOISE_TYPE': 10})
+        self.assertNotIn('_varRef', json.dumps(bound['passes']))
+
+    def test_boolean_override_feeds_define_of_part_bound_call(self):
+        # Same wrapper, boolean define: the part binds `ridges` to a let, the override
+        # decides the RIDGES define, so program suffix and defines must match the direct call.
+        direct = compile_graph(source('curl(ridges: true).write(o0)'), self.registry)
+        bound = compile_graph(
+            source('part p { let r = false\n curl(ridges: r) }\n'
+                   'noise().use(p, r: 1).write(o0)'), self.registry)
+        self.assertEqual(bound['passes'][1]['program'].split('__')[1:],
+                         direct['passes'][0]['program'].split('__')[1:])
+        self.assertEqual(bound['passes'][1]['defines'].get('RIDGES'), 1)
+        off = compile_graph(
+            source('part p { let r = true\n curl(ridges: r) }\n'
+                   'noise().use(p, r: 0).write(o0)'), self.registry)
+        self.assertEqual(off['passes'][1]['defines'].get('RIDGES'), 0)
+        self.assertIn('__RIDGES_false', off['passes'][1]['program'])
+        self.assertNotIn('_varRef', json.dumps(bound['passes'] + off['passes']))
 
     def test_starter_and_tail_share_the_chain(self):
         body = ('part base { noise() }\npart fx { .invert() }\n'

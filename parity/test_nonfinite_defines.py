@@ -56,6 +56,60 @@ class NonFiniteDefinesTests(unittest.TestCase):
                 self.assertEqual(effect_pass['defines'], {'COLOR_MODE': 1, 'LOOP_OFFSET': None, 'NOISE_TYPE': 10})
                 json.dumps(expanded, allow_nan=False)
 
+    def test_int_too_large_for_float_is_treated_as_non_finite(self):
+        # A JSON integer with >~308 digits is valid Python but `math.isfinite` raises
+        # OverflowError converting it to float. JS Number(x) is +/-Infinity for the
+        # same literal, so expansion must take the non-finite define path, not abort.
+        for val, marker in ((10 ** 400, 'Infinity'), (-(10 ** 400), '-Infinity')):
+            with self.subTest(val=val > 0):
+                plan = {
+                    'plans': [{'chain': [{'op': 'synth.noise', 'args': {'loopOffset': val},
+                                          'from': None, 'temp': 0}],
+                               'write': {'kind': 'output', 'name': 'o0'}, 'write3d': None,
+                               'final': 0, 'states': []}],
+                    'render': 'o0',
+                }
+                effect_pass = expand(plan, self.registry)['passes'][0]
+                self.assertEqual(
+                    effect_pass['program'],
+                    'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_' + marker + '__NOISE_TYPE_10')
+                self.assertEqual(effect_pass['defines'],
+                                 {'COLOR_MODE': 1, 'LOOP_OFFSET': None, 'NOISE_TYPE': 10})
+                json.dumps(effect_pass, allow_nan=False)
+
+        # An int still exactly representable stays a real define (2^53 boundary).
+        plan = {
+            'plans': [{'chain': [{'op': 'synth.noise', 'args': {'loopOffset': 2 ** 53},
+                                  'from': None, 'temp': 0}],
+                       'write': {'kind': 'output', 'name': 'o0'}, 'write3d': None,
+                       'final': 0, 'states': []}],
+            'render': 'o0',
+        }
+        effect_pass = expand(plan, self.registry)['passes'][0]
+        self.assertEqual(effect_pass['defines']['LOOP_OFFSET'], 2 ** 53)
+        self.assertIn('__LOOP_OFFSET_9007199254740992__', effect_pass['program'])
+
+    def test_nonfinite_defines_survive_part_bound_arg_wrapper(self):
+        # A part-bound numeric arg reaches the expander as `{_varRef, value}`; the
+        # unwrap must not change how a non-finite value formats or is nulled.
+        for val in (float('inf'), float('-inf'), float('nan')):
+            with self.subTest(synthetic=val):
+                plan = {
+                    'plans': [{'chain': [{'op': 'synth.noise',
+                                          'args': {'loopOffset': {'_varRef': 'k', 'value': val}},
+                                          'from': None, 'temp': 0}],
+                               'write': {'kind': 'output', 'name': 'o0'}, 'write3d': None,
+                               'final': 0, 'states': []}],
+                    'render': 'o0',
+                }
+                effect_pass = expand(plan, self.registry)['passes'][0]
+                self.assertEqual(
+                    effect_pass['program'],
+                    'node_0_noise__COLOR_MODE_1__LOOP_OFFSET_'
+                    + _js_number_string(val) + '__NOISE_TYPE_10')
+                self.assertEqual(effect_pass['defines']['LOOP_OFFSET'], None)
+                json.dumps(effect_pass, allow_nan=False)
+
     def test_nonfinite_type_and_clamped_nan_defines_rejected_with_s016(self):
         with self.assertRaises(CompileError) as ctx_type:
             compile_dsl(f'search synth\nnoise(type: {HUGE}).write(o0)\nrender(o0)\n')
