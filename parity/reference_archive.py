@@ -110,7 +110,15 @@ def verify_archive(root, git_dir, requested, *, materialize=False):
         if not target_files:
             raise ValueError('Reference alias target is empty.')
         for relative, value in target_files.items():
-            expected['shaders/share/' + relative] = value
+            projected = 'shaders/share/' + relative
+            # A projection is a regular file, so it may not stand where the tree already has a
+            # file, nor above or below one: `shaders/share/a` conflicts with both a committed
+            # `shaders/share/a` and a committed `shaders/share/a/b`.
+            for existing in expected:
+                if (existing == projected or existing.startswith(projected + '/')
+                        or projected.startswith(existing + '/')):
+                    raise ValueError('Reference alias projection overlaps a committed file.')
+            expected[projected] = value
     if materialize:
         if any(root.iterdir()):
             raise ValueError('Archive materialization requires an empty directory.')
