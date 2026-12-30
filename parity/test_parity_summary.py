@@ -71,6 +71,187 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(parity_summary.classify(rows["adjust"]), "exact")
 
 
+class SummaryEdgeCaseTests(unittest.TestCase):
+    """Boundaries and malformed ledger entries the aggregation must not crash on."""
+
+    def test_empty_render_set_summarizes_to_zero_and_fails_the_gate(self):
+        counts, lines = parity_summary.summarize([], {})
+        self.assertEqual(lines, [])
+        self.assertEqual(counts, {"expected": 0, "executed": 0, "exact": 0, "strict": 0,
+                                  "near": 0, "defer": 0, "skip": 0, "fail": 0, "missing": 0})
+
+    def test_an_empty_expected_set_is_not_a_pass(self):
+        # main returns 0 only when counts["expected"] is nonzero.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "work"
+            work.mkdir()
+            (root / "_render_set.txt").write_text("")
+            ledger = work / "ledger.tsv"
+            ledger.write_text("case\tverdict\tmax_abs_diff\tssim\ttol_max\ttol_ssim\tsource\tgolden\n")
+            Path(str(ledger) + ".binding.json").write_text(json.dumps(
+                {"source": "a" * 40, "pin": "b" * 40,
+                 "ledger_sha256": hashlib.sha256(ledger.read_bytes()).hexdigest(),
+                 "authority": {"kind": "clean-git", "commit": "b" * 40}}) + "\n")
+            with mock.patch.object(parity_summary, "ROOT", root), \
+                    mock.patch.object(parity_summary, "RENDER_SET", root / "_render_set.txt"), \
+                    mock.patch.object(parity_summary, "checkout_source", return_value="a" * 40), \
+                    mock.patch.object(parity_summary, "pinned_revision", return_value="b" * 40), \
+                    mock.patch.object(parity_summary, "touchdesigner_binary", return_value=None), \
+                    mock.patch.dict(os.environ, {"NM_PARITY_WORK": str(work)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                status = parity_summary.main([])
+            self.assertEqual(status, 1)
+            self.assertIn('"expected":0', out.getvalue())
+
+    def test_partial_input_counts_missing_without_counting_executed(self):
+        counts, lines = parity_summary.summarize(["adjust", "blur", "warp"],
+                                                 {"blur": row("blur", "NEAR", 5.0, 0.99)})
+        self.assertEqual(counts["expected"], 3)
+        self.assertEqual(counts["executed"], 1)
+        self.assertEqual(counts["near"], 1)
+        self.assertEqual(counts["missing"], 2)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("[missing] adjust", lines[0])
+        self.assertIn("[missing] warp", lines[2])
+
+    def test_duplicate_expected_names_are_counted_once_each_occurrence(self):
+        counts, lines = parity_summary.summarize(["adjust", "adjust"],
+                                                 {"adjust": row("adjust", "PASS", 0.0, 1.0)})
+        self.assertEqual(counts["expected"], 2)
+        self.assertEqual(counts["exact"], 2)
+        self.assertEqual(len(lines), 2)
+
+    def test_a_short_row_is_a_fail_and_never_raises(self):
+        for truncated in (["adjust"], ["adjust", "PASS"], ["adjust", "PASS", "0"]):
+            with self.subTest(row=truncated):
+                self.assertEqual(parity_summary.classify(truncated), "fail")
+                counts, lines = parity_summary.summarize(["adjust"], {"adjust": truncated})
+                self.assertEqual(counts["fail"], 1)
+                self.assertEqual(counts["executed"], 1)
+                self.assertEqual(counts["missing"], 0)
+                self.assertEqual(lines, ["[  fail] adjust"])
+
+    def test_an_empty_row_is_a_fail(self):
+        self.assertEqual(parity_summary.classify([]), "fail")
+
+    def test_non_measurements_are_fail_not_a_tolerance_class(self):
+        # A PASS or NEAR row whose numbers are not a measurement is a malformed
+        # ledger entry. It must never be graded exact, strict or near: a NaN
+        # diff compares false on every bound and a negative one reads as byte-
+        # identical, so both would otherwise reach a passing class.
+        for verdict in ("PASS", "NEAR"):
+            for max_diff in (float("nan"), float("inf"), float("-inf"), -1.0, -0.01):
+                with self.subTest(verdict=verdict, max_diff=max_diff):
+                    self.assertEqual(
+                        parity_summary.classify(row("a", verdict, max_diff, 1.0)), "fail")
+            for ssim in (float("nan"), float("inf"), float("-inf")):
+                with self.subTest(verdict=verdict, ssim=ssim):
+                    self.assertEqual(
+                        parity_summary.classify(row("a", verdict, 0.0, ssim)), "fail")
+                    self.assertEqual(
+                        parity_summary.classify(row("a", verdict, 1.0, ssim)), "fail")
+                    self.assertEqual(
+                        parity_summary.classify(row("a", verdict, 32.0, ssim)), "fail")
+
+    def test_a_near_row_without_measurements_is_a_fail(self):
+        # A NEAR row still has to carry a measurement: the gate counts it as
+        # executed, so letting a dash or NaN through grades malformed data as a
+        # pass and returns a green exit code.
+        for max_diff, ssim in (("-", "-"), ("nan", "1.0"), ("-5.0", "nan"),
+                               ("", ""), ("0.0", "-")):
+            with self.subTest(max_diff=max_diff, ssim=ssim):
+                self.assertEqual(
+                    parity_summary.classify(row("a", "NEAR", max_diff, ssim)), "fail")
+
+    def test_a_well_formed_near_row_stays_near(self):
+        # The guard must not swallow the reviewed wide-tolerance rows it guards.
+        self.assertEqual(parity_summary.classify(row("a", "NEAR", 32.0, 0.9999)), "near")
+        self.assertEqual(parity_summary.classify(row("a", "NEAR", 0.0, 1.0)), "near")
+        self.assertEqual(parity_summary.classify(row("a", "NEAR", 9.001, 0.9999)), "near")
+
+    def test_a_defer_row_is_graded_before_the_measurement_guard(self):
+        # DEFER carries "-" placeholders by design and is not a measurement.
+        self.assertEqual(parity_summary.classify(row("a", "DEFER", "-", "-")), "defer")
+        self.assertEqual(parity_summary.classify(row("a", "DEFER", "nan", 1.0)), "defer")
+
+    def _gate_status(self, record):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "work"
+            work.mkdir()
+            render = root / "_render_set.txt"
+            render.write_text("adjust\n")
+            ledger = work / "ledger.tsv"
+            ledger.write_text(
+                "case\tverdict\tmax_abs_diff\tssim\ttol_max\ttol_ssim\tsource\tgolden\n" + record)
+            Path(str(ledger) + ".binding.json").write_text(json.dumps(
+                {"source": "a" * 40, "pin": "b" * 40,
+                 "ledger_sha256": hashlib.sha256(ledger.read_bytes()).hexdigest(),
+                 "authority": {"kind": "clean-git", "commit": "b" * 40}}) + "\n")
+            with mock.patch.object(parity_summary, "ROOT", root), \
+                    mock.patch.object(parity_summary, "RENDER_SET", render), \
+                    mock.patch.object(parity_summary, "checkout_source", return_value="a" * 40), \
+                    mock.patch.object(parity_summary, "pinned_revision", return_value="b" * 40), \
+                    mock.patch.object(parity_summary, "touchdesigner_binary", return_value=None), \
+                    mock.patch.dict(os.environ, {"NM_PARITY_WORK": str(work)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                status = parity_summary.main([])
+        return status, out.getvalue()
+
+    def test_a_non_measurement_row_fails_the_gate(self):
+        # The malformed row must reach the exit code, not just classify(). A
+        # NEAR row is the sharp case: the gate never counts it as a failure.
+        for record in (
+                "adjust\tPASS\tnan\t1.0\t2.001\t0.98\tsweep\tadjust.golden.png\n",
+                "adjust\tNEAR\tnan\t1.0\t2.001\t0.98\tsweep\tadjust.golden.png\n",
+                "adjust\tNEAR\t-\t-\t2.001\t0.98\tsweep\tadjust.golden.png\n",
+                "adjust\tNEAR\t-5.0\tnan\t2.001\t0.98\tsweep\tadjust.golden.png\n"):
+            with self.subTest(record=record.strip()):
+                status, out = self._gate_status(record)
+                self.assertEqual(status, 1)
+                self.assertIn('"fail":1', out)
+                self.assertIn('"near":0', out)
+                self.assertIn("[  fail] adjust", out)
+
+    def test_a_well_formed_near_row_still_passes_the_gate(self):
+        status, out = self._gate_status(
+            "adjust\tNEAR\t32.0\t0.9999\t2.001\t0.98\tsweep\tadjust.golden.png\n")
+        self.assertEqual(status, 0)
+        self.assertIn('"near":1', out)
+        self.assertIn('"fail":0', out)
+
+    def test_the_strict_gate_boundaries_are_inclusive(self):
+        self.assertEqual(parity_summary.classify(row("a", "PASS", 0.49, 1.0)), "exact")
+        self.assertEqual(parity_summary.classify(row("a", "PASS", 0.5, 1.0)), "strict")
+        self.assertEqual(parity_summary.classify(
+            row("a", "PASS", parity_summary.STRICT_TOLERANCE, 0.98)), "strict")
+        self.assertEqual(parity_summary.classify(
+            row("a", "PASS", parity_summary.STRICT_TOLERANCE + 1e-9, 1.0)), "near")
+        self.assertEqual(parity_summary.classify(row("a", "PASS", 1.0, 0.9799)), "near")
+
+    def test_ledger_parsing_drops_empty_keys_and_keeps_short_rows_as_fails(self):
+        # read_ledger keys on cols[0] truthiness only: a truly empty case is
+        # dropped, while a whitespace-only line is kept under its raw key and a
+        # one-column line is kept as a short row that grades as a fail.
+        with tempfile.TemporaryDirectory() as temp:
+            ledger = Path(temp) / "ledger.tsv"
+            ledger.write_text(
+                "case\tverdict\tmax_abs_diff\tssim\ttol_max\ttol_ssim\tsource\tgolden\n"
+                "\n"
+                "\tPASS\t0\t1\t2.001\t0.98\tsweep\tg.png\n"
+                "   \n"
+                "adjust\tPASS\t0\t1\t2.001\t0.98\tsweep\tg.png\n"
+                "blur\n")
+            rows = parity_summary.read_ledger(ledger)
+        self.assertEqual(sorted(rows), ["   ", "adjust", "blur"])
+        self.assertEqual(parity_summary.classify(rows["adjust"]), "exact")
+        counts, _ = parity_summary.summarize(["adjust", "blur"], rows)
+        self.assertEqual(counts["exact"], 1)
+        self.assertEqual(counts["fail"], 1)
+        self.assertEqual(counts["missing"], 0)
+
+
 class PinTests(unittest.TestCase):
     def test_the_pin_comes_from_scripts_test(self):
         self.assertRegex(parity_summary.pinned_revision(), re.compile(r"^[0-9a-f]{40}$"))
@@ -649,6 +830,16 @@ class TouchDesignerGateTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TD_BIN": sys.executable}):
             self.assertEqual(parity_summary.touchdesigner_binary(), sys.executable)
 
+    def test_a_non_executable_binary_is_not_usable(self):
+        # The real X_OK probe, unstubbed: 0o644 is not executably openable on
+        # any mount, so this holds on an exec host and on a noexec one alike.
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "TouchDesigner"
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o644)
+            with mock.patch.dict(os.environ, {"TD_BIN": str(binary)}):
+                self.assertIsNone(parity_summary.touchdesigner_binary())
+
     def test_a_bundle_without_a_readable_version_is_not_usable(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -672,7 +863,11 @@ class TouchDesignerGateTests(unittest.TestCase):
             binary.chmod(0o755)
             (app / "Contents" / "Info.plist").write_text("<plist/>")
             probe = subprocess.CompletedProcess([], 0, stdout="2025.32820\n", stderr="")
+            # A host may mount the temp dir noexec, where os.access reports X_OK
+            # false for a 0o755 file; assert the discovery logic, not the mount.
             with mock.patch.dict(os.environ, {"TD_BIN": str(binary)}), \
+                    mock.patch.object(parity_summary.os, "access",
+                                      side_effect=lambda path, mode: str(path) == str(binary)), \
                     mock.patch.object(parity_summary.subprocess, "run",
                                       return_value=probe):
                 self.assertEqual(parity_summary.touchdesigner_binary(), str(binary))
