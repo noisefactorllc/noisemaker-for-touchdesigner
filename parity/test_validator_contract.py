@@ -178,6 +178,32 @@ class ValidatorContractTests(unittest.TestCase):
         messages = "\n".join(item["message"] for item in graph["diagnostics"])
         self.assertIn("maximum depth of 8", messages)
 
+    def test_automation_nesting_at_exactly_eight_levels_is_accepted(self):
+        """The depth limit is inclusive: eight nested `speed` levels validate clean.
+
+        The rejection test above nests nine levels and expects 'maximum depth of 8',
+        so this pins the accepted side of that same boundary.
+        """
+        lets = ['let rate8 = osc(type: oscKind.sine)']
+        for level in range(7, 0, -1):
+            lets.append(
+                'let rate%d = osc(type: oscKind.sine, speed: rate%d)'
+                % (level, level + 1)
+            )
+        lets.append('let carrier = osc(type: oscKind.saw, speed: rate1)')
+        result = validate_dsl(
+            'search synth\n%s\nnoise(scaleX: carrier).write(o0)\nrender(o0)\n'
+            % "\n".join(lets)
+        )
+        self.assertEqual([], result['diagnostics'])
+        descriptor = result['plans'][0]['chain'][0]['args']['scaleX']
+        depth = 0
+        while isinstance(descriptor, dict) and descriptor.get('type') == 'Oscillator':
+            depth += 1
+            descriptor = descriptor.get('speed')
+        # carrier + eight nested levels; the ninth level is what the test above rejects.
+        self.assertEqual(9, depth)
+
     def test_single_quoted_external_identity_decodes_the_accepted_escape_set(self):
         cases = (
             (

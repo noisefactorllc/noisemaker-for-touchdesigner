@@ -109,6 +109,21 @@ class StatefulInstancesTest(unittest.TestCase):
         self.assertEqual(nodes[0]['texture'], 'global_wc_state_chain_0')
         self.assertEqual(nodes[1]['texture'], 'global_wc_state_chain_0_node_2')
 
+    def test_three_watercolor_instances_stay_distinct_and_declared(self):
+        """The chain-scoped legacy name belongs to the first instance only; every
+        later instance gets a node-scoped suffix and a declared texture (no aliasing)."""
+        graph = build('perlin().watercolor().watercolor().watercolor().write(o0)')
+        nodes = instances(graph, 'watercolor', 'global_wc_state')
+        self.assertEqual(['global_wc_state_chain_0',
+                          'global_wc_state_chain_0_node_2',
+                          'global_wc_state_chain_0_node_3'],
+                         [node['texture'] for node in nodes])
+        for node in nodes:
+            self.assertIn(node['texture'], graph['textures'])
+            # Watercolor state mirrors the input size; three instances must not
+            # collapse onto one declaration.
+            self.assertEqual('input', graph['textures'][node['texture']]['width'])
+
     def test_loop_begin_and_loop_end_retain_their_shared_accumulator(self):
         for chain in ('perlin().loopBegin().loopEnd().write(o0)',
                       'perlin().loopBegin().loopEnd().loopBegin().loopEnd().write(o0)'):
