@@ -143,6 +143,24 @@ class AuthorityPinParsingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requested authority pin'):
                 ledger.requested_authority(self.root)
 
+    def test_two_pins_are_refused_rather_than_resolved_first_or_last(self):
+        # scripts/test is bash: sourcing it keeps the *last* assignment, while this
+        # reader used to keep the *first* match — a two-pin file would bind the
+        # ledger to an authority the gates never used. Neither end is authoritative,
+        # so the ambiguity is refused instead of silently resolved.
+        first, second = 'a' * 40, 'e' * 40
+        text = ('NM_REFERENCE_SHA_PINNED="%s"\nNM_REFERENCE_SHA_PINNED="%s"\n' % (first, second))
+        with self.assertRaisesRegex(ValueError, 'exactly one commit SHA'):
+            self.pin(text)
+
+    def test_a_malformed_pin_line_beside_a_valid_one_is_not_an_ambiguity(self):
+        # A non-SHA NM_REFERENCE_SHA_PINNED= line is not a pin at all: it cannot be
+        # the authority bash resolves either, so it must not be counted as a second
+        # one and turn a readable pin file into a hard failure.
+        self.assertEqual(
+            self.pin('NM_REFERENCE_SHA_PINNED="stale"\nNM_REFERENCE_SHA_PINNED="%s"\n' % ('b' * 40)),
+            'b' * 40)
+
     def test_directory_in_place_of_the_pin_file_is_reported_as_unreadable(self):
         (self.root / 'scripts/test').mkdir()
         with mock.patch.dict(os.environ, {}, clear=True):

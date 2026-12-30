@@ -35,8 +35,14 @@ def requested_authority(root):
         pin_source = (root / "scripts" / "test").read_text()
     except (OSError, UnicodeDecodeError) as error:
         raise ValueError("Cannot read the requested authority pin.") from error
-    match = re.search(r'^NM_REFERENCE_SHA_PINNED="([0-9a-f]{40})"$', pin_source, re.M)
-    requested = os.environ.get("NM_REFERENCE_SHA", match.group(1) if match else "")
+    pins = re.findall(r'^NM_REFERENCE_SHA_PINNED="([0-9a-f]{40})"$', pin_source, re.M)
+    # The pin file is also sourced by scripts/test, where bash keeps the *last*
+    # assignment; taking the first match here would bind the ledger to an authority
+    # the gates never used. Neither first nor last is authoritative for a file that
+    # names two references, so refuse instead of guessing.
+    if len(pins) > 1:
+        raise ValueError("The requested authority pin must name exactly one commit SHA.")
+    requested = os.environ.get("NM_REFERENCE_SHA", pins[0] if pins else "")
     if not re.fullmatch(r"[0-9a-f]{40}", requested):
         raise ValueError("The requested authority must be a full commit SHA.")
     return requested
