@@ -49,6 +49,12 @@ def engine_uniforms(width, height, time, *, frame=0, delta_time=0.0,
     focal = 1 / tangent
     depth = 1 / (near - far)
 
+    # `g.renderScale = _renderScale || 1.0` (reference/04 §10.1): JS `||` treats
+    # NaN as falsy just like 0/''/null, so a NaN scale must fall back to 1.0 and
+    # never reach a shader as a NaN multiplier.
+    if render_scale != render_scale:
+        render_scale = 1.0
+
     # Correctly-rounded reciprocals (reference/04 §10.1): shaders multiply by
     # these instead of dividing so a relaxed-math backend never lowers the
     # division to an approximate reciprocal multiply (aspectInv backs

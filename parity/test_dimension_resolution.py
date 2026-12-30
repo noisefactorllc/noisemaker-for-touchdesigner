@@ -203,6 +203,15 @@ class EngineUniformReciprocalsTests(unittest.TestCase):
         self.assertEqual(g['aspectInv'], 0.5)
         self.assertEqual(g['invFullResolution'], [1.0 / 1024.0, 1.0 / 512.0])
 
+    def test_render_scale_uses_js_falsy_fallback(self):
+        # reference/04 §10.1: `renderScale = _renderScale || 1.0`. JS `||` is
+        # falsy for NaN as well as 0/''/None, so none of these may leak through
+        # as a NaN/zero multiplier into a shader.
+        for falsy in (0, 0.0, None, '', float('nan')):
+            g = engine_uniforms(256, 192, 0.25, render_scale=falsy)
+            self.assertEqual(g['renderScale'], 1.0, msg=repr(falsy))
+        self.assertEqual(engine_uniforms(256, 192, 0.25, render_scale=0.5)['renderScale'], 0.5)
+
     def test_names_register_the_reciprocals_as_engine_supplied(self):
         from noisemaker.runtime.engine_uniforms import ENGINE_UNIFORM_NAMES
         self.assertIn('aspectInv', ENGINE_UNIFORM_NAMES)

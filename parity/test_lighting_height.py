@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
 
-from noisemaker.compiler.dsl_compiler import compile_graph  # noqa: E402
+from noisemaker.compiler.dsl_compiler import CompileError, compile_graph  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 
 
@@ -101,6 +101,31 @@ class LightingHeightTests(unittest.TestCase):
         self.assertEqual(steps[0]['inputs']['heightMap'], 'global_o1')
         self.assertEqual(steps[1]['inputs']['heightMap'], steps[1]['inputs']['inputTex'])
         self.assertNotEqual(steps[1]['inputs']['heightMap'], 'global_o1')
+
+    def test_alias_and_canonical_together_keep_the_canonical_source(self):
+        # Declaration order must not matter: the canonical `heightTex` wins over
+        # the `heightMap` alias in either spelling order, so a stray alias cannot
+        # silently retarget the height sampler.
+        for kwargs in ('heightTex: read(o1), heightMap: read(o2)',
+                       'heightMap: read(o2), heightTex: read(o1)'):
+            lit, _ = self._lighting_pass(self._compile(kwargs))
+            self.assertEqual(lit['inputs']['heightMap'], 'global_o1', kwargs)
+
+    def test_unknown_height_effect_reports_the_argument_location(self):
+        # A bad heightTex effect is a compile error located on the offending
+        # call inside the lighting argument list, not on the lighting step.
+        src = ('search synth, filter\n'
+               'noise().lighting(heightTex: nosuch()).write(o0)\n'
+               'render(o0)\n')
+        lines = src.splitlines()
+        with self.assertRaises(CompileError) as caught:
+            compile_graph(src, self.registry)
+        diagnostics = caught.exception.diagnostics
+        self.assertEqual([d['code'] for d in diagnostics], ['S001'])
+        diag = diagnostics[0]
+        self.assertEqual((diag['line'], diag['column']), (2, 29))
+        self.assertEqual(diag['identifier'], 'nosuch')
+        self.assertEqual(lines[diag['line'] - 1][diag['column'] - 1:][:6], 'nosuch')
 
     def test_lighting_pass_declares_height_map_from_height_tex_global(self):
         effect = self.registry.get_effect('filter.lighting')
