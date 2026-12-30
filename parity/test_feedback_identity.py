@@ -79,6 +79,47 @@ class FeedbackIdentityTests(unittest.TestCase):
             self.assertEqual(writers[0]['outputs'], {'fragColor': source})
         self.assertNotEqual(chained[0]['inputs']['selfTex'], chained[1]['inputs']['selfTex'])
 
+    def test_reuse_across_different_ops_is_reported(self):
+        """S010 does not depend on the effect: a blur may not take a feedback's _id."""
+        src = (SEARCH + 'noise().feedback(_id: "hero").write(o1)\n'
+               'noise().blur(_id: "hero").write(o2)\n')
+        diagnostics = validate(parse(lex(src), self.registry), self.registry)['diagnostics']
+        self.assertEqual([d['code'] for d in diagnostics], ['S010'])
+
+    def test_duplicate_diagnostic_points_at_each_later_occurrence(self):
+        """Every occurrence after the first is flagged, located on its own `_id: "..."`.
+
+        The reported column is the opening quote of the label, so a fix can be applied
+        without re-parsing the chain; the first (owning) element is never flagged.
+        """
+        src = (SEARCH + 'noise().feedback(_id: "h").write(o1)\n'
+               'noise().feedback(_id: "h").write(o2)\n'
+               'noise().feedback(_id: "h").write(o3)\n')
+        diagnostics = validate(parse(lex(src), self.registry), self.registry)['diagnostics']
+        located = [(d['code'], d['line'], d['identifier']) for d in diagnostics]
+        self.assertEqual(located, [('S010', 3, 'h'), ('S010', 4, 'h')])
+        lines = src.splitlines()
+        for d in diagnostics:
+            self.assertEqual(lines[d['line'] - 1][d['column'] - 1:d['column'] + 2],
+                             '"h"', d)
+
+    def test_gated_duplicate_is_not_reported_and_keeps_the_id(self):
+        """`maybe(0)` drops a step before identity is claimed, so no S010 is raised.
+
+        Only the surviving chain names `hero`, and it still owns the shared history
+        surface: the gated occurrence must not pre-claim the key.
+        """
+        body = ('noise().maybe(0){.feedback(_id: "hero")}'
+                '.feedback(_id: "hero").write(o0)\n')
+        src = SEARCH + body
+        diagnostics = validate(parse(lex(src), self.registry), self.registry)['diagnostics']
+        self.assertNotIn('S010', [d['code'] for d in diagnostics])
+        graph = self.compile(body)
+        self.assertEqual(list(graph['elementKeys']), ['hero'])
+        self.assertEqual(graph['elementKeys']['hero']['key'], 'id_hero@filter.feedback')
+        self.assertEqual(sorted(t for t in graph['textures'] if '__selfTex' in t),
+                         ['id_hero@filter.feedback__selfTex'])
+
 
 if __name__ == '__main__':
     unittest.main()

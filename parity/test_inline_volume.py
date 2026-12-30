@@ -64,6 +64,54 @@ class InlineVolumeReplacementTests(unittest.TestCase):
         self.assertEqual(self.graph['renderSurface'], 'o0')
         self.assertNotIn(VOLUME_CACHE, self.blit['inputs'].values())
 
+    def test_starter_allocates_no_volume_of_its_own(self):
+        """The replacing op emits no 3D lane of its own.
+
+        Only the upstream noise3d may own volumeCache/geoBuffer; the starter's outputs are
+        2D only, so "replaces the producer" is not silently re-created downstream.
+        """
+        self.assertEqual(list(self.solid['outputs']), ['color'])
+        self.assertNotIn('geoOut', self.solid['outputs'])
+        self.assertFalse([t for t in self.solid['outputs'].values()
+                          if t.endswith('_volumeCache') or t.endswith('_geoBuffer')])
+        for name in (VOLUME_CACHE, VOLUME_GEO):
+            self.assertIn(name, self.graph['textures'])
+        owned = {p['nodeId'] for p in self.graph['passes']
+                 if VOLUME_CACHE in (p['outputs'] or {}).values()}
+        self.assertEqual(owned, {'node_0'})
+
+    def test_render3d_after_starter_does_not_reuse_the_stale_volume(self):
+        """A later render3d falls back to `inputTex3d`, never the superseded volumeCache.
+
+        The starter clears the 3D cursor, so the render samples the global lane instead of
+        silently rendering the upstream noise3d volume; its own resolution is re-derived.
+        """
+        graph = compile_graph(
+            'search synth, synth3d, render\n'
+            'noise3d(volumeSize: x16).solid(color: #00ff00).render3d().write(o0)\n'
+            'render(o0)\n', EffectRegistry.load_from_directory())
+        render3d = [p for p in graph['passes'] if p.get('func') == 'render3d']
+        self.assertEqual(len(render3d), 1)
+        self.assertEqual(render3d[0]['inputs'], {'volumeCache': 'inputTex3d'})
+        self.assertIsNot(render3d[0].get('inheritsVolumeSize'), True)
+        self.assertNotIn('node_0_volumeCache', render3d[0]['inputs'].values())
+
+    def test_second_3d_producer_reclaims_the_cursor(self):
+        """The cleared 3D cursor is not permanent: a new noise3d re-establishes its volume.
+
+        render3d binds the second producer's cache and inherits its resolution, so the
+        starter reset cannot leak past the next volume producer.
+        """
+        graph = compile_graph(
+            'search synth, synth3d, render\n'
+            'noise3d(volumeSize: x16).solid().noise3d(volumeSize: x32).render3d().write(o0)\n'
+            'render(o0)\n', EffectRegistry.load_from_directory())
+        render3d = [p for p in graph['passes'] if p.get('func') == 'render3d']
+        self.assertEqual(len(render3d), 1)
+        self.assertEqual(render3d[0]['inputs'], {'volumeCache': 'node_2_volumeCache'})
+        self.assertEqual(render3d[0]['uniforms'].get('volumeSize'), 32)
+        self.assertIs(render3d[0].get('inheritsVolumeSize'), True)
+
 
 if __name__ == '__main__':
     unittest.main()
