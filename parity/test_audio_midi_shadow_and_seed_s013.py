@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'td'))
 
 from noisemaker.compiler.dsl_compiler import CompileError, compile_graph  # noqa: E402
 from noisemaker.compiler.lang import enums  # noqa: E402
+from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E402
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
@@ -203,6 +204,234 @@ class SeedRandomS013Tests(unittest.TestCase):
         body = ('noise().invert(_seed: randInt(1, 5))'
                 '.invert(_seed: rand()).write(o0)')
         self.assertEqual(['S013', 'S013'], _codes(body))
+
+    def test_seed_bounds_are_inclusive(self):
+        for value in ('0', '4294967295', '0.0', '4096.0'):
+            with self.subTest(value=value):
+                body = 'noise(_seed: %s).write(o0)' % value
+                self.assertEqual([], _codes(body))
+                self.assertTrue(compile_graph(_source(body), REGISTRY)['passes'])
+
+    def test_seed_past_the_upper_bound_is_S012_at_every_site(self):
+        for body in ('noise(_seed: 4294967296).write(o0)',
+                     'noise(_seed: 4294967295).invert(_seed: 4294967296).write(o0)',
+                     'noise().maybe(1){.blur(_seed: 4294967296)}.write(o0)',
+                     'part p {.invert(_seed: 4294967296)}\nnoise().use(p).write(o0)',
+                     'part p {.invert()}\nnoise().use(p, _seed: 4294967296).write(o0)'):
+            with self.subTest(body=body):
+                self.assertIn('S012', _codes(body))
+                with self.assertRaises(CompileError):
+                    compile_graph(_source(body), REGISTRY)
+
+    def test_seed_boundary_spellings_agree(self):
+        # The same in-range double spelled three ways must reach the same seed; folding
+        # at parse time is what keeps `0`, `-0` and `1 - 1` together.
+        for group in (('0', '-0', '0.0', '1 - 1'),
+                      ('4294967295', '4.294967295e9'),
+                      ('2147483648', '2.147483648e9')):
+            with self.subTest(group=group):
+                seeds = []
+                for value in group:
+                    body = 'noise(_seed: %s).write(o0)' % value
+                    self.assertEqual([], _codes(body), body)
+                    seeds.append(compile_graph(_source(body), REGISTRY)
+                                 ['passes'][0]['uniforms'].get('seed'))
+                self.assertEqual(1, len(set(seeds)), 'seed diverged across %r' % (group,))
+
+    def test_seed_hex_literal_is_rejected_by_the_lexer(self):
+        # `0xFF` is a colour literal, not a number, so the seed slot sees P002.
+        with self.assertRaises(DslSyntaxError) as caught:
+            parse(lex(_source('noise(_seed: 0xFF).write(o0)')), REGISTRY)
+        self.assertEqual('P002', caught.exception.diagnostic['code'])
+
+    def test_whole_number_spellings_survive_the_member_range_check(self):
+        # A whole number written as a float or in exponent form must pass the same
+        # range check as its plain spelling: each spelling of one value has to reach
+        # the same slot value, not merely avoid a diagnostic.
+        for group in (('1', '1.0', '1e0', '0.1e1'),
+                      ('16', '16.0', '1.6e1'),
+                      ('32', '32.0', '3.2e1')):
+            with self.subTest(group=group):
+                values = []
+                for value in group:
+                    diags, alpha, _ = _uniform(
+                        'solid(alpha: audio(band: raw, channel: %s)).write(o0)' % value,
+                        'channel')
+                    self.assertEqual([], diags, value)
+                    self.assertFalse(alpha.get('_invalid', False), value)
+                    values.append(float(alpha['channel']))
+                self.assertEqual(1, len(set(values)), 'channel diverged across %r' % (group,))
+        for value, expected in (('4.0', 'raw'), ('0e0', 'low')):
+            with self.subTest(value=value):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: audio(band: %s)).write(o0)' % value, 'band')
+                self.assertEqual([], diags)
+                self.assertEqual(float(STD['audioBand'][expected]['value']),
+                                 float(alpha['band']))
+
+    def test_non_member_let_is_S002_even_when_the_value_looks_like_a_member_number(self):
+        # A let that is out of range must still be diagnosed; a same-name member wins.
+        for body in ('let m = 11\nsolid(alpha: midi(1, mode: m)).write(o0)',
+                     'let note = 9\nsolid(alpha: audio(note)).write(o0)'):
+            with self.subTest(body=body):
+                self.assertEqual(['S002'], _codes(body))
+
+    def test_in_range_let_loses_to_a_same_named_member(self):
+        # `let low = 2` is itself a valid band number, yet the member still wins,
+        # so a passing test cannot be explained by the let value coinciding.
+        graph, diags = _alpha('let low = 2\nsolid(alpha: audio(low)).write(o0)')
+        self.assertEqual([], diags)
+        self.assertEqual(float(STD['audioBand']['low']['value']),
+                         float(graph['passes'][0]['uniforms']['alpha']['band']))
+
+    def test_in_range_non_member_let_still_supplies_the_slot(self):
+        # A name that is not a member keeps ordinary let substitution, even nested.
+        # `_uniform` locates the solid pass, so a noise pass ahead of it cannot shift the
+        # index the value is read from.
+        for body in ('let level = 2\nsolid(alpha: audio(level)).write(o0)',
+                     'let level = 2\nnoise().maybe(1){.solid(alpha: audio(level))}'
+                     '.write(o0)'):
+            with self.subTest(body=body):
+                diags, _alpha_uniform, band = _uniform(body, 'band')
+                self.assertEqual([], diags)
+                self.assertEqual(2.0, float(band))
+
+    def test_nested_bodies_keep_the_same_shadow_rule(self):
+        # Same rule inside a maybe body and a part body as at the top level.
+        for body, slot, expected in (
+                ('let low = 9\nnoise().maybe(1){.solid(alpha: audio(low))}.write(o0)',
+                 'band', STD['audioBand']['low']['value']),
+                ('let cc = 9\nnoise().maybe(1){.solid(alpha: midi(1, cc))}.write(o0)',
+                 'mode', STD['midiMode']['cc']['value']),
+                ('let velocity = 0\npart p {.solid(alpha: midi(1, velocity))}\n'
+                 'noise().use(p).write(o0)', 'mode', STD['midiMode']['velocity']['value'])):
+            with self.subTest(body=body):
+                diags, alpha, value = _uniform(body, slot)
+                self.assertEqual([], diags)
+                self.assertEqual(float(expected), float(value))
+
+    def test_audio_and_midi_min_max_are_clamped_without_a_diagnostic(self):
+        # min/max are clamp01 slots: a literal outside [0,1] is clamped silently,
+        # so the clamp alone must not raise S002 or mark the descriptor invalid.
+        for body, slot, expected in (
+                ('solid(alpha: audio(band: raw, min: -0.5)).write(o0)', 'min', 0.0),
+                ('solid(alpha: audio(band: raw, max: 2)).write(o0)', 'max', 1.0),
+                ('solid(alpha: midi(1, velocity, min: 2)).write(o0)', 'min', 1.0),
+                ('solid(alpha: midi(1, velocity, max: -1)).write(o0)', 'max', 0.0)):
+            with self.subTest(body=body):
+                diags, alpha, value = _uniform(body, slot)
+                self.assertEqual([], diags)
+                self.assertFalse(alpha.get('_invalid', False))
+                self.assertEqual(expected, float(value))
+
+    def test_nrpn_bounds_and_members_int_checks(self):
+        for value in ('16383', '0.5', 'true'):
+            with self.subTest(nrpn=value):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: midi(1, mode: nrpn, nrpn: %s)).write(o0)' % value,
+                    'nrpn')
+                self.assertEqual(['S002'], diags)
+                self.assertTrue(alpha['_invalid'])
+                self.assertNotIn('nrpn', alpha)
+        for nrpn in ('0', '16382'):
+            with self.subTest(nrpn=nrpn):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: midi(1, mode: nrpn, nrpn: %s)).write(o0)' % nrpn,
+                    'nrpn')
+                self.assertEqual([], diags)
+                self.assertEqual(float(nrpn), float(alpha['nrpn']))
+
+    def test_midi_keyword_only_arguments_stay_keyword_only(self):
+        for body in ('solid(alpha: midi(1, voice: 2)).write(o0)',
+                     'solid(alpha: midi(zone: upper, members: 3, channel: 2)).write(o0)'):
+            with self.subTest(body=body):
+                with self.assertRaises(DslSyntaxError) as caught:
+                    parse(lex(_source(body)), REGISTRY)
+                self.assertEqual('P003', caught.exception.diagnostic['code'])
+
+    def test_non_numeric_seed_is_S012_not_S013(self):
+        for value in ('true', '"4"'):
+            with self.subTest(value=value):
+                codes = _codes('noise(_seed: %s).write(o0)' % value)
+                self.assertIn('S012', codes)
+                self.assertNotIn('S013', codes)
+
+
+class MidiAudioBoundaryTests(unittest.TestCase):
+    def test_audio_band_bounds(self):
+        for value, expected in (('0', 0), ('4', 4), ('4.0', 4)):
+            with self.subTest(value=value):
+                diags, alpha, band = _uniform(
+                    'solid(alpha: audio(band: %s)).write(o0)' % value, 'band')
+                self.assertEqual([], diags)
+                self.assertEqual(float(expected), float(band))
+        for value in ('5', '-1', '0.5'):
+            with self.subTest(value=value):
+                diags, alpha, band = _uniform(
+                    'solid(alpha: audio(band: %s)).write(o0)' % value, 'band')
+                self.assertEqual(['S002'], diags)
+                self.assertTrue(alpha['_invalid'])
+                self.assertIsNone(band)
+
+    def test_midi_channel_bounds(self):
+        for value, expected in (('1', 1), ('16', 16)):
+            with self.subTest(value=value):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: midi(%s, velocity)).write(o0)' % value, 'channel')
+                self.assertEqual([], diags)
+                self.assertEqual(float(expected), float(alpha['channel']))
+        diags, alpha, _ = _uniform(
+            'solid(alpha: midi(17, velocity)).write(o0)', 'channel')
+        self.assertEqual(['S002'], diags)
+        self.assertTrue(alpha['_invalid'])
+        self.assertEqual(1.0, float(alpha['channel']))
+
+    def test_midi_members_and_cc_bounds(self):
+        for members, expected in ((1, 1.0), (15, 15.0)):
+            with self.subTest(members=members):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: midi(zone: upper, members: %d)).write(o0)' % members,
+                    'members')
+                self.assertEqual([], diags)
+                self.assertEqual(expected, float(alpha['members']))
+        for members in ('0', '16'):
+            with self.subTest(members=members):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: midi(zone: upper, members: %s)).write(o0)' % members,
+                    'members')
+                self.assertEqual(['S002'], diags)
+                self.assertTrue(alpha['_invalid'])
+        for cc, code in (('127', 5), ('128', 5), ('31', 6), ('32', 6)):
+            with self.subTest(cc=cc, code=code):
+                mode_name = 'cc' if code == 5 else 'cc14'
+                body = 'solid(alpha: midi(1, mode: %s, cc: %s)).write(o0)' % (mode_name, cc)
+                diags, alpha, _ = _uniform(body, 'cc')
+                self.assertEqual(float(code), float(alpha['mode']))
+                if int(cc) == 127 or int(cc) == 31:
+                    self.assertEqual([], diags)
+                    self.assertEqual(float(cc), float(alpha['cc']))
+                else:
+                    self.assertEqual(['S002'], diags)
+                    self.assertTrue(alpha['_invalid'])
+
+    def test_audio_channel_bounds(self):
+        for channel in ('1', '32'):
+            with self.subTest(channel=channel):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: audio(band: raw, channel: %s)).write(o0)' % channel,
+                    'channel')
+                self.assertEqual([], diags)
+                self.assertEqual(float(channel), float(alpha['channel']))
+        for channel in ('0', '33'):
+            with self.subTest(channel=channel):
+                diags, alpha, _ = _uniform(
+                    'solid(alpha: audio(band: raw, channel: %s)).write(o0)' % channel,
+                    'channel')
+                self.assertEqual(['S002'], diags)
+                self.assertTrue(alpha['_invalid'])
+                self.assertNotIn('channel', alpha)
+                self.assertEqual(STD['audioBand']['raw']['value'], float(alpha['band']),
+                                 'a rejected channel also dropped the valid band')
 
 
 if __name__ == '__main__':
