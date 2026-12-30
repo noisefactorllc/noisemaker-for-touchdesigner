@@ -72,6 +72,52 @@ class InlineVolumePassthroughTests(unittest.TestCase):
         self.assertNotIn(VOLUME_CACHE, render['inputs'].values())
         self.assertEqual(render['uniforms']['volumeSize'], 64)
 
+    def test_blank_or_none_output_tex3d_names_no_volume(self):
+        # Neither names a volume, so both behave like a starter with no 3D output at all:
+        # no `${nodeId}_none` texture is minted and no pass ever samples one.
+        for declared in ('none', '   ', ''):
+            definition = dict(self.reg.get_effect('solid').raw)
+            definition['outputTex3d'] = declared
+            reg = EffectRegistry.load_from_directory()
+            reg.register(definition)
+            graph = compile_graph(SOLID_SOURCE, reg)
+            render = self._only(graph, 'render3d')
+            self.assertEqual(INPUT_TEX3D, render['inputs']['volumeCache'], declared)
+            self.assertEqual(64, render['uniforms']['volumeSize'], declared)
+            # inputTex3d is the external sampler, so nothing is minted for solid: no
+            # `node_1_none`/`node_1_` volume ever appears in the texture table.
+            self.assertEqual(['node_1_out'], [n for n in graph['textures']
+                                              if n.startswith('node_1_')])
+
+    def test_passthrough_volume_survives_a_following_3d_filter(self):
+        # The reuse is registered as this node's _out3d, so a downstream 3D filter that
+        # declares outputTex3d: volumeCache keeps sampling the producer's 16-cell volume.
+        source = (
+            'search synth, synth3d, filter3d, render\n'
+            'noise3d(volumeSize: x16).solid().palette3d().render3d().write(o0)\n'
+            'render(o0)\n'
+        )
+        graph = compile_graph(source, self.reg)
+        palette = self._only(graph, 'palette3d')
+        self.assertEqual(VOLUME_CACHE, palette['inputs']['inputTex3d'])
+        render = self._only(graph, 'render3d')
+        self.assertEqual(16, render['uniforms']['volumeSize'])
+        self.assertNotIn(INPUT_TEX3D, render['inputs'].values())
+
+    def test_passthrough_only_reaches_the_chain_it_is_inline_in(self):
+        # A starter at the head of its own chain has no upstream to reuse, so it clears
+        # the 3D cursor exactly as the control does: the overlay must not leak across chains.
+        source = (
+            'search synth, synth3d, render\n'
+            'noise3d(volumeSize: x16).write(o0)\n'
+            'solid().render3d().write(o1)\n'
+            'render(o1)\n'
+        )
+        graph = compile_graph(source, self.reg)
+        render = self._only(graph, 'render3d')
+        self.assertEqual(INPUT_TEX3D, render['inputs']['volumeCache'])
+        self.assertEqual(64, render['uniforms']['volumeSize'])
+
     def test_passthrough_and_control_differ(self):
         passthrough = self._only(self.passthrough_graph, 'render3d')
         control = self._only(self.control_graph, 'render3d')

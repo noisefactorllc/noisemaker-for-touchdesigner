@@ -793,6 +793,12 @@ class _Expander:
             if isinstance(geo_decl, str) and (not geo_decl.strip() or geo_decl.strip() == "none"):
                 geo_decl = None
 
+            # Same for a blank or 'none' outputTex3d: it names no volume, so the starter must not
+            # mint an `${nodeId}_none` texture that no pass ever produces.
+            tex3d_decl = effect_def.output_tex3d
+            if isinstance(tex3d_decl, str) and (not tex3d_decl.strip() or tex3d_decl.strip() == "none"):
+                tex3d_decl = None
+
             # 2.x inline starter with no geometry of its own (no bound geometry input, no
             # outputGeo) leaves the upstream geo cursor stale; clear it so later ops resolve
             # 'inputGeo' to their default sampler. 2D/3D cursors stay untouched.
@@ -808,7 +814,7 @@ class _Expander:
             # before the cursor update so a following render3d() reads its own volume. Volume
             # producers (bound lane or outputTex3d) are preserved. Geometry has its own fix above.
             if (not self._legacy_1x and step.get('inlineStarter')
-                    and effect_def.output_tex3d is None
+                    and tex3d_decl is None
                     and (node_id + "_out3d") not in self._texture_map
                     and not bound_3d):
                 self._current_input_3d = None
@@ -854,8 +860,8 @@ class _Expander:
             self._current_input_xyz = self._apply_agent_passthrough(effect_def.output_xyz, node_id + "_outXyz", state_id, chain_scope_id, "inputXyz", self._current_input_xyz)
             self._current_input_vel = self._apply_agent_passthrough(effect_def.output_vel, node_id + "_outVel", state_id, chain_scope_id, "inputVel", self._current_input_vel)
             self._current_input_rgba = self._apply_agent_passthrough(effect_def.output_rgba, node_id + "_outRgba", state_id, chain_scope_id, "inputRgba", self._current_input_rgba)
-            if effect_def.output_tex3d is not None and (node_id + "_out3d") not in self._texture_map:
-                internal_tex = effect_def.output_tex3d
+            if tex3d_decl is not None and (node_id + "_out3d") not in self._texture_map:
+                internal_tex = tex3d_decl
                 if internal_tex == "inputTex3d":
                     if self._current_input_3d is not None:
                         self._texture_map[node_id + "_out3d"] = self._current_input_3d

@@ -17,6 +17,8 @@ kit read, and the life and draw passes bind the state that emitter owns.
 
 CPU only: nothing here builds a TouchDesigner network or imports a GPU backend.
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -205,8 +207,48 @@ class KitProgramTests(unittest.TestCase):
         with self.assertRaises(DslSyntaxError) as caught:
             compile_graph(source, self.registry)
         self.assertEqual('P014', caught.exception.diagnostic['code'])
+        # The rejection points at the offending line/column, not the top of the file:
+        # `shaders 99` is line 2, and col 9 is the version token.
+        self.assertEqual({'line': 2, 'column': 9},
+                         caught.exception.diagnostic['location'])
+        self.assertEqual('parser', caught.exception.diagnostic['stage'])
         # No graph, so nothing was allocated for a renderer to execute.
         self.assertNotIsInstance(caught.exception, CompileError)
+
+    def test_loader_reports_a_missing_program_with_the_kit_root(self):
+        # A .toe saved outside the unzipped export leaves no program.dsl beside it; the
+        # loader must name the path it looked for instead of raising FileNotFoundError.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(RuntimeError) as caught:
+                self.read_program(root)
+            self.assertIn(str(root / 'program.dsl'), str(caught.exception))
+            self.assertNotIsInstance(caught.exception, FileNotFoundError)
+
+    def test_loader_warns_but_returns_a_program_without_a_search_directive(self):
+        # The warning is advisory: read_program still returns the text verbatim, and a
+        # leading comment line does not count as the first meaningful line.
+        text = '# hand-edited\n\nnoise().write(o0)\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'program.dsl').write_text(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                source = self.read_program(root)
+        self.assertEqual(text, source)
+        self.assertIn('does not start with a `search`', out.getvalue())
+        self.assertIn('program.dsl', out.getvalue())
+
+    def test_loader_stays_silent_for_a_search_first_program(self):
+        text = '# comment\n' + PROGRAM
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'program.dsl').write_text(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                source = self.read_program(root)
+        self.assertEqual(text, source)
+        self.assertEqual('', out.getvalue())
 
 
 if __name__ == '__main__':
