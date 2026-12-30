@@ -144,18 +144,22 @@ def lex(src):
 
     # Only scan source coordinates on failure. Successful tokens and legacy
     # error messages retain their existing position bookkeeping.
-    def fail(code, message, start, end):
-        error_line = 1
-        column = 1
-        prefix = src[:start]
+    def pos_at(k):
+        """1-based line/col of offset k, in UTF-16 units, ignoring a leading BOM."""
+        ln, cl = 1, 1
+        prefix = src[:k]
         if prefix.startswith('\ufeff'):
             prefix = prefix[1:]
         for ch_ in prefix:
             if ch_ == '\n':
-                error_line += 1
-                column = 1
+                ln += 1
+                cl = 1
             else:
-                column += 2 if ord(ch_) > 0xFFFF else 1
+                cl += 2 if ord(ch_) > 0xFFFF else 1
+        return ln, cl
+
+    def fail(code, message, start, end):
+        error_line, column = pos_at(start)
         start_u16 = len(src[:start].encode("utf-16-le")) // 2
         end_u16 = len(src[:end].encode("utf-16-le")) // 2
         diag = {
@@ -333,11 +337,21 @@ def lex(src):
                     # Quoted strings are body text: a ',' / ')' inside them is not a
                     # terminator and escapes keep the quote from closing early.
                     if c == '"' or c == "'":
+                        # Same break rules as rule 16: a backslash keeps the
+                        # literal open, and `\` + CRLF is one break (3 chars),
+                        # while a bare LF or CR before the quote is L002.
                         k = j + 1
-                        while k < n and src[k] != c and src[k] != '\n':
-                            k += 2 if src[k] == '\\' else 1
+                        while k < n and src[k] != c and src[k] != '\n' and src[k] != '\r':
+                            if src[k] == '\\':
+                                k += 3 if at(k + 1) == '\r' and at(k + 2) == '\n' else 2
+                            else:
+                                k += 1
                         if k >= n or src[k] != c:
-                            fail('L002', f"Unterminated string literal at line {start_line} col {start_col}", j, k)
+                            # Name the opening quote, not the arrow head: the body
+                            # may have crossed lines since `start_line`/`start_col`,
+                            # and rule 16 always reports the quote's own position.
+                            q_line, q_col = pos_at(j)
+                            fail('L002', f"Unterminated string literal at line {q_line} col {q_col}", j, k)
                         j = k + 1
                         continue
                     # Block comments are body text too.
@@ -369,7 +383,15 @@ def lex(src):
                 if not expr:
                     fail('L001', f"Empty arrow function body at line {start_line} col {start_col}", i, j)
                 tokens.append(Token(T.FUNC, expr, start_line, start_col))
-                col += len(src[i:j].encode("utf-16-le")) // 2
+                # The blanked-out run can span lines (a nested group or comment).
+                # Positions after it resume on the last line, so `line` and `col`
+                # follow the same convention as the top-level loop.
+                blanked = src[i:j]
+                if '\n' in blanked:
+                    line += blanked.count('\n')
+                    col = len(blanked.rsplit('\n', 1)[-1].encode("utf-16-le")) // 2 + 1
+                else:
+                    col += len(blanked.encode("utf-16-le")) // 2
                 i = j
                 continue
             # else fall through: '(' handled by single-char punctuation below

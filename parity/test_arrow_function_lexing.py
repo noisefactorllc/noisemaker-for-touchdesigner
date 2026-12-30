@@ -8,14 +8,16 @@ lexer.js lines 27-131 / 346-376), ported at
   `()` [ws] `=>` [ws] then the body is scanned with a delimiter stack over
   `(` and `[`. A `)`/`]` with an empty stack closes the enclosing group and
   ends the body; at stack depth 0 `,` `;` `\\n` and `}` also terminate. The
-  body is trimmed, emitted as one FUNC, `col += j-i`.
+  body is trimmed, emitted as one FUNC, `col += j-i` (the port advances
+  `line`/`col` across the run instead; see the position note below).
 
 The body scan also opens quoted strings and `/* */` comments, so either one
 shelters its own `,`/`)`. An unterminated string is L002, an unterminated
 comment L003, and a mismatched or unclosed delimiter L001.
 
-Locked down here (each expectation read off the port; the reference scan is
-character-for-character the same, so there is no divergence to report):
+Locked down here (each expectation read off the port; the body scan matches the
+reference for the token stream, and the one position divergence is recorded
+below):
 
   1. Nested `(`/`[` groups stay one body. `() => [1, 2][0]` is a single FUNC
      and the enclosing group's `)` is the token after it; only a `,` at stack
@@ -33,6 +35,20 @@ character-for-character the same, so there is no divergence to report):
 
 These are exact token streams, so dropping `}` or `\\n` from the terminator set
 (or dropping `,` from it) fails the suite.
+
+Positions after a body that spans lines: the reference advances only `col +=
+j-i` at rule 12, so it would keep every following token on the body's first
+line. The port advances `line`/`col` across the consumed head+body run instead
+(same convention as rule 16 and §1.2). This is a recorded divergence, not a
+parity invariant: reference/01-dsl-frontend.md §1.4 rule 12 carries the
+"additive, this port" note. No corpus or program file contains a multi-line
+arrow body. The quoted-string rules inside the body are rule 16's, so `\\` + LF
+and `\\` + CRLF are escaped breaks and a bare LF/CR before the close is L002;
+rule 15 triple-quoted strings are not special-cased inside a body.
+
+A body string that never closes is L002 at that quote (rule 16's position), and
+the message names the quote's own line/col so it agrees with `location` and
+`span` even when the body already crossed a line.
 """
 
 import sys
@@ -238,6 +254,139 @@ class MalformedBodyTests(unittest.TestCase):
         self.assertEqual(funcs('(() => a); (() => b)'),
                          [('a', 1, 2), ('b', 1, 13)])
         self.assertEqual(toks('(() => a, b)')[2], ('COMMA', ',', 1, 9))
+
+
+class BodyLineBreakTests(unittest.TestCase):
+    """Bodies that span lines keep the same break rules as top-level strings."""
+
+    def test_escaped_line_break_keeps_the_body_string_open(self):
+        # `\` + LF and `\` + CRLF are escaped breaks, exactly as rule 16 has
+        # them at top level, so the quote after them does not open a new string.
+        for eol in ['\n', '\r\n']:
+            src = "(() => 'a\\" + eol + "b')"
+            self.assertEqual(funcs(src), [("'a\\" + eol + "b'", 1, 2)])
+            self.assertEqual(after(src)[:1], [('RPAREN', ')', 2, 3)])
+
+    def test_bare_carriage_return_in_the_body_string_is_l002(self):
+        # A bare CR is a line break with no escaping backslash: L002 at the quote.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex("(() => 'a\rb')")
+        self.assertEqual('L002', ctx.exception.diagnostic['code'])
+        self.assertEqual((1, 8), (ctx.exception.line, ctx.exception.col))
+
+    def test_positions_after_a_multiline_group_resume_on_the_last_line(self):
+        src = '(() => f(a,\n b))\nrender'
+        self.assertEqual(funcs(src), [('f(a,\n b)', 1, 2)])
+        self.assertEqual(after(src), [('RPAREN', ')', 2, 4),
+                                      ('RENDER', 'render', 3, 1),
+                                      ('EOF', '', 3, 7)])
+
+    def test_positions_after_a_multiline_comment_are_on_the_last_line(self):
+        # The diagnostic for the next line must not be reported on line 1.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => a /*\n, ) */ b)\n@')
+        self.assertEqual((3, 1), (ctx.exception.line, ctx.exception.col))
+        self.assertIn("Unexpected character '@' at line 3 col 1",
+                      str(ctx.exception))
+
+    def test_multiline_crlf_body_resumes_on_its_last_line(self):
+        # CRLF is one break here (rule 16), so the body's own `\r\n` costs one
+        # line, not two, and the CRLF after the body starts the next line.
+        src = '(() => f(a,\r\n b))\r\nrender'
+        self.assertEqual(after(src), [('RPAREN', ')', 2, 4),
+                                      ('RENDER', 'render', 3, 1),
+                                      ('EOF', '', 3, 7)])
+
+    def test_adjacent_multiline_bodies_keep_independent_positions(self):
+        # The second FUNC starts on the line the first one ended on, so the
+        # per-body advance has to carry across statements, not just to EOF.
+        src = '(() => f(a,\n b); (() => g(c,\n d)))'
+        self.assertEqual(funcs(src), [('f(a,\n b)', 1, 2), ('g(c,\n d)', 2, 7)])
+        # `;` follows the first body on its last line; the group's `)` follows
+        # the second body on the third line.
+        self.assertEqual(after(src), [('SEMICOLON', ';', 2, 4),
+                                      ('LPAREN', '(', 2, 6),
+                                      ('FUNC', 'g(c,\n d)', 2, 7),
+                                      ('RPAREN', ')', 3, 4),
+                                      ('RPAREN', ')', 3, 5),
+                                      ('EOF', '', 3, 6)])
+
+    def test_widened_body_columns_count_utf16_units(self):
+        # The last body line holds one astral char (2 UTF-16 units, rule §1.2),
+        # so the `)` that follows is at col 7, not col 6.
+        src = '(() => f(a,\n "\U0001F600"))x'
+        self.assertEqual(after(src), [('RPAREN', ')', 2, 7),
+                                      ('IDENT', 'x', 2, 8),
+                                      ('EOF', '', 2, 9)])
+
+    def test_cr_inside_a_group_does_not_start_a_line(self):
+        # `\r` is whitespace (rule 1): a CR-only break inside a body group is
+        # body text that costs one column and no line.
+        src = '(() => f(a,\rb))x'
+        self.assertEqual(funcs(src), [('f(a,\rb)', 1, 2)])
+        self.assertEqual(after(src), [('RPAREN', ')', 1, 15),
+                                      ('IDENT', 'x', 1, 16),
+                                      ('EOF', '', 1, 17)])
+
+    def test_body_string_message_names_the_quote_not_the_arrow_head(self):
+        # Rule 16 reports the opening quote's own position; a body that already
+        # crossed a line must not name the arrow head (1,2) in the message while
+        # `location` names the quote (2,2) — message and location must agree.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => f(a,\n "b)')
+        diag = ctx.exception.diagnostic
+        self.assertEqual('L002', diag['code'])
+        self.assertEqual({'line': 2, 'column': 2}, diag['location'])
+        self.assertEqual('Unterminated string literal at line 2 col 2',
+                         diag['message'])
+        self.assertEqual({'start': 13, 'end': 16}, diag['span'])
+
+    def test_single_line_body_string_message_matches_its_location(self):
+        # Same rule with nothing between head and quote: the quote's column.
+        with self.assertRaises(DslSyntaxError) as ctx:
+            lex('(() => "b)')
+        diag = ctx.exception.diagnostic
+        self.assertEqual({'line': 1, 'column': 8}, diag['location'])
+        self.assertEqual('Unterminated string literal at line 1 col 8',
+                         diag['message'])
+
+    def test_multiline_func_start_position_is_the_head(self):
+        # Decoration before the head must not be folded into its position: the
+        # FUNC starts at the `(` of `()`, on the head's own line and column.
+        src = 'x\n  (() => f(a,\r\n b))'
+        self.assertEqual(funcs(src), [('f(a,\r\n b)', 2, 4)])
+        self.assertEqual(after(src), [('RPAREN', ')', 3, 4),
+                                      ('EOF', '', 3, 5)])
+
+    def test_bom_before_a_multiline_body_string_keeps_message_and_location(self):
+        # fail() drops a leading BOM from its own coordinate scan; the message
+        # text must agree with it, so both name the quote at col 8, not col 9.
+        for src, want in [('\ufeff(() => "b)', (1, 8)),
+                          ('\ufeff(() => f(a,\n "b)', (2, 2))]:
+            with self.assertRaises(DslSyntaxError) as ctx:
+                lex(src)
+            diag = ctx.exception.diagnostic
+            self.assertEqual(want, (diag['location']['line'],
+                                    diag['location']['column']))
+            self.assertEqual('Unterminated string literal at line %d col %d'
+                             % want, diag['message'])
+
+    def test_crlf_block_comment_costs_one_line_inside_the_body(self):
+        # CRLF is one break in a body comment too, so the following token is on
+        # line 2; counting the CR as a second break would push it to line 3.
+        src = '(() => a /*\r\n, ) */ b)x'
+        self.assertEqual(funcs(src), [('a /*\r\n, ) */ b', 1, 2)])
+        self.assertEqual(after(src), [('RPAREN', ')', 2, 9),
+                                      ('IDENT', 'x', 2, 10),
+                                      ('EOF', '', 2, 11)])
+
+    def test_indented_arrow_keeps_its_column_and_reports_the_body_end(self):
+        # Two leading spaces shift the head; the body starts after `=> ` and the
+        # token after the body lands on the last body line.
+        src = '  (() => f(a,\n b))'
+        self.assertEqual(funcs(src), [('f(a,\n b)', 1, 4)])
+        self.assertEqual(after(src), [('RPAREN', ')', 2, 4),
+                                      ('EOF', '', 2, 5)])
 
 
 if __name__ == '__main__':
