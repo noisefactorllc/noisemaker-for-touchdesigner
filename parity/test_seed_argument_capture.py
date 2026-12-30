@@ -92,6 +92,28 @@ class SeedArgumentCaptureTest(unittest.TestCase):
         self.assertEqual(96, by_id['node_1']['uniforms']['seed'])
         self.assertEqual(22, by_id['node_0']['uniforms']['seed'])
 
+    def test_two_later_lets_leave_the_captured_texture_alone(self):
+        # A second rebinding block must not move the saved edge either: the
+        # blend still reads the 96-noise, and the last `let a` adds no pass.
+        graph = _graph(HEAD + (
+            'let a = noise()\n'
+            'let c = blendMode(blendTex: a())\n'
+            'let a = noise()\n'
+            'let a = perlin()\n'
+            'noise().c().write(o0)\n'
+            'render(o0)\n'
+        ))
+        blend = _row(graph, 'blendMode')
+        by_id = {p['nodeId']: p for p in graph['passes']}
+        self.assertEqual('node_1_out', blend['inputs']['tex'])
+        self.assertEqual('node_0_out', blend['inputs']['inputTex'])
+        self.assertEqual((2, 61), (by_id['node_0']['uniforms']['octaves'],
+                                   by_id['node_0']['uniforms']['seed']))
+        self.assertEqual((2, 96), (by_id['node_1']['uniforms']['octaves'],
+                                   by_id['node_1']['uniforms']['seed']))
+        self.assertEqual([p['func'] for p in graph['passes']],
+                         ['noise', 'noise', 'blendMode', 'blit'])
+
     def test_third_let_compiles_to_the_graph_without_it(self):
         self.assertEqual(_seeds(_graph(UNSHADOWED))[:2], [22, 96])
         self.assertEqual(_seeds(_graph(SHADOWED))[:2], _seeds(_graph(UNSHADOWED))[:2])

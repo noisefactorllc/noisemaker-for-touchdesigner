@@ -116,6 +116,46 @@ class SavedTextureOptionTests(unittest.TestCase):
         self.assertEqual(blend['uniforms']['seed'], baseline_blend['uniforms']['seed'])
         self.assertEqual([p['func'] for p in rebound_passes], [p['func'] for p in self.passes])
 
+    def test_a_later_draw_of_the_saved_blend_reuses_the_same_edge(self):
+        # The same saved `a` drawn twice keeps one producer edge per draw: each
+        # blend copies the 3/83 noise into its own pass, and neither draw's
+        # blend reads a stale or its own output.
+        source = (
+            'let c = noise(octaves: 3)\n'
+            'let a = blendMode(blendTex: c())\n'
+            'solid().a().write(o0)\n'
+            'noise().a().write(o1)\n'
+            'render(o0)\n'
+        )
+        graph = compile_graph(HEAD + source, self.registry)
+        blends = [p for p in graph['passes'] if p['func'] == 'blendMode']
+        self.assertEqual(2, len(blends))
+        saved = [p for p in graph['passes']
+                 if p['func'] == 'noise' and p['uniforms']['seed'] == 83]
+        self.assertEqual(2, len(saved))
+        for blend in blends:
+            edge = blend['inputs']['tex']
+            producer = next(p for p in saved if p['nodeId'] + OUT == edge)
+            self.assertEqual((producer['uniforms']['octaves'],
+                              producer['uniforms']['seed']), (3, 83))
+            self.assertNotEqual(blend['inputs']['inputTex'], edge)
+            self.assertNotIn(blend['nodeId'] + OUT, blend['inputs'].values())
+        self.assertEqual((3, 83),
+                         (blends[0]['uniforms']['octaves'], blends[0]['uniforms']['seed']))
+
+    def test_a_non_effect_let_does_not_clear_the_saved_binding(self):
+        # Rebinding `c` to a number is not a texture, so the saved argument
+        # still names the 3/83 noise declared before the blend.
+        blend, inner = self.producer(
+            'let c = noise(octaves: 3)\n'
+            'let a = blendMode(blendTex: c())\n'
+            'let c = 5\n'
+            'solid().a().write(o0)\n'
+        )
+        self.assertEqual((inner['func'], inner['uniforms']['octaves'],
+                          inner['uniforms']['seed']), ('noise', 3, 83))
+        self.assertEqual((blend['uniforms']['octaves'], blend['uniforms']['seed']), (3, 83))
+
 
 if __name__ == '__main__':
     unittest.main()
