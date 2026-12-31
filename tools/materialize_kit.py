@@ -52,10 +52,28 @@ def git_bytes(sha, repo_path):
 
 
 def git_ls(sha, repo_path):
-    """All blob paths under repo_path at commit sha."""
-    out = subprocess.run(['git', 'ls-tree', '-r', '--name-only', sha, '--', repo_path],
-                         capture_output=True, check=True, text=True)
-    return [ln for ln in out.stdout.splitlines() if ln]
+    """All blob paths under repo_path at commit sha.
+
+    -z and core.quotePath=false keep non-ASCII paths as raw UTF-8 bytes rather
+    than C-quoted escapes, so os.path.relpath and the kit's own path mapping
+    see the real name. A tree that holds a path which is not valid UTF-8 is
+    refused by name: the inventory is written as UTF-8 JSON, so such a name
+    could not be recorded, and materializing it silently would ship a kit whose
+    compat ids differ from the tree.
+    """
+    out = subprocess.run(['git', '-c', 'core.quotePath=false', 'ls-tree', '-r', '-z',
+                          '--name-only', sha, '--', repo_path],
+                         capture_output=True, check=True)
+    paths = []
+    for raw in out.stdout.split(b'\0'):
+        if not raw:
+            continue
+        try:
+            paths.append(raw.decode('utf-8'))
+        except UnicodeDecodeError:
+            raise SystemExit('git tree %s holds a path that is not valid UTF-8: %r'
+                             % (sha, raw))
+    return paths
 
 
 def build_git_inventory(sha, reference_root):
@@ -89,7 +107,11 @@ def build_git_inventory(sha, reference_root):
         if not p.endswith('.json'):
             continue
         rel = os.path.relpath(p, 'td/noisemaker/effects')
-        ns, _, fn = rel.replace('.json', '').replace(os.sep, '/').rpartition('/')
+        ns, _, fn = rel[:-len('.json')].replace(os.sep, '/').rpartition('/')
+        # The compat id is '<namespace>/<func>': only the final '.json' is an
+        # extension, and an effect directly under effects/ has no namespace.
+        if not ns or not fn:
+            continue
         ident = '%s/%s' % (ns, fn)
         # kit.config.json excludeNames holds bare func names (e.g. 'media');
         # exclude on the func name, and on the full id defensively.
@@ -200,14 +222,18 @@ def main():
             path.write_bytes(data)
 
     # Per-export user content, rendered as a Noisedeck export would (recorded, not served).
+    # Bytes in, bytes out: the DSL is user content, so its line endings and any
+    # non-UTF-8 byte must survive unchanged rather than being re-encoded by the
+    # platform's default codec.
     injected = {}
-    program = pathlib.Path(args.program).read_text()
-    (dest / 'program.dsl').write_text(program)
-    injected['program.dsl'] = {'sha256': sha256(program.encode()), 'bytes': len(program)}
-    readme_md = render_readme((dest / 'README.template.md').read_text(),
+    program = pathlib.Path(args.program).read_bytes()
+    (dest / 'program.dsl').write_bytes(program)
+    injected['program.dsl'] = {'sha256': sha256(program), 'bytes': len(program)}
+    readme_md = render_readme((dest / 'README.template.md').read_text(encoding='utf-8'),
                               args.program_name, args.engine_version, args.effects)
-    (dest / 'README.md').write_text(readme_md)
-    injected['README.md'] = {'sha256': sha256(readme_md.encode()), 'bytes': len(readme_md),
+    readme_bytes = readme_md.encode('utf-8')
+    (dest / 'README.md').write_bytes(readme_bytes)
+    injected['README.md'] = {'sha256': sha256(readme_bytes), 'bytes': len(readme_bytes),
                              'rendered_from': 'README.template.md'}
     export_meta = {
         'program': args.program_name,
@@ -217,9 +243,9 @@ def main():
         'engine': args.engine_version,
         'source': meta['git_hash'],
     }
-    blob = json.dumps(export_meta, indent=2) + '\n'
-    (dest / 'noisedeck-export.json').write_text(blob)
-    injected['noisedeck-export.json'] = {'sha256': sha256(blob.encode()), 'bytes': len(blob)}
+    blob = (json.dumps(export_meta, indent=2) + '\n').encode('utf-8')
+    (dest / 'noisedeck-export.json').write_bytes(blob)
+    injected['noisedeck-export.json'] = {'sha256': sha256(blob), 'bytes': len(blob)}
 
     summary = {
         'base': BASE,

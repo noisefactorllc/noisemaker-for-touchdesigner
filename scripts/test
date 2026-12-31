@@ -21,7 +21,6 @@
 set -euo pipefail
 
 NM_REFERENCE_REPO="https://github.com/noisefactorllc/noisemaker.git"
-REPO_URL="https://github.com/noisefactorllc/noisemaker-for-touchdesigner.git"
 NM_REFERENCE_SHA_PINNED="0bd35aa1adf866a17d22f4cbff1a3d0597625f7c"
 NUMPY_VERSION="2.4.6"
 
@@ -82,19 +81,6 @@ if count < 2 or index >= count:
     sys.exit(2)
 PY
 fi
-
-# parity/test_materialize_kit.py reads an earlier commit of this repository (its OLD_SOURCE) with
-# git ls-tree and git show. A shallow clone can lack it: fetch that one commit, not the history.
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-  || fail "$REPO is not a git checkout; parity/test_materialize_kit.py reads this repository's commits"
-while IFS= read -r sha; do
-  if git cat-file -e "$sha^{commit}" 2>/dev/null; then continue; fi
-  echo "fetching $sha (read by parity/test_materialize_kit.py, missing from this clone)"
-  git fetch --quiet --no-tags --depth=1 origin "$sha" </dev/null \
-    || git fetch --quiet --no-tags --depth=1 "$REPO_URL" "$sha" </dev/null \
-    || fail "cannot fetch $sha, which parity/test_materialize_kit.py reads, from origin or $REPO_URL"
-  git cat-file -e "$sha^{commit}" 2>/dev/null || fail "commit $sha is still missing after the fetch"
-done < <(sed -nE "s/^OLD_SOURCE = '([0-9a-f]{40})'.*$/\1/p" parity/test_materialize_kit.py)
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nm-td-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
