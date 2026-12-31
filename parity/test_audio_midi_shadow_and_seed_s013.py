@@ -356,6 +356,112 @@ class SeedRandomS013Tests(unittest.TestCase):
                 self.assertIn('S012', codes)
                 self.assertNotIn('S013', codes)
 
+    def test_mixed_invalid_and_random_seed_chain_keeps_one_code_per_site(self):
+        # One invalid-literal site plus one random site in the same chain must not
+        # collapse into a single diagnostic or duplicate either code.
+        for body, expected in (
+                ('noise().invert(_seed: 4294967296).invert(_seed: rand()).write(o0)',
+                 [('S012', 23), ('S013', 35)]),
+                ('noise().invert(_seed: rand()).invert(_seed: 4294967296).write(o0)',
+                 [('S013', 9), ('S012', 45)]),
+                ('noise().invert(_seed: randInt(1, 5)).invert(_seed: 4294967296)'
+                 '.invert(_seed: chance(0.5)).write(o0)',
+                 [('S013', 9), ('S012', 52), ('S013', 64)])):
+            with self.subTest(body=body):
+                diags = validate(parse(lex(_source(body)), REGISTRY), REGISTRY)['diagnostics']
+                self.assertEqual(expected, [(d['code'], d['column']) for d in diags])
+                self.assertEqual(['error'] * len(expected),
+                                 [d['severity'] for d in diags])
+                with self.assertRaises(CompileError) as caught:
+                    compile_graph(_source(body), REGISTRY)
+                self.assertEqual([code for code, _ in expected],
+                                 [d['code'] for d in caught.exception.diagnostics
+                                  if d['code'] in ('S012', 'S013')])
+
+    def test_reversed_seed_order_flips_the_diagnostic_order(self):
+        # Reversing the two bad sites reverses S012/S013; order tracks source position,
+        # not a fixed code ranking, so a sort by code would fail one of these.
+        bad_first = _codes('noise().invert(_seed: 4294967296)'
+                           '.invert(_seed: rand()).write(o0)')
+        bad_second = _codes('noise().invert(_seed: rand())'
+                            '.invert(_seed: 4294967296).write(o0)')
+        self.assertEqual(['S012', 'S013'], bad_first)
+        self.assertEqual(['S013', 'S012'], bad_second)
+        self.assertNotEqual(bad_first, bad_second)
+
+    def test_clean_compile_after_a_mixed_seed_chain_failure(self):
+        # A rejected chain must not leave validator state behind: the same registry
+        # compiles a literal-seed graph straight afterwards with a stable id.
+        for body in ('noise().invert(_seed: 4294967296).invert(_seed: rand()).write(o0)',
+                     'noise().invert(_seed: rand()).invert(_seed: 4294967296).write(o0)'):
+            with self.subTest(body=body):
+                with self.assertRaises(CompileError):
+                    compile_graph(_source(body), REGISTRY)
+                clean = 'noise(_seed: 7).invert(_seed: 9).write(o0)'
+                self.assertEqual([], _codes(clean))
+                first = compile_graph(_source(clean), REGISTRY)
+                second = compile_graph(_source(clean), REGISTRY)
+                self.assertTrue(first['passes'])
+                self.assertEqual([], [d for d in _codes(clean)])
+                # noise + invert + the implicit blit that render(o0) adds.
+                self.assertEqual(['noise', 'invert', 'blit'],
+                                 [p['func'] for p in first['passes']])
+                self.assertEqual(first['passes'], second['passes'])
+                self.assertEqual(first['id'], second['id'])
+
+    def test_duplicate_seed_keyword_keeps_only_the_last_slot(self):
+        # The parser keeps one _seed slot with last-value-wins, so only the retained
+        # (rightmost) value is validated: an invalid or random seed hidden in the
+        # shadowed earlier occurrence is never diagnosed.
+        cases = (
+            ('noise(_seed: 4294967296, _seed: 4).write(o0)', [], 79),
+            ('noise(_seed: 4, _seed: 4294967296).write(o0)', ['S012'], None),
+            ('noise(_seed: randInt(1, 5), _seed: 4).write(o0)', [], 79),
+            ('noise(_seed: 4, _seed: rand()).write(o0)', ['S013'], None),
+        )
+        for body, expected, seed in cases:
+            with self.subTest(body=body):
+                self.assertEqual(expected, _codes(body))
+                if expected:
+                    with self.assertRaises(CompileError):
+                        compile_graph(_source(body), REGISTRY)
+                else:
+                    graph = compile_graph(_source(body), REGISTRY)
+                    self.assertEqual(seed, graph['passes'][0]['uniforms']['seed'])
+
+    def test_arithmetic_that_lands_in_range_is_not_rejected(self):
+        # Range checking happens after constant folding: `4294967296 % 2` is a plain
+        # literal 0 and must compile to the same seed as `0`, while arithmetic that
+        # stays out of range is S012 just like the bare overflowing literal.
+        folded = 'noise(_seed: 4294967296 % 2).write(o0)'
+        self.assertEqual([], _codes(folded))
+        folded_seed = compile_graph(_source(folded), REGISTRY)['passes'][0]['uniforms']['seed']
+        zero_seed = compile_graph(_source('noise(_seed: 0).write(o0)'), REGISTRY)
+        self.assertEqual(zero_seed['passes'][0]['uniforms']['seed'], folded_seed)
+        for body in ('noise(_seed: 4294967295 + 1).write(o0)',
+                     'noise(_seed: 8589934592 / 2).write(o0)'):
+            with self.subTest(body=body):
+                self.assertEqual(['S012'], _codes(body))
+                with self.assertRaises(CompileError):
+                    compile_graph(_source(body), REGISTRY)
+
+    def test_invalid_seed_in_a_part_body_reports_with_the_use_site(self):
+        # A part body's seed error is reported at its own declaration column, and the
+        # use() site is diagnosed independently, in source order at the chain.
+        self.assertEqual([('S013', 3, 9), ('S012', 2, 24)],
+                         [(d['code'], d['line'], d['column']) for d in validate(
+                             parse(lex(_source('part p {.invert(_seed: 4294967296)}\n'
+                                             'noise().use(p, _seed: rand()).write(o0)')),
+                             REGISTRY), REGISTRY)['diagnostics']])
+        self.assertEqual([('S012', 3, 9), ('S013', 2, 10)],
+                         [(d['code'], d['line'], d['column']) for d in validate(
+                             parse(lex(_source('part p {.invert(_seed: rand())}\n'
+                                             'noise().use(p, _seed: 4294967296).write(o0)')),
+                             REGISTRY), REGISTRY)['diagnostics']])
+        self.assertEqual(['S012', 'S012'], _codes(
+            'part p {.invert(_seed: 4294967296)}\n'
+            'noise().use(p, _seed: 4294967296).write(o0)'))
+
 
 class MidiAudioBoundaryTests(unittest.TestCase):
     def test_audio_band_bounds(self):
