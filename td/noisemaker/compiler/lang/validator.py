@@ -102,6 +102,21 @@ _SURFACE_PASSTHROUGH_CALLS = frozenset(['read'])
 from . import diagnostics as _diag  # noqa: E402
 
 
+def _call_name(call):
+    """`call.name`, or the string `'undefined'` when the node has no name.
+
+    `osc`, `audio` and `midi` are overloaded: `osc(oscKind.tri)` and
+    `audio(band: vol)` parse to `Oscillator`/`Audio`/`Midi` descriptor nodes,
+    not to `Call` nodes (reference/01 §4.2), so they carry no `name` key. The
+    reference reads `call.name` on those nodes too, which yields the JS value
+    `undefined`; template-literal concatenation then spells it `"undefined"`,
+    so a descriptor in chain position reports `S001` "Unknown effect:
+    'undefined'" instead of crashing (reference/02 §5.2 step 3-4).
+    """
+    name = call.get('name')
+    return 'undefined' if name is None else name
+
+
 def _decode_json_string_literal_content(raw):
     try:
         return json.loads('"' + raw + '"')
@@ -299,10 +314,11 @@ class _Validator:
         ns = call.get('namespace')
         search_order = ns['searchOrder'] if (ns is not None and ns.get('searchOrder')) else self._search_order
         candidates = []
+        name = _call_name(call)
         if ns is not None and ns.get('resolved') is not None:
-            candidates.append(ns['resolved'] + '.' + call['name'])
+            candidates.append(ns['resolved'] + '.' + name)
         for nsx in (search_order or []):
-            candidates.append(nsx + '.' + call['name'])
+            candidates.append(nsx + '.' + name)
         for cand in candidates:
             if self._reg.get_op(cand) is not None:
                 return cand
@@ -1068,7 +1084,7 @@ class _Validator:
             n['_varRef'] = name
 
     def _resolve_call(self, call):
-        name = call['name']
+        name = _call_name(call)
         if name in self._symbols:
             val = self._symbols[name]
             vt = val.get('type')
@@ -1117,7 +1133,7 @@ class _Validator:
                     if mark in val:
                         merged[mark] = val[mark]
                 merged['_heldByLet'] = True
-                merged['_letCallName'] = call['name']
+                merged['_letCallName'] = name
                 loc = call.get('loc') if call.get('loc') is not None else val.get('loc')
                 if loc is not None:
                     merged['loc'] = loc
@@ -1478,10 +1494,11 @@ class _Validator:
             ns = call.get('namespace')
             search_order = ns['searchOrder'] if (ns is not None and ns.get('searchOrder')) else self._search_order
             candidates = []
+            call_name = _call_name(call)
             if ns is not None and ns.get('resolved') is not None:
-                candidates.append(ns['resolved'] + "." + call['name'])
+                candidates.append(ns['resolved'] + "." + call_name)
             for nsx in search_order:
-                candidates.append(nsx + "." + call['name'])
+                candidates.append(nsx + "." + call_name)
             op_name = None
             spec = None
             for cand in candidates:
@@ -1491,7 +1508,7 @@ class _Validator:
                     spec = s
                     break
             if spec is None:
-                self._push_diag("S001", original, "Unknown effect: '" + call['name'] + "'")
+                self._push_diag("S001", original, "Unknown effect: '" + call_name + "'")
                 continue
 
             alias_warning = self._reg.check_effect_alias(op_name)
