@@ -90,10 +90,15 @@ class RealScalarDivision(unittest.TestCase):
         self.assertEqual(diags('gradient().adjust(mode: 1 / 0).write(o0)\n'),
                          [('S016', 'error')])
 
-    def test_division_is_not_symbolic_over_members(self):
-        with self.assertRaises(DslSyntaxError) as ctx:
-            parse_body('iterate(i: 4, gradient().adjust(contrast: i.index / 10)).write(o0)\n')
-        self.assertIn('Expected number', str(ctx.exception))
+    def test_division_over_members_stays_symbolic(self):
+        # W26 Phase 1 writes `1.7 * cos(i.index / i.count)`, so a member operand
+        # must stay a Binary node instead of folding to a Number.
+        call = binder_call('iterate(i: 4, gradient().adjust(contrast: i.index / 10)).write(o0)\n')
+        node = call['args'][0]['chain'][1]['kwargs']['contrast']
+        self.assertEqual(node['type'], 'Binary')
+        self.assertEqual(node['op'], '/')
+        self.assertEqual(node['left'], {'type': 'Member', 'path': ['i', 'index']})
+        self.assertEqual(node['right']['value'], 10.0)
 
 
 class NestedBinders(unittest.TestCase):

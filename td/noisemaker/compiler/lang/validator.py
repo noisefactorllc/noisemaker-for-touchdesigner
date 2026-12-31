@@ -2359,11 +2359,14 @@ class _Validator:
             raise UnsupportedDsl("Func numeric params ((state)=>...) are not implemented in the first-cut "
                                  "DSL frontend (reference/02 §6.10).")
         if t == K.Random:
+            # This resolver has no `resolving` parameter; start a fresh let
+            # chain instead of referencing an undefined name (NameError used
+            # to abort compile_dsl for any Random in a scalar numeric slot).
             mapped = dict(node)
-            mapped['args'] = [self._substitute(a, resolving) for a in (node.get('args') or [])]
+            mapped['args'] = [self._substitute(a, None) for a in (node.get('args') or [])]
             if node.get('kwargs') is not None:
                 mapped['kwargs'] = {
-                    k: self._substitute(val, resolving) for k, val in node['kwargs'].items()
+                    k: self._substitute(val, None) for k, val in node['kwargs'].items()
                 }
             return mapped
         # A deferred K.Binary / K.Unary with no random call left in it reaches

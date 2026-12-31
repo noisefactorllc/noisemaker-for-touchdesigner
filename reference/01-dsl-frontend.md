@@ -287,6 +287,23 @@ function parseAdditive() {
 - All math is JS IEEE-754 double (`Number`). Division is float (`/`), no integer division. `value` carried into AST is a JS double.
 - PARITY: a C# port must perform this folding in `double` and store the double in the AST `Number.value`. Evaluation order is strictly left-to-right within each precedence level. `Math.PI` literal = JS `Math.PI` = `3.141592653589793`.
 
+**2.x TOUCHDESIGNER PORT DIVERGENCE (W26 Phase 1 scene composition).** The reference JS
+frontend above rejects *every* non-`Number` operand. The TouchDesigner 2.x port
+(`td/noisemaker/compiler/lang/parser.py`) keeps the literal fold and raises
+`P001 Expected number` for all literal-only non-numbers, but it accepts a **runtime operand**
+and emits an unfolded `{type:'Binary'}`/`{type:'Unary'}` node instead. A runtime operand is:
+`{type:'Random'}`, `{type:'Binary'}`, `{type:'Unary'}` (pre-existing deferral); a
+`{type:'Member'}` whose head is **not** a registered enum head (`i.index`, `i.pos`,
+`i.count`); or a `{type:'Call'}` that reaches one of those through its args, kwargs or
+`ArrayLiteral` elements (`cos(i.index / i.count)`). Still `P001`: `Ident`, `OutputRef`,
+`SourceRef`, `VolRef`, `GeoRef`, `XyzRef`, `String`, `Boolean`, `Color`, `ArrayLiteral`,
+`Chain`, an enum `Member` (`palette.red`, `oscKind.tri`), and a call with no runtime operand
+(`cos(0.5)`, `map(0.5, [0, 1], [0, 10])`, `snoise(1, 2, 3, seed: 7)`).
+Canonical consumer: `mesh("sphere", pos: [1.7 * cos(i.index / i.count), 0, 0])`.
+Downstream, a deferred node in a scalar numeric slot is not a number: it reports `S002` and
+takes the parameter default. Literal division is unaffected and stays real division
+(`1 / 4` is `0.25`). `parity/test_dsl_scene_composition_2x.py` pins both directions.
+
 ### 4.5 `parsePrimary()` — node construction per token
 
 - `NUMBER` → `{type:'Number', value: parseFloat(lexeme)}`. (JS `parseFloat`; the port's lexeme may carry a well-formed exponent — `1e-3`, `2.5e+2` — which `parseFloat`/`float()` read identically, but never a sign and never a malformed exponent: those are rejected at lex time as `L005`.)
@@ -503,7 +520,7 @@ per-code-unit column counting being identical.
 
 ## 10. Consolidated PARITY HAZARDS for an HLSL/C# re-implementation
 
-1. **Constant-folded numeric expressions (§4.4).** All `+ - * /` on literals are evaluated at parse time in JS IEEE-754 double and frozen into `Number.value`. Operands MUST be numeric literals/`Math.PI`/parenthesized — identifiers/members in arithmetic are a hard syntax error (`"Expected number"`). The C# port must fold in `double`, left-to-right, with the same precedence, and store the resulting double verbatim. `Math.PI = 3.141592653589793`.
+1. **Constant-folded numeric expressions (§4.4).** All `+ - * /` on literals are evaluated at parse time in JS IEEE-754 double and frozen into `Number.value`. In the reference JS frontend operands MUST be numeric literals/`Math.PI`/parenthesized — identifiers/members in arithmetic are a hard syntax error (`"Expected number"`). The C# port must fold in `double`, left-to-right, with the same precedence, and store the resulting double verbatim. `Math.PI = 3.141592653589793`. **2.x port divergence:** the TouchDesigner port additionally accepts a runtime operand (a non-enum `Member` such as `i.index`/`i.pos`/`i.count`, a `Random`/`Binary`/`Unary` node, or a call that reaches one of those) and emits an unfolded `Binary`/`Unary` node; enum members, idents, refs, strings, booleans, colors, arrays and chains stay `P001 Expected number`. See the divergence note in §4.4.
 2. **Color math (§5).** `parseInt(pair,16)/255` in double; 3-digit expansion by char duplication (`#abc`→`0xaa,0xbb,0xcc`); alpha default 1.0; 8-digit alpha `A/255`. No sRGB/linear conversion in front-end — color values are raw 0..1 doubles; downstream renderer decides color space. Y-flip / coordinate origin are NOT a front-end concern (no coordinates here) but must match downstream.
 3. **Palette enum indices are positional (§8.1).** `palette.<name>` resolves to the *array index* of that key in `Object.keys(palettes)`. Identical JSON key order is required for identical integers. This is the single biggest cross-language drift risk for enums.
 4. **Dynamic namespace + enum registries (§3.2, §8.2).** `VALID_NAMESPACES` and the enum tree are mutated at runtime by loaded effect modules. The parser's `search` validation and downstream `Member` enum resolution depend on registration order/content. The C# port must populate these registries from the same effect manifest before parsing.

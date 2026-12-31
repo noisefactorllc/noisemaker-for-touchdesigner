@@ -23,6 +23,7 @@ import re
 
 from . import ast
 from .ast import NodeKind as K
+from . import enums
 from .randomize import RANDOM_FUNCTIONS
 from .token import TokenType as T, Token
 from .dsl_syntax_error import DslSyntaxError, coord_str
@@ -1394,9 +1395,87 @@ class _Parser:
 
     # --- expressions (reference/01 §4.4/§4.5) ---------------------------
 
+    # Runtime operand nodes: they carry no parse-time value, so they must
+    # survive as AST nodes instead of being folded into a `Number`.
+    _RUNTIME_OPERAND_TYPES = frozenset([K.Random, K.Binary, K.Unary, K.Member])
+
+    @classmethod
+    def _is_deferred(cls, node):
+        """True when an arithmetic operand is a runtime value, not a literal.
+
+        reference/01 §4.4 folds `+ - * /` at parse time and raises
+        `P001 Expected number` for an operand that is not a Number, keeping
+        `Random`/`Binary`/`Unary` as nodes.  W26 Phase 1 scene composition
+        writes arithmetic over runtime values -- the canonical
+        `1.7 * cos(i.index / i.count)` -- so a dotted member (`i.index`,
+        `i.pos`, `i.count`) and a call that carries such a value are runtime
+        operands too and yield a `Binary`/`Unary` node.  Operands that stay
+        literals (`1 + speed`, `1 + o0`, `1 + [1, 2]`, `diagProbe() + 1`,
+        `snoise(1, 2, 3) + map(0.5, [0, 1], [0, 10])`) are still
+        `P001 Expected number`.
+        """
+        if not isinstance(node, dict):
+            return False
+        if node.get('type') == K.Member:
+            return cls._is_runtime_member(node)
+        if node.get('type') in cls._RUNTIME_OPERAND_TYPES:
+            return True
+        if node.get('type') == K.Call:
+            return cls._call_has_runtime_arg(node)
+        return False
+
     @staticmethod
-    def _is_deferred(node):
-        return isinstance(node, dict) and node.get('type') in (K.Random, K.Binary, K.Unary)
+    def _is_runtime_member(node):
+        """True when a dotted member is a runtime binder field, not an enum leaf.
+
+        An enum member (`palette.red`, `oscKind.tri`) names an integer leaf of
+        the enum tree and is still NOT a numeric literal, so a fold over it
+        stays `P001 Expected number` (reference/01 §4.4).  Only a non-enum
+        dotted path is a runtime binder field.
+        """
+        path = node.get('path') or []
+        return not (path and enums.try_get_head(path[0]) is not None)
+
+    @classmethod
+    def _call_has_runtime_arg(cls, call):
+        return (any(cls._contains_runtime(a) for a in (call.get('args') or []))
+                or any(cls._contains_runtime(v)
+                       for v in (call.get('kwargs') or {}).values()))
+
+    @staticmethod
+    def _own_operand(node):
+        """Give a deferred operand its own `args`/`kwargs`/`elements` containers.
+
+        A runtime operand is embedded in a `Binary`/`Unary` node while the same
+        `Call`/`Member` object may still be attached elsewhere in the AST, so
+        rebind the containers instead of letting later edits alias through.
+        """
+        if not isinstance(node, dict):
+            return node
+        owned = dict(node)
+        for field in ('args', 'elements'):
+            if isinstance(owned.get(field), list):
+                owned[field] = list(owned[field])
+        if isinstance(owned.get('kwargs'), dict):
+            owned['kwargs'] = dict(owned['kwargs'])
+        return owned
+
+    @classmethod
+    def _contains_runtime(cls, node):
+        if isinstance(node, list):
+            return any(cls._contains_runtime(item) for item in node)
+        if not isinstance(node, dict):
+            return False
+        t = node.get('type')
+        if t == K.Member:
+            return cls._is_runtime_member(node)
+        if t in cls._RUNTIME_OPERAND_TYPES:
+            return True
+        if t == K.Call:
+            return cls._call_has_runtime_arg(node)
+        if t == K.ArrayLiteral:
+            return cls._contains_runtime(node.get('elements') or [])
+        return False
 
     def _parse_additive(self):
         node = self._parse_multiplicative()
@@ -1404,7 +1483,8 @@ class _Parser:
             op = self._advance().type
             right = self._parse_multiplicative()
             if self._is_deferred(node) or self._is_deferred(right):
-                deferred = {'type': K.Binary, 'op': '+' if op == T.PLUS else '-', 'left': node, 'right': right}
+                deferred = {'type': K.Binary, 'op': '+' if op == T.PLUS else '-',
+                            'left': self._own_operand(node), 'right': self._own_operand(right)}
                 if isinstance(node, dict) and node.get('loc') is not None:
                     deferred['loc'] = node['loc']
                 node = deferred
@@ -1422,7 +1502,8 @@ class _Parser:
             op = self._advance().type
             right = self._parse_unary()
             if self._is_deferred(node) or self._is_deferred(right):
-                deferred = {'type': K.Binary, 'op': self._MUL_OPS[op], 'left': node, 'right': right}
+                deferred = {'type': K.Binary, 'op': self._MUL_OPS[op],
+                            'left': self._own_operand(node), 'right': self._own_operand(right)}
                 if isinstance(node, dict) and node.get('loc') is not None:
                     deferred['loc'] = node['loc']
                 node = deferred
@@ -1436,7 +1517,8 @@ class _Parser:
                 # -7 % 3 == -1 and 7 % -3 == 1. `x % 0` stays deferred as a
                 # Binary node instead of folding to ZeroDivisionError/NaN.
                 if r == 0:
-                    deferred = {'type': K.Binary, 'op': '%', 'left': node, 'right': right}
+                    deferred = {'type': K.Binary, 'op': '%',
+                                'left': self._own_operand(node), 'right': self._own_operand(right)}
                     if isinstance(node, dict) and node.get('loc') is not None:
                         deferred['loc'] = node['loc']
                     node = deferred
@@ -1465,7 +1547,7 @@ class _Parser:
             if sign.type == T.PLUS:
                 return val
             if self._is_deferred(val):
-                deferred = {'type': K.Unary, 'op': '-', 'arg': val}
+                deferred = {'type': K.Unary, 'op': '-', 'arg': self._own_operand(val)}
                 if isinstance(val, dict) and val.get('loc') is not None:
                     deferred['loc'] = val['loc']
                 return deferred
