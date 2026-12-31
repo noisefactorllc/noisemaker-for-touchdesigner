@@ -699,7 +699,7 @@ class _Validator:
                 or id_node.get('type') != K.String
                 or id_node.get('_varRef') is not None
                 or not isinstance(id_node.get('value'), str)
-                or _ELEMENT_ID_RE.match(id_node['value']) is None):
+                or _ELEMENT_ID_RE.fullmatch(id_node['value']) is None):
             self._push_diag("S001", at, "_id: takes a string literal of letters, digits and '_' that starts with a letter")
             return
         id_val = id_node['value']
