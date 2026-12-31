@@ -1555,6 +1555,13 @@ class _Validator:
             # Resolve deprecated param aliases (reference validator.js: S007) before
             # arg processing so an aliased kwarg validates against its current name.
             if kw:
+                # `call` is a shallow copy of the parsed call, so its kwargs
+                # dict is still the parser's own. Renaming aliases in it would
+                # rewrite the input AST: a second validate() of the same AST
+                # would then find no alias left and silently drop S007, making
+                # diagnostics depend on how often the AST was visited.
+                kw = dict(kw)
+                call['kwargs'] = kw
                 for alias_warning in self._resolve_param_aliases(op_name, spec, kw):
                     self._push_diag("S007", call, alias_warning)
             arg_sources, random_sources = self._with_active_saved(
