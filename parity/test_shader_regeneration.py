@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +41,50 @@ class ShaderRegeneration(unittest.TestCase):
                 self.assertIn('float angle = atan(y / x);', output)
                 self.assertIn('x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle', output)
                 result, output = self.convert(effect, source.replace(angles[0], 'x, y', 1))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('source shape changed', result.stderr)
+                self.assertIsNone(output)
+
+    def test_polar_helper_lands_beside_live_pi_not_inside_a_comment(self):
+        """A PI line quoted in a comment is not the live definition.
+
+        The helper must be spliced after the live `#define PI` and outside every
+        comment: inside one it would be dead text, deleting its atan() calls and
+        leaving `nmPolarAngle` undefined at call sites.
+        """
+        source = ('/*\n#define PI 3.14159265359\n*/\n'
+                  '#define PI 3.14159265359\n'
+                  'out vec4 fragColor;\n'
+                  'void main() { fragColor = vec4(atan(uv.y, uv.x)); }\n')
+        result, output = self.convert('filter/spiral', source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        live = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*', '', output)
+        self.assertEqual(live.count('float nmPolarAngle(float y, float x)'), 1)
+        self.assertGreater(live.index('float nmPolarAngle'), live.index('#define PI'))
+        self.assertIn('#define PI 3.14159265359', live)
+        self.assertEqual(output.count('#define PI 3.14159265359'), 2)  # quoted + live, both intact
+
+    def test_polar_contract_ignores_commented_atan_call(self):
+        """An atan() quoted in a comment is not a call: it must not shift the
+        angle contract, and it must survive verbatim (unrewritten)."""
+        source = ('#define PI 3.14159265359\n'
+                  '// reference used atan(x, y) here; TD rounds differently.\n'
+                  'out vec4 fragColor;\n'
+                  'void main() { fragColor = vec4(atan(uv.y, uv.x)); }\n')
+        result, output = self.convert('filter/spiral', source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('// reference used atan(x, y) here; TD rounds differently.', output)
+        self.assertIn('fragColor = vec4(nmPolarAngle(uv.y, uv.x));', output)
+
+    def test_commented_only_pi_definition_is_rejected(self):
+        """No live PI definition: fail closed instead of leaking a half-applied
+        polar adaptation (nmPolarAngle calling an undefined PI)."""
+        source = ('/*\n#define PI 3.14159265359\n*/\n'
+                  'out vec4 fragColor;\n'
+                  'void main() { fragColor = vec4(atan(uv.y, uv.x)); }\n')
+        for effect in ('filter/spiral', 'filter/tunnel'):
+            with self.subTest(effect=effect):
+                result, output = self.convert(effect, source)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('source shape changed', result.stderr)
                 self.assertIsNone(output)

@@ -299,6 +299,14 @@ function* enumeratePrograms (filter) {
   }
 }
 
+// Blank out comments (/* */ bodies and // tails), keeping newlines, so contract
+// checks only see live code: an atan() call or PI definition quoted in a comment
+// must neither satisfy nor be rewritten by the polar-angle adaptation. The
+// result has the SAME LENGTH as `source`, so match indices map onto the original.
+function liveView (source) {
+  return source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, m => m.replace(/[^\n]/g, ' '))
+}
+
 // Preserve the measured shader adaptations on regeneration.
 function adaptShaderSource (source, key) {
   const contracts = {
@@ -318,19 +326,27 @@ function adaptShaderSource (source, key) {
   if (!contract) return source
   const fail = () => { throw new Error(`${key}: source shape changed; review the shader adaptation`) }
   if (contract.angles) {
-    const calls = source.match(/\batan\s*\([^()]*\)/g) || []
-    const pi = /^(?:#define PI 3\.14159265359|const float PI = 3\.14159265359;)$/m
-    if (!pi.test(source) || calls.length !== contract.angles.length ||
-        calls.some((call, i) => call !== contract.angles[i])) fail()
-    // TD's two-argument atan rounds differently at texel boundaries.
-    // Match the reference ratio and quadrant arithmetic, keeping axes native.
-    return source.replace(/\batan\(/g, 'nmPolarAngle(').replace(pi, `$&
-
-float nmPolarAngle(float y, float x) {
+    // Check and rewrite only live code. `live` is index-aligned with `source`,
+    // so the single live PI definition is spliced in the original text and the
+    // polar helper can never land inside a comment (which would delete its
+    // atan() calls from the program and leave nmPolarAngle undefined).
+    const live = liveView(source)
+    const calls = [...live.matchAll(/\batan\s*\([^()]*\)/g)]
+    const pi = /^(?:#define PI 3\.14159265359|const float PI = 3\.14159265359;)$/gm
+    const piDefinitions = [...live.matchAll(pi)]
+    // Exactly one live PI definition: a second one (live or quoted in a comment)
+    // would make the helper's PI ambiguous, so fail closed as the body checks do.
+    if (piDefinitions.length !== 1 || calls.length !== contract.angles.length ||
+        calls.some((call, i) => call[0] !== contract.angles[i])) fail()
+    const rewritten = calls.reduceRight((text, call) =>
+      text.slice(0, call.index) + 'nmPolarAngle' + text.slice(call.index + 'atan'.length), source)
+    const [livePi] = liveView(rewritten).matchAll(pi)
+    const at = livePi.index + livePi[0].length
+    return rewritten.slice(0, at) + `\n\nfloat nmPolarAngle(float y, float x) {
     if (x == 0.0 || y == 0.0) return atan(y, x);
     float angle = atan(y / x);
     return x < 0.0 ? angle + (y < 0.0 ? -PI : PI) : angle;
-}`)
+}` + rewritten.slice(at)
   }
   const verifyFunction = ({ declaration, sha, shas }) => {
     const start = source.indexOf(declaration)

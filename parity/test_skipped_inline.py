@@ -109,6 +109,26 @@ class SkippedInlineTests(unittest.TestCase):
         self.assertEqual(_only(graph, 'precompute')['outputs']['color'], 'node_1_volumeCache')
         self.assertNotIn('node_0_out', [i for p in graph['passes'] for i in (p.get('inputs') or {}).values()])
 
+    def test_skipped_step_with_inline_surface_arg_emits_no_program(self):
+        """A skip is a skip: the skipped call itself never becomes a pass, even
+        when one of its surface arguments is an inline chain (which the
+        validator hoists into its own step ahead of the caller)."""
+        src = SEARCH + 'noise().blendMode(blendTex: noise(), _skip: true)' + BODY
+        graph = self.compile(src)
+        self.assertEqual([p for p in graph['passes'] if p.get('progName') == 'blendMode'], [])
+        progs = [p.get('progName') for p in graph['passes'] if p['passType'] == 'effect']
+        self.assertIn('noise', progs)
+        self.assertEqual(graph['renderSurface'], 'o0')
+        self.assertEqual(graph['passes'][-1]['passType'], 'blit')
+
+    def test_skipped_step_between_writes_is_transparent(self):
+        """A skip sits between two writes to the same surface without changing the
+        emitted pass shape (it resets the inline-write dedupe but must not add or
+        drop a blit relative to the no-step control)."""
+        skip = self.compile(SEARCH + 'noise().write(o0).solid(_skip: true).write(o0)\nrender(o0)\n')
+        control = self.compile(SEARCH + 'noise().write(o0).write(o0)\nrender(o0)\n')
+        self.assertEqual(_shape(skip), _shape(control))
+        self.assertEqual(skip['renderSurface'], 'o0')
 
 if __name__ == '__main__':
     unittest.main()
