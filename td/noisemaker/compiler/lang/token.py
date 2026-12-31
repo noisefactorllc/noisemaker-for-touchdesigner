@@ -69,13 +69,26 @@ class TokenType:
 
 
 class Token:
-    __slots__ = ('type', 'lexeme', 'line', 'col')
+    """`line`/`col` locate the token start; `end_line`/`end_col` locate the
+    offset just past the token in the source.
 
-    def __init__(self, type, lexeme, line, col):
+    `lexeme` is the *content* for STRING/FUNC tokens (quotes / arrow head
+    stripped, reference/01 §1.1), so its length is not the source width. The
+    end coordinate therefore cannot be recovered from `lexeme`, and the
+    parser needs it to restore a missing EOF; the lexer records the scanned
+    span in `end_line`/`end_col`. Both default to `None` for caller-built
+    tokens, where only `line`/`col` are known.
+    """
+
+    __slots__ = ('type', 'lexeme', 'line', 'col', 'end_line', 'end_col')
+
+    def __init__(self, type, lexeme, line, col, end_line=None, end_col=None):
         self.type = type
         self.lexeme = lexeme
         self.line = line
         self.col = col
+        self.end_line = end_line
+        self.end_col = end_col
 
     def __repr__(self):
         return "%s('%s' @%d:%d)" % (self.type, self.lexeme, self.line, self.col)

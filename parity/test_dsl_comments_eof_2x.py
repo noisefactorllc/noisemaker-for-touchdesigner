@@ -18,17 +18,19 @@ parser.js; reference/01 §1.4 rules 2-3, §3 grammar, §4.2):
   4. `//` and `/*` inside single-, double- and triple-quoted strings stay
      STRING text: no COMMENT token is produced and nothing is stripped.
 
-Scope note on (1): the reference collects comments only at program/block/chain
-boundaries — reference/01 §3 gives `Call ::= IDENT '(' (ArgList | KwargList)?
-')'` with no Comment production, and the numbered §4.2 `parseCall` steps 3-5
-contain no `collectComments()` call. So a COMMENT inside `(...)` is a parser
-error in canonical 2.x, and `ArgListCommentRejectionTests` pins that rejection
-(exact code + line/col) rather than inventing acceptance that the reference
-does not implement. "Does not break argument parsing or line/column tracking"
+Scope note on (1): reference/01 §3 gives `Call ::= IDENT '(' (ArgList |
+KwargList)? ')'` with no Comment production, and the numbered §4.2 `parseCall`
+steps 3-5 list no `collectComments()` call, so the reference text is silent on
+a COMMENT inside `(...)`. This port treats it as a separator (parser.py
+`_parse_call` / `_parse_subchain_call` skip comments before and after `:`, `,`
+and `)`), and `ArgListCommentAcceptanceTests` pins that contract: the argument
+list yields the same values as the whitespace spelling, so a future change
+that starts rejecting the interrupt is a deliberate, visible decision rather
+than a silent drift. "Does not break argument parsing or line/column tracking"
 is therefore pinned on two levels: the lexer still emits every argument token
 with its true position (the call is recoverable token-for-token), and the
-parser rejects the interrupt at exactly the COMMENT's position instead of
-mis-parsing an argument, losing a `)` (P002) or dropping the call.
+parser binds the same arguments past the interrupt instead of mis-parsing a
+value, losing a `)` (P002) or dropping the call.
 
 Non-vacuity: every arg-list case is compared with the same source whose
 comment is replaced by same-width spaces, which must yield an identical token
@@ -49,6 +51,7 @@ from noisemaker.compiler.lang.dsl_syntax_error import DslSyntaxError  # noqa: E4
 from noisemaker.compiler.lang.effect_registry import EffectRegistry  # noqa: E402
 from noisemaker.compiler.lang.lexer import lex  # noqa: E402
 from noisemaker.compiler.lang.parser import parse  # noqa: E402
+from noisemaker.compiler.lang.token import Token  # noqa: E402
 
 REGISTRY = EffectRegistry.load_from_directory()
 
@@ -335,6 +338,306 @@ class CommentTextInsideStringsTests(unittest.TestCase):
         self.assertNotIn('COMMENT', [t[0] for t in got])
         self.assertEqual(got[4], ('STRING', '//x\n/*y*/', 2, 7))
         self.assertEqual(got[-1], ('EOF', '', 3, 20))
+
+
+class CommentEdgeCaseTests(unittest.TestCase):
+    """Boundary values around the comment rules: EOF coordinates, nesting,
+    ordering of collected trailing comments, and the empty/comment-only
+    program. Each expectation is a token literal or an arithmetic derivation
+    from the source, never a value read back out of the compiler under test.
+    """
+
+    def test_multiline_block_comment_at_eof_moves_eof_to_its_last_line(self):
+        # `/*a\nb*/` opens on line 3; its last line is `b*/` (3 units), so EOF
+        # is 4:4 -- not 3:9 (opener's line plus total width) and not 4:1.
+        src = HEAD + 'noise().write(o0)\n/*a\nb*/'
+        self.assertFalse(src.endswith('\n'))
+        self.assertEqual(tokens(src)[-3:], [
+            ('RPAREN', ')', 2, 17),
+            ('COMMENT', '/*a\nb*/', 3, 1),
+            ('EOF', '', 4, 4),
+        ])
+
+    def test_block_comment_is_not_nested(self):
+        # `/*/*/` closes at the first `*/` (the one straddling offsets 2-3),
+        # leaving the trailing `/` inside the lexeme: no depth counter exists.
+        self.assertEqual(tokens('/*/*/'), [
+            ('COMMENT', '/*/*/', 1, 1),
+            ('EOF', '', 1, 6),
+        ])
+        src = HEAD + 'noise().write(o0)\n/*/*/\n'
+        self.assertTrue(compile_graph(src, REGISTRY)['passes'])
+
+    def test_line_comment_lexeme_keeps_a_trailing_carriage_return(self):
+        # Rule 2 scans to `\n` exclusive, so a CRLF-ending comment lexes with
+        # the CR inside the lexeme; the CR is NOT whitespace-skipped first.
+        self.assertEqual(tokens('//x\r\n'), [
+            ('COMMENT', '//x\r', 1, 1),
+            ('EOF', '', 2, 1),
+        ])
+        self.assertEqual(tokens('//x\r'), [
+            ('COMMENT', '//x\r', 1, 1),
+            ('EOF', '', 1, 5),
+        ])
+
+    def test_all_eof_trailing_comments_are_collected_in_source_order(self):
+        src = HEAD + 'noise().write(o0)\n//a\n/*b*/ /*c*/\n'
+        ast = parse(lex(src), REGISTRY)
+        self.assertEqual(ast['trailingComments'], ['//a', '/*b*/', '/*c*/'])
+        # CRLF spelling: the CR stays inside each line-comment lexeme (rule 2
+        # scans to LF exclusive), so ordering and payloads must survive it.
+        crlf = HEAD + 'noise().write(o0)\r\n//a\r\n/*b*/ /*c*/\r\n'
+        self.assertEqual(parse(lex(crlf), REGISTRY)['trailingComments'],
+                         ['//a\r', '/*b*/', '/*c*/'])
+
+    def test_comment_only_program_reports_missing_search_after_the_comment(self):
+        # The comment run is consumed, then the required-directive check fires
+        # at the token after it: end of the block comment, start of line 2.
+        for src, line, col in (('/*c*/', 1, 6), ('//c\n', 2, 1),
+                               ('/**/', 1, 5)):
+            with self.assertRaises(DslSyntaxError) as caught:
+                compile_graph(src, REGISTRY)
+            error = caught.exception
+            self.assertEqual(error.diagnostic['code'], 'P004', src)
+            self.assertEqual((error.line, error.col), (line, col), src)
+
+    @staticmethod
+    def contract_eof(src):
+        """EOF per reference/01 §1.1: one past the last unit of the last line.
+
+        `\\r\\n` is one break; a lone `\\r` advances `col` (rule 1); columns
+        are UTF-16 code units.
+        """
+        lines = src.replace('\r\n', '\n').split('\n')
+        return (len(lines),
+                1 + sum(2 if ord(c) > 0xFFFF else 1 for c in lines[-1]))
+
+    def assert_last_comment_and_eof(self, src, lexeme, line, col):
+        got = lex(src)
+        self.assertEqual((got[-2].type, got[-2].lexeme, got[-2].line, got[-2].col),
+                         ('COMMENT', lexeme, line, col), src[-24:])
+        self.assertEqual(got[-1].type, 'EOF')
+        # The EOF coordinate is derived from the source, not read back from
+        # the lexer, so a scanner that stops at the comment's end fails here.
+        expect = self.contract_eof(src)
+        self.assertEqual((got[-1].line, got[-1].col), expect, src[-24:])
+        return got
+
+    def test_trailing_line_comment_at_eof_with_and_without_a_final_crlf(self):
+        # `//` scans to LF exclusive (rule 2), so the CRLF spelling keeps the
+        # CR inside the lexeme and moves EOF to the next line; the bare
+        # spelling ends both the comment and the file at the same offset.
+        bare = self.assert_last_comment_and_eof(
+            HEAD + 'noise().write(o0) //eof', '//eof', 2, 19)
+        self.assertEqual((bare[-1].line, bare[-1].col), (2, 24))
+        crlf = self.assert_last_comment_and_eof(
+            HEAD + 'noise().write(o0) //eof\r\n', '//eof\r', 2, 19)
+        self.assertEqual((crlf[-1].line, crlf[-1].col), (3, 1))
+        # Same comment text, yet EOF differs by a whole break: the two
+        # spellings must not collapse onto one coordinate.
+        self.assertNotEqual((bare[-1].line, bare[-1].col),
+                            (crlf[-1].line, crlf[-1].col))
+        for src in (HEAD + 'noise().write(o0) //eof',
+                    HEAD + 'noise().write(o0) //eof\r\n'):
+            self.assertTrue(compile_graph(src, REGISTRY)['passes'], src[-24:])
+
+    def test_trailing_block_comment_at_eof_with_and_without_a_final_crlf(self):
+        self.assert_last_comment_and_eof(
+            HEAD + 'noise().write(o0) /*eof*/', '/*eof*/', 2, 19)
+        self.assert_last_comment_and_eof(
+            HEAD + 'noise().write(o0) /*eof*/\r\n', '/*eof*/', 2, 19)
+        # CRLF inside the lexeme already counts as a break, so the trailing
+        # CRLF must not add a second one.
+        self.assert_last_comment_and_eof(
+            HEAD + 'noise().write(o0) /*a\r\nb*/\r\n', '/*a\r\nb*/', 2, 19)
+
+    def test_trailing_comment_eof_survives_a_dropped_terminator(self):
+        # A truncated stream (no EOF, no span on a COMMENT) makes `parse` fall
+        # back to `lexeme` arithmetic. A comment-only program then reports the
+        # missing `search` at that restored EOF, so the coordinate is
+        # observable: `//eof` is 5 units wide, and the CRLF spelling carries
+        # the CR inside the lexeme, so its restored EOF is one unit wider.
+        for src, expect in (('//eof', (1, 6)), ('//eof\r\n', (1, 7)),
+                            ('/*eof*/', (1, 8))):
+            got = lex(src)
+            truncated = [Token(t.type, t.lexeme, t.line, t.col)
+                         for t in got[:-1]]
+            with self.assertRaises(DslSyntaxError) as caught:
+                parse(truncated, REGISTRY)
+            error = caught.exception
+            self.assertEqual(error.diagnostic['code'], 'P004', src[-8:])
+            self.assertEqual((error.line, error.col), expect, src[-8:])
+            self.assertNotEqual((error.line, error.col), (1, 1), src[-8:])
+
+    def test_trailing_comment_at_eof_does_not_change_compiled_output(self):
+        # The comment, its width and its break style are trivia: all four
+        # spellings of one program must compile to the same JSON.
+        plain = compile_graph(HEAD + 'noise().write(o0)\n', REGISTRY)
+        # `id` hashes the source and `source` echoes it, so both must differ;
+        # every other key is the compile result and must be identical.
+        def shape(graph):
+            return {k: v for k, v in graph.items() if k not in ('id', 'source')}
+
+        self.assertNotIn('plans', plain)
+        for body in ('noise().write(o0) //eof', 'noise().write(o0) //eof\r\n',
+                     'noise().write(o0) /*eof*/', 'noise().write(o0) /*eof*/\r\n',
+                     'noise().write(o0) /*a\r\nb*/\r\n'):
+            got = compile_graph(HEAD + body, REGISTRY)
+            self.assertTrue(got['passes'], body)
+            self.assertNotEqual(got['id'], plain['id'], body)
+            self.assertEqual(json.dumps(shape(got), sort_keys=True),
+                             json.dumps(shape(plain), sort_keys=True), body)
+
+    def test_synthesised_eof_matches_the_lexer_for_multiline_trailing_lexemes(self):
+        # `parse` restores a missing EOF from the token's recorded source span.
+        # A multi-line COMMENT must land on the coordinate the lexer emits, so
+        # two spellings of one program cannot disagree about position.
+        for body, expect in (('noise().write(o0)\n/*a\nb*/', (4, 4)),
+                             ('noise().write(o0) //eof', (2, 24))):
+            got = lex(HEAD + body)
+            self.assertEqual((got[-1].line, got[-1].col), expect, body)
+            # A truncated stream carries no EOF; the parser must derive the
+            # same coordinate from the last token's `end_line`/`end_col`.
+            truncated = got[:-1]
+            self.assertNotEqual(truncated[-1].type, 'EOF', body)
+            restored = parse(truncated, REGISTRY)
+            self.assertEqual(restored['plans'], parse(got, REGISTRY)['plans'], body)
+            self.assertTrue(restored['plans'], body)
+
+    def test_synthesised_eof_ignores_a_string_lexeme_that_is_not_its_source(self):
+        # A STRING lexeme is the *content* (quotes stripped, escapes kept), so
+        # measuring it puts the restored EOF inside the literal: the source
+        # `noise("a")` ends at 2:20 but its lexeme `a` would restore 2:14, and
+        # `"a\"b"`'s lexeme `a\"b` would even run past end of source. The
+        # recorded span must win over the lexeme.
+        src = HEAD + 'noise("a\\"b").write(o0)'
+        got = lex(src)
+        string_tok = [t for t in got if t.type == 'STRING'][0]
+        self.assertEqual(string_tok.type, 'STRING')
+        self.assertEqual(string_tok.lexeme, 'a\\"b')
+        self.assertEqual((string_tok.end_line, string_tok.end_col), (2, 13))
+        # Rebuild without the span, exactly like a caller-built token, and
+        # confirm the lexeme-derived fallback is *not* end of source while the
+        # lexer's own EOF is.
+        self.assertEqual((got[-1].line, got[-1].col), (2, 24))
+        self.assertNotEqual(string_tok.col + len(string_tok.lexeme), 24)
+        # A truncated stream that ends *on* the STRING must restore the
+        # scanner's EOF from the span: `noise("a\"b"` ends at 2:13, while the
+        # lexeme `a\"b` is 4 units wide, so lexeme arithmetic would say 2:11.
+        # The unclosed `(` makes the restored coordinate observable.
+        tight = lex(HEAD + 'noise("a\\"b"')
+        self.assertEqual(tight[-2].lexeme, 'a\\"b')
+        self.assertEqual((tight[-2].line, tight[-2].col), (2, 7))
+        self.assertEqual((tight[-1].line, tight[-1].col), (2, 13))
+        with self.assertRaises(DslSyntaxError) as caught:
+            parse(tight[:-1], REGISTRY)
+        self.assertEqual(caught.exception.diagnostic['code'], 'P002')
+        self.assertEqual((caught.exception.line, caught.exception.col), (2, 13))
+        self.assertNotEqual((caught.exception.line, caught.exception.col),
+                            (2, tight[-2].col + len(tight[-2].lexeme)))
+
+    def test_dropped_eof_after_a_string_or_func_lands_on_the_scanned_span(self):
+        # The regression case: the EOF token is gone (a truncated stream), so
+        # `parse` must synthesise one. For STRING/FUNC the lexeme is the
+        # *content*, not the source, so lexeme arithmetic lands inside the
+        # literal; only the recorded span reproduces the scanner's EOF. The
+        # diagnostic coordinate makes the difference observable: `noise("a"` is
+        # 10 units wide, so a span-less restore reports 2:8 instead of 2:10.
+        for body in ('noise("a"', 'noise(()=>1', 'noise(()=>"a\\"b"',
+                     'noise("""ab\ncd"""'):
+            src = HEAD + body
+            got = lex(src)
+            self.assertEqual(got[-1].type, 'EOF', body)
+            last = got[-2]
+            self.assertIn(last.type, ('STRING', 'FUNC'), body)
+            span = (last.end_line, last.end_col)
+            lexer_eof = (got[-1].line, got[-1].col)
+            contract = self.contract_eof(src)
+            # Tier 1: the lexer's recorded span already agrees with both the
+            # EOF token it emits and the source-level contract.
+            self.assertNotIn(None, span, body)
+            self.assertEqual(span, lexer_eof, body)
+            self.assertEqual(lexer_eof, contract, body)
+            # Tier 2: the span-less fallback would *not* reach that
+            # coordinate, so the assertion above cannot pass by accident.
+            breaks = last.lexeme.count('\n')
+            tail = last.lexeme.rsplit('\n', 1)[-1]
+            fallback = ((last.line + breaks,
+                         1 + sum(2 if ord(c) > 0xFFFF else 1 for c in tail))
+                        if breaks else
+                        (last.line,
+                         last.col + sum(2 if ord(c) > 0xFFFF else 1
+                                        for c in last.lexeme)))
+            self.assertNotEqual(fallback, lexer_eof, body)
+            # Tier 3: the parser restores the EOF from the span, so a truncated
+            # stream reports the unclosed `(` at the scanner's EOF, not at the
+            # end of the lexeme. This is the pin the base parser fails.
+            with self.assertRaises(DslSyntaxError) as caught:
+                parse(got[:-1], REGISTRY)
+            error = caught.exception
+            self.assertEqual(error.diagnostic['code'], 'P002', body)
+            self.assertEqual((error.line, error.col), lexer_eof, body)
+            self.assertEqual(error.diagnostic['location'],
+                             {'line': contract[0], 'column': contract[1]}, body)
+            # Tier 4: caller-built tokens carry no span, so the documented
+            # fallback still applies and is never silently 1:1.
+            stripped = [Token(t.type, t.lexeme, t.line, t.col) for t in got[:-1]]
+            with self.assertRaises(DslSyntaxError) as caught:
+                parse(stripped, REGISTRY)
+            self.assertEqual((caught.exception.line, caught.exception.col),
+                             fallback, body)
+            self.assertNotEqual((caught.exception.line, caught.exception.col),
+                                (1, 1), body)
+
+    def test_trailing_comment_eof_is_past_the_comment_on_both_break_spellings(self):
+        # Trailing `//` at EOF with and without the final CRLF: the last
+        # meaningful token is the COMMENT, and EOF is one past the last unit of
+        # the last line -- for the CRLF spelling the CR sits inside the lexeme
+        # and the LF moves EOF to the next line, so the two must not collapse.
+        for body, lexeme, start, expect in (
+                ('noise().write(o0) //eof', '//eof', (2, 19), (2, 24)),
+                ('noise().write(o0) //eof\r\n', '//eof\r', (2, 19), (3, 1))):
+            src = HEAD + body
+            got = lex(src)
+            self.assertEqual(got[-1].type, 'EOF', body)
+            self.assertEqual((got[-2].type, got[-2].lexeme,
+                              got[-2].line, got[-2].col),
+                             ('COMMENT', lexeme) + start, body)
+            self.assertEqual((got[-1].line, got[-1].col), expect, body)
+            self.assertEqual(expect, self.contract_eof(src), body)
+            # An earlier meaningful token must not be mistaken for the last.
+            before = [t for t in got if t.type not in ('COMMENT', 'EOF')][-1]
+            self.assertEqual((before.type, before.lexeme), ('RPAREN', ')'), body)
+            self.assertLess((before.line, before.col), start, body)
+            # Truncating the EOF still recovers the same comment coordinate,
+            # and parsing the truncated stream yields the same plans.
+            self.assertEqual(parse(got[:-1], REGISTRY)['plans'],
+                             parse(got, REGISTRY)['plans'], body)
+            self.assertTrue(compile_graph(src, REGISTRY)['passes'], body)
+
+    def test_restored_eof_is_not_a_silent_1_1_when_the_last_token_has_a_span(self):
+        # Guard the guard: the fallback to 1:1 is only for tokens with no
+        # usable line/col. A COMMENT carries no span, so the restored EOF must
+        # come from lexeme arithmetic; it lands one past the comment (never
+        # 1:1, never before the comment). The trailing `\n` is whitespace, so
+        # the lexer is a column further right (3:1) -- that divergence is
+        # pinned, not papered over, because a comment-only program reports the
+        # missing `search` at the restored coordinate.
+        src = HEAD + 'noise().write(o0) /* é */\n'
+        got = lex(src)
+        comment = got[-2]
+        self.assertEqual(comment.type, 'COMMENT')
+        self.assertEqual((comment.line, comment.col), (2, 19))
+        self.assertEqual((comment.end_line, comment.end_col), (None, None))
+        self.assertEqual((got[-1].line, got[-1].col), (3, 1))
+        restored = parse(got[:-1], REGISTRY)
+        self.assertEqual(restored['plans'], parse(got, REGISTRY)['plans'])
+        # The coordinate is observable through the comment-only program, whose
+        # `search` diagnostic sits at the restored EOF.
+        with self.assertRaises(DslSyntaxError) as caught:
+            parse(lex('/* é */')[0:1], REGISTRY)
+        self.assertEqual(caught.exception.diagnostic['code'], 'P004')
+        self.assertEqual((caught.exception.line, caught.exception.col), (1, 8))
 
 
 if __name__ == '__main__':

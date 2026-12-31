@@ -111,14 +111,24 @@ def parse(tokens, registry=None, options=None, **kwargs):
         if normalized:
             last = normalized[-1]
             if _usable_coord(last.line) and _usable_coord(last.col):
-                lexeme = last.lexeme or ''
-                breaks = lexeme.count('\n')
-                if breaks:
-                    line = last.line + breaks
-                    col = _u16_len(lexeme.rsplit('\n', 1)[-1]) + 1
+                # Prefer the span the lexer actually scanned. `lexeme` is the
+                # *content* of a STRING/FUNC token, so measuring it lands inside
+                # the token (a restored EOF at 3:10 for `noise("a"` whose source
+                # ends at 3:12), and a quote-heavy lexeme such as `"a\"b"` would
+                # even run past end of source.
+                end_line = getattr(last, 'end_line', None)
+                end_col = getattr(last, 'end_col', None)
+                if _usable_coord(end_line) and _usable_coord(end_col):
+                    line, col = end_line, end_col
                 else:
-                    line = last.line
-                    col = last.col + _u16_len(lexeme)
+                    lexeme = last.lexeme or ''
+                    breaks = lexeme.count('\n')
+                    if breaks:
+                        line = last.line + breaks
+                        col = _u16_len(lexeme.rsplit('\n', 1)[-1]) + 1
+                    else:
+                        line = last.line
+                        col = last.col + _u16_len(lexeme)
         normalized.append(Token(T.EOF, '', line, col))
     return _Parser(normalized, registry, opts)._parse_program()
 

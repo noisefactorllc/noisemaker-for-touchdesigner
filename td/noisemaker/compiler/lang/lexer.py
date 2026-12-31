@@ -393,16 +393,19 @@ def lex(src):
                 expr = src[expr_start:j].strip()
                 if not expr:
                     fail('L001', f"Empty arrow function body at line {start_line} col {start_col}", i, j)
-                tokens.append(Token(T.FUNC, expr, start_line, start_col))
                 # The blanked-out run can span lines (a nested group or comment).
                 # Positions after it resume on the last line, so `line` and `col`
                 # follow the same convention as the top-level loop.
                 blanked = src[i:j]
                 if '\n' in blanked:
-                    line += blanked.count('\n')
-                    col = _u16_len(blanked.rsplit('\n', 1)[-1]) + 1
+                    end_line = line + blanked.count('\n')
+                    end_col = _u16_len(blanked.rsplit('\n', 1)[-1]) + 1
                 else:
-                    col += _u16_len(blanked)
+                    end_line = line
+                    end_col = col + _u16_len(blanked)
+                tokens.append(Token(T.FUNC, expr, start_line, start_col,
+                                    end_line, end_col))
+                line, col = end_line, end_col
                 i = j
                 continue
             # else fall through: '(' handled by single-char punctuation below
@@ -438,13 +441,14 @@ def lex(src):
             if j >= n - 2 or not (at(j) == '"' and at(j + 1) == '"' and at(j + 2) == '"'):
                 fail('L002', f"Unterminated triple-quoted string at line {start_line} col {start_col}", i, n)
             content = src[i + 3:j]
-            tokens.append(Token(T.STRING, content, start_line, start_col))
             # multi-line col fixup (reference/01 §1.4 rule 15)
             lines = content.split('\n')
             if len(lines) > 1:
                 col = _u16_len(lines[-1]) + 4
             else:
                 col += _u16_len(src[i:j + 3])
+            tokens.append(Token(T.STRING, content, start_line, start_col,
+                                line, col))
             i = j + 3
             continue
 
@@ -471,14 +475,17 @@ def lex(src):
                 # A bare CR is the break, so the span stops before a following LF.
                 fail('L002', f"Unterminated string literal at line {line} col {col}", i, j)
             content = src[i + 1:j]
-            tokens.append(Token(T.STRING, content, start_line, start_col))
             # An escaped line break advances the logical line (LF, or the LF of
             # CRLF); the col is the UTF-16 length of the last line, plus the
             # closing quote and opening quote/delimiter handoff.
-            col = (_u16_len(content.rsplit('\n', 1)[-1]) + 2
-                   if '\n' in content
-                   else col + _u16_len(src[i:j + 1]))
-            line += content.count('\n')
+            end_col = (_u16_len(content.rsplit('\n', 1)[-1]) + 2
+                       if '\n' in content
+                       else col + _u16_len(src[i:j + 1]))
+            end_line = line + content.count('\n')
+            tokens.append(Token(T.STRING, content, start_line, start_col,
+                                end_line, end_col))
+            col = end_col
+            line = end_line
             i = j + 1
             continue
 
