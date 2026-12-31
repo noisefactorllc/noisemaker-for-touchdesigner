@@ -77,6 +77,56 @@ class TestPartsCompiler(unittest.TestCase):
         chain = self._validate(body)['plans'][0]['chain']
         self.assertEqual([s['args']['mode']['value'] for s in chain[1:4]], [2, 1, 0])
 
+    def test_part_expanded_twice_under_maybe_matches_independent_expansions(self):
+        # A part used twice in a taken maybe body must expand once per call: each
+        # call draws its own arguments (override `m:2`, part default `m:1`), and a
+        # direct call after the branch still reads the outer `let m = 0`.
+        decl = 'let m = 0\npart tone { let m = 1\n.invert(mode:m) }\n'
+        chain = self._validate(
+            decl + 'noise().maybe(1) { .use(tone,m:2).use(tone) }.invert(mode:m).write(o0)'
+        )['plans'][0]['chain']
+        self.assertEqual(
+            [(s['op'], s['usePath'], s['args']['mode']['value']) for s in chain[1:3]],
+            [('filter.invert', ['use_1'], 2), ('filter.invert', ['use_2'], 1)])
+        # The call following the taken branch keeps the outer scope (`m = 0`).
+        self.assertEqual((chain[3].get('usePath'), chain[3]['args']['mode']['value']), (None, 0))
+
+        def modes(body):
+            graph = compile_graph(source(body), self.registry)
+            return [p['uniforms']['mode'] for p in graph['passes'] if p['func'] == 'invert']
+
+        # Ordered per-call values of the repeated part, then the following direct call.
+        repeated = modes(decl + 'noise().maybe(1) { .use(tone,m:2).use(tone) }'
+                                '.invert(mode:m).write(o0)')
+        self.assertEqual(repeated, [2, 1, 0])
+        # Same values, in order, as expanding each call independently outside maybe.
+        independent = [modes(decl + f'noise().use(tone{arg}).write(o0)')[0]
+                       for arg in (',m:2', '')] + [modes(decl + 'noise().invert(mode:m).write(o0)')[0]]
+        self.assertEqual(repeated, independent)
+        # The following call is unaffected by the branch: no part `let m = 1` leak.
+        self.assertEqual(repeated[2], modes(decl + 'noise().invert(mode:m).write(o0)')[0])
+
+    def test_untaken_maybe_does_not_expand_part_or_leak_scope(self):
+        # `maybe(0)` drops the branch, so the part use never expands and the call
+        # after it still reads the outer `let m = 0` instead of the part's `m = 1`.
+        decl = 'let m = 0\npart tone { let m = 1\n.invert(mode:m) }\n'
+        chain = self._validate(
+            decl + 'noise().maybe(0) { .use(tone,m:2) }.invert(mode:m).write(o0)'
+        )['plans'][0]['chain']
+        self.assertEqual([s['op'] for s in chain], ['synth.noise', 'filter.invert', '_write'])
+        self.assertEqual([s.get('usePath') for s in chain], [None, None, None])
+        self.assertEqual(chain[1]['args']['mode']['value'], 0)
+
+    def test_circular_part_nesting_reports_the_expansion_path(self):
+        # The expansion limit refuses a part that reaches itself and names the cycle.
+        for body, path in [
+            ('part a { .use(a) }\nnoise().use(a).write(o0)', 'a -> a'),
+            ('part a { .use(b) }\npart b { .use(a) }\nnoise().use(a).write(o0)', 'a -> b -> a'),
+        ]:
+            with self.subTest(body=body):
+                diags = self._validate(body, ['S012'])['diagnostics']
+                self.assertIn(f'part nesting is circular: {path}', diags[0]['message'])
+
     def test_numeric_override_feeds_define_of_part_bound_call(self):
         # A part-bound number keeps its binding name in `{_varRef, value}` so local
         # overrides survive; the expander must read `value` out of that wrapper when
