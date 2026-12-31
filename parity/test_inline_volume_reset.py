@@ -21,6 +21,7 @@ TAIL = 'write(o0)\nrender(o0)\n'
 INLINE = HEADER + 'noise3d(volumeSize: x16).solid(color: #00ff00).render3d().' + TAIL
 SOLID_ONLY = HEADER + 'solid(color: #00ff00).render3d().' + TAIL
 DIRECT = HEADER + 'noise3d(volumeSize: x16).render3d().' + TAIL
+AFTER_INLINE = HEADER + 'noise3d(volumeSize: x16).solid(color: #00ff00).noise3d().' + TAIL
 
 NOISE_CACHE = 'node_0_volumeCache'
 NOISE_GEO = 'node_0_geoBuffer'
@@ -67,6 +68,23 @@ class TestInlineVolumeReset(unittest.TestCase):
             if pass_def.get('func') == 'render3d':
                 for ref in pass_def['inputs'].values():
                     self.assertFalse(ref.endswith('volumeCache'), ref)
+
+    def test_starter_after_inline_resets_the_volume_cursor(self):
+        # A 2D starter clears the 3D cursor, so the noise3d after it must own a
+        # fresh volume: its own cache and its own volumeSize default, not the
+        # pre-starter x16 cache or the x16 size.
+        graph = compile_graph(AFTER_INLINE, self.registry)
+        noises = [p for p in graph['passes'] if p.get('func') == 'noise3d']
+        self.assertEqual(len(noises), 2)
+        first, second = noises
+        self.assertEqual(first['uniforms']['volumeSize'], 16)
+        self.assertEqual(second['outputs'], {'color': 'node_2_volumeCache',
+                                             'geoOut': 'node_2_geoBuffer'})
+        self.assertEqual(second['uniforms']['volumeSize'], 64)
+        self.assertNotEqual(first['scopedParams']['volumeSize'],
+                            second['scopedParams']['volumeSize'])
+        for tex_id in ('node_2_volumeCache', 'node_2_geoBuffer'):
+            self.assertIn(tex_id, graph['textures'])
 
     def test_direct_noise3d_to_render3d_still_binds_the_cache(self):
         noise = self._only(self.direct, 'noise3d')

@@ -93,6 +93,17 @@ class TestMixedArguments(unittest.TestCase):
         with self.assertRaises(CompileError):
             self.compile('solid(#ff0000, 1, 2).write(o0)')
 
+    def test_mixed_stray_positional_after_splat_still_fails(self):
+        # A mixed call is over the limit when positionals outnumber the slots
+        # the cursor reached, not the parameter count: the colour splat takes
+        # one positional for r/g/b, so the second one already has no slot.
+        with self.assertRaises(CompileError) as ctx:
+            self.compile('solid(#ff0000, 0, alpha: 0).write(o0)')
+        codes = [d.get('code') for d in (ctx.exception.diagnostics or [])]
+        self.assertIn('S009', codes)
+        # Control: the same splat with the alpha slot still unfilled binds it.
+        self.assertEqual(self.uniforms('solid(#ff0000, 0.5).write(o0)')['alpha'], 0.5)
+
     def test_unknown_callee_mixed_compiles_as_let(self):
         # The engine compiles the mixed call itself; only the unknown effect is
         # reported, and only once the value is written.
