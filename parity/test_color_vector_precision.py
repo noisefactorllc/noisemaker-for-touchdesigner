@@ -163,6 +163,110 @@ class ColorVectorPrecisionTests(unittest.TestCase):
                 out = validate(parse(lex(_solid_src(expr)), self.registry), self.registry)
                 self.assertEqual(out['diagnostics'], [])
 
+    # --- the fallback value is the parameter's OWN default -----------------
+
+    def test_fallback_uses_the_parameters_own_default_not_a_shared_one(self):
+        # `halftone.inkColor` defaults to 0.05, not the 0.5 that `solid.color`
+        # uses; a resolve routine that hardcoded one default would pass the
+        # solid cases and silently recolor ink on every failure.
+        src = ('search synth, filter, render\n'
+               'solid().halftone(inkColor: vec3(0.1, 1e400, 0.75)).write(o0)\n'
+               'render(o0)\n')
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        ink = [c['args']['inkColor'] for c in out['plans'][0]['chain']
+               if 'inkColor' in c.get('args', {})]
+        self.assertEqual(ink, [[0.05, 0.05, 0.05]])
+        self.assertNotEqual(ink[0], [0.5, 0.5, 0.5])
+        self.assertEqual(self._plan_arg(src, 'inkColor', call_name='halftone'),
+                         [0.05, 0.05, 0.05])
+        self.assertEqual(self._graph_uniform(src, 'filter.halftone', 'inkColor'),
+                         [[0.05, 0.05, 0.05]])
+
+    def test_a_failing_color_argument_leaves_its_sibling_untouched(self):
+        # Two color parameters in one call resolve independently: the bad one
+        # defaults, the good one keeps the caller's exact components.
+        src = ('search synth, filter, render\n'
+               'solid().halftone(inkColor: vec3(0.1, 0.25, 0.75), '
+               'paperColor: vec3(0.9, 1e400, 0.2)).write(o0)\n'
+               'render(o0)\n')
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertIn("paperColor", out['diagnostics'][0]['message'])
+        self.assertEqual(self._plan_arg(src, 'inkColor', call_name='halftone'),
+                         [0.1, 0.25, 0.75])
+        self.assertEqual(self._plan_arg(src, 'paperColor', call_name='halftone'),
+                         [0.98, 0.96, 0.9])
+        self.assertEqual(self._graph_uniform(src, 'filter.halftone', 'inkColor'),
+                         [[0.1, 0.25, 0.75]])
+        self.assertEqual(self._graph_uniform(src, 'filter.halftone', 'paperColor'),
+                         [[0.98, 0.96, 0.9]])
+
+    def test_sibling_color_arguments_are_not_the_same_list(self):
+        # Both fall back to distinct defaults; aliasing them would let one
+        # caller-visible mutation repaint the other parameter.
+        src = ('search synth, filter, render\n'
+               'solid().halftone(inkColor: vec3(0.1, 1e400, 0.75), '
+               'paperColor: vec4(0.9, 1e400, 0.2, 1)).write(o0)\n'
+               'render(o0)\n')
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002', 'S002'])
+        args = [c['args'] for c in out['plans'][0]['chain']
+                if 'inkColor' in c.get('args', {})][0]
+        self.assertIsNot(args['inkColor'], args['paperColor'])
+        args['inkColor'].append(-1.0)
+        self.assertEqual(args['paperColor'], [0.98, 0.96, 0.9])
+        ink_default = [a.default for a in self.registry._ops['filter.halftone'].args
+                       if a.name == 'inkColor'][0]
+        self.assertEqual(ink_default, [0.05, 0.05, 0.05])
+
+    # --- defaults that are not numeric lists ------------------------------
+
+    def test_text_color_fallback_keeps_the_hex_string_default(self):
+        # `text.color` defaults to a hex STRING, so a rejected vec argument
+        # resolves to '#ffffff', not to an expanded 1.0 triple.
+        src = _text_src('vec3(0.1, 1e400, 0.75)')
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertEqual(self._plan_arg(src, 'color', call_name='text'), '#ffffff')
+        self.assertEqual(self._graph_uniform(src, 'filter.text'), ['#ffffff'])
+
+    def test_hex_literal_argument_is_expanded_while_the_default_is_not(self):
+        # Same parameter, two shapes: a hex literal is converted to components,
+        # the untouched default stays a string. Both must round-trip as-is.
+        src = ('search synth, filter, render\n'
+               'solid().text(color: #ff8000).write(o0)\n'
+               'render(o0)\n')
+        self.assertEqual(self._plan_arg(src, 'color', call_name='text'),
+                         [1.0, 128 / 255.0, 0.0, 1.0])
+        self.assertEqual(self._graph_uniform(src, 'filter.text'),
+                         [[1.0, 128 / 255.0, 0.0, 1.0]])
+        explicit = ('search synth, filter, render\n'
+                    'solid().text(color: vec3(0.1, 0.25, 0.75)).write(o0)\n'
+                    'render(o0)\n')
+        self.assertEqual(self._graph_uniform(explicit, 'filter.text'),
+                         [[0.1, 0.25, 0.75]])
+
+    # --- diagnostic ordering ----------------------------------------------
+
+    def test_component_diagnostics_follow_source_order(self):
+        # Each offending component reports once, in argument order: the
+        # non-finite one keeps the "(got X, requires a finite number)" detail,
+        # a non-numeric one reports without it.
+        cases = (
+            ('vec3(0.1, 1e400, true)', [True, False]),
+            ('vec3(true, 0 / 0, 0.75)', [False, True]),
+        )
+        for expr, finite_first in cases:
+            with self.subTest(expr=expr):
+                out = validate(parse(lex(_solid_src(expr)), self.registry), self.registry)
+                messages = [d['message'] for d in out['diagnostics']]
+                self.assertEqual([d['code'] for d in out['diagnostics']], ['S002', 'S002'])
+                self.assertEqual(['requires a finite number' in m for m in messages],
+                                 finite_first)
+                self.assertTrue(all("in solid()" in m for m in messages))
+                self.assertEqual(self._plan_arg(_solid_src(expr)), [0.5, 0.5, 0.5])
+
 
 if __name__ == '__main__':
     unittest.main()
