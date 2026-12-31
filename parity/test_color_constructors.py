@@ -169,5 +169,86 @@ class ColorConstructorTests(unittest.TestCase):
                 self.assertEqual(_uniforms(graph, 'synth.solid'), [[0.5, 0.5, 0.5]])
 
 
+    def test_four_component_color_accepts_short_vec3_constructor(self):
+        # remap()'s zone0_bounds is a four-component color. A matching-arity
+        # check would reject the three-component form; the constructor
+        # normalizes it to the components written and adds no diagnostic.
+        src = ('search synth, filter, render\n'
+               'solid().remap(zone0_bounds: vec3(1, 0.5, 0.25)).write(o0)\n'
+               'render(o0)\n')
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual(out['diagnostics'], [])
+        graph = compile_graph(src, self.registry)
+        self.assertEqual([p['uniforms']['zone0_bounds'] for p in graph['passes']
+                          if p['effectKey'] == 'synth.remap'], [[1.0, 0.5, 0.25]])
+
+    def test_non_finite_component_in_four_component_color_defaults_whole_argument(self):
+        src = ('search synth, filter, render\n'
+               'solid().remap(zone0_bounds: vec4(1, 0 / 0, 0.25, 1)).write(o0)\n'
+               'render(o0)\n')
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertEqual(out['diagnostics'][0]['message'],
+                         "Argument out of range for 'zone0_bounds' in remap() "
+                         "(got NaN, requires a finite number)")
+        graph = compile_graph(src, self.registry)
+        self.assertEqual([p['uniforms']['zone0_bounds'] for p in graph['passes']
+                          if p['effectKey'] == 'synth.remap'], [[0, 0, 1, 1]])
+
+    def test_array_literal_color_rejects_non_finite_element_with_single_s002(self):
+        # An array literal for a color takes the array path: one non-finite
+        # element names the value once and the parameter's own default replaces
+        # the whole array (no per-component "got 0" noise).
+        src = 'search synth, render\nsolid(color: [1, 0 / 0, 0]).write(o0)\nrender(o0)\n'
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertEqual(out['diagnostics'][0]['message'],
+                         "Argument out of range for 'color' in solid() "
+                         "(got NaN, requires a finite number)")
+        self.assertEqual(_uniforms(compile_graph(src, self.registry), 'synth.solid'),
+                         [[0.5, 0.5, 0.5]])
+
+    def test_array_literal_color_non_number_element_becomes_zero(self):
+        src = 'search synth, render\nsolid(color: [1, "x", 0]).write(o0)\nrender(o0)\n'
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertEqual(out['diagnostics'][0]['message'],
+                         "Array element must be a number for 'color' in solid()")
+        self.assertEqual(_uniforms(compile_graph(src, self.registry), 'synth.solid'),
+                         [[1.0, 0, 0.0]])
+
+    def test_hex_constructor_inside_vec3_is_a_non_number_component(self):
+        # A HEX literal parses to a Color, not a Number, so as a vec3 component
+        # it is a non-number: it contributes 0 with its own S002 instead of
+        # contributing a packed hex value.
+        src = 'search synth, render\nsolid(color: vec3(#ff0000, 0, 0)).write(o0)\nrender(o0)\n'
+        from noisemaker.compiler.lang.lexer import lex
+        from noisemaker.compiler.lang.parser import parse
+        from noisemaker.compiler.lang.validator import validate
+
+        out = validate(parse(lex(src), self.registry), self.registry)
+        self.assertEqual([d['code'] for d in out['diagnostics']], ['S002'])
+        self.assertIn("Argument out of range for 'color' in solid()",
+                      out['diagnostics'][0]['message'])
+        self.assertEqual(_uniforms(compile_graph(src, self.registry), 'synth.solid'),
+                         [[0, 0.0, 0.0]])
+
+
 if __name__ == '__main__':
     unittest.main()

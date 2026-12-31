@@ -190,6 +190,55 @@ class TestChoiceShadow(unittest.TestCase):
         codes = [d.get('code') for d in (ctx.exception.diagnostics or [])]
         self.assertIn('S003', codes)
 
+    def test_choice_name_used_before_its_let_is_declared_is_not_a_choice(self):
+        # `repeat` is a scroll wrap choice and a later statement declares it.
+        # The call site runs before any binding exists, so it must stay the
+        # engine's S003 read-too-early error instead of silently becoming the
+        # `repeat` choice (1); reading a not-yet-assigned name is an error even
+        # when the name also appears in the parameter's choice map.
+        src = (
+            'search synth, filter\n'
+            'solid().scroll(wrap: repeat).write(o0)\n'
+            'let repeat = 0\n'
+            'render(o0)\n'
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_graph(src, self.registry)
+        diags = ctx.exception.diagnostics or []
+        self.assertEqual([d.get('code') for d in diags], ['S003'])
+        self.assertEqual(diags[0]['message'], "Variable used before assignment: 'repeat'")
+
+    def test_string_choice_used_before_its_let_is_declared_is_not_a_choice(self):
+        # Same rule on a string-typed choice: `serif` maps to 'serif' for
+        # text()'s font, but only a declared let makes the name readable, so
+        # the forward read stays S003 rather than binding the choice.
+        src = (
+            'search synth, filter\n'
+            'solid().text(font: serif, text: "a").write(o0)\n'
+            'let serif = 3\n'
+            'render(o0)\n'
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_graph(src, self.registry)
+        diags = ctx.exception.diagnostics or []
+        self.assertEqual([d.get('code') for d in diags], ['S003'])
+        self.assertEqual(diags[0]['message'], "Variable used before assignment: 'serif'")
+
+    def test_choice_still_beats_a_let_declared_more_than_once(self):
+        # A name declared before the call keeps the choice even when a second
+        # `let` re-declares it after the call: the in-scope binding is what
+        # makes the read legal, and the selector is still the choice (1), not
+        # the earlier let (0) or the later one (2).
+        src = (
+            'search synth, filter\n'
+            'let repeat = 0\n'
+            'solid().scroll(wrap: repeat).write(o0)\n'
+            'let repeat = 2\n'
+            'render(o0)\n'
+        )
+        graph = compile_graph(src, self.registry)
+        self.assertEqual(self._uniform(graph, 'scroll', 'wrap'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
