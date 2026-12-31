@@ -1101,5 +1101,51 @@ class PointsRenderNoEmitTests(unittest.TestCase):
             backend._build_points(p, graph)
 
 
-if __name__ == "__main__":
+class RunIfAutomationConstancyTests(unittest.TestCase):
+    """`runIf` with a time-varying selector must keep its pass built, like `skipIf`."""
+
+    @staticmethod
+    def _pass(uniforms, conditions):
+        from noisemaker.runtime.render_graph import Pass
+        return Pass(
+            id="r0", pass_type="effect", namespace="synth", func="f",
+            prog_name="f", program="f", uniforms=uniforms, conditions=conditions,
+        )
+
+    def test_time_varying_run_if_selector_keeps_pass_built(self):
+        from noisemaker.compiler.dsl_compiler import compile_graph
+        from noisemaker.compiler.lang.effect_registry import EffectRegistry
+        from noisemaker.runtime.render_graph import RenderGraph
+
+        reg = EffectRegistry.load_from_directory()
+        graph = RenderGraph.from_dict(compile_graph(
+            "search synth, render\n"
+            "solid().pointsEmit().pointsBillboardRender(viewMode: perspective, aperture: osc(min: 0, max: 5)).write(o0)\n"
+            "render(o0)\n",
+            reg,
+        ))
+        osc_aperture = next(
+            p.uniforms['aperture'] for p in graph.passes
+            if (p.uniforms or {}).get('aperture', {}).get('type') == 'Oscillator'
+        )
+        backend = td_backend.TDBackend(None, "/unused", time=0.0)
+        run_if = self._pass({'aperture': osc_aperture},
+                            {'runIf': [{'uniform': 'aperture', 'equals': 5}]})
+        self.assertFalse(backend._should_skip_pass(run_if))
+
+        # A constant selector still gates normally, in both directions.
+        const_yes = self._pass({'gate': 1}, {'runIf': [{'uniform': 'gate', 'equals': 1}]})
+        const_no = self._pass({'gate': 1}, {'runIf': [{'uniform': 'gate', 'equals': 2}]})
+        self.assertFalse(backend._should_skip_pass(const_yes))
+        self.assertTrue(backend._should_skip_pass(const_no))
+
+        # Every condition in a multi-entry runIf is honoured, not just the first.
+        multi = self._pass(
+            {'a': 1, 'b': 3},
+            {'runIf': [{'uniform': 'a', 'equals': 1}, {'uniform': 'b', 'equals': 2}]},
+        )
+        self.assertTrue(backend._should_skip_pass(multi))
+
+
+if __name__ == '__main__':
     unittest.main()

@@ -156,6 +156,68 @@ class TexturePolicyAndClearTests(unittest.TestCase):
         for p in graph['passes']:
             self.assertNotIn('clear', p)
 
+    def test_container_mismatched_policy_fields_are_dropped_on_the_compile_path(self):
+        """A definition that puts a policy in the WRONG container must not leak it.
+
+        `_parse_texture_spec` copies filter/mipmaps/persistent verbatim, so the
+        container split is enforced only by `_normalize_texture`. Probe both
+        directions through the real compile_graph path (not the helper):
+          * 3D texture (incl. a spec physically declared under "textures" with
+            is3D:true) -> filter kept, mipmaps/persistent dropped;
+          * 2D texture -> filter dropped, mipmaps/persistent kept.
+        """
+        reg = EffectRegistry.load_from_directory()
+        reg.register({
+            'format': 'noisemaker-portable-effect',
+            'version': 2,
+            'name': 'SplitProbe',
+            'namespace': 'user',
+            'func': 'splitProbe',
+            'textures': {
+                'twoD': {
+                    'width': 'screen',
+                    'height': 'screen',
+                    'format': 'rgba16f',
+                    'is3D': False,
+                    'filter': 'nearest',
+                    'mipmaps': False,
+                    'persistent': True,
+                },
+                'threeDUnder2D': {
+                    'width': 8,
+                    'height': 8,
+                    'depth': 8,
+                    'format': 'rgba16f',
+                    'is3D': True,
+                    'filter': 'linear',
+                    'mipmaps': True,
+                    'persistent': True,
+                },
+            },
+            'passes': [
+                {
+                    'name': 'probe',
+                    'program': 'probe',
+                    'inputs': {'twoD': 'twoD', 'threeDUnder2D': 'threeDUnder2D'},
+                    'outputs': {'fragColor': 'splitOut'},
+                },
+            ],
+        })
+
+        graph = compile_graph('search user\nsplitProbe().write(o0)\nrender(o0)\n', reg)
+        textures = graph['textures']
+
+        two_d = textures['node_0_twoD']
+        self.assertNotIn('filter', two_d)
+        self.assertIs(two_d.get('mipmaps'), False)
+        self.assertIs(two_d.get('persistent'), True)
+
+        three_d = textures['node_0_threeDUnder2D']
+        self.assertIs(three_d.get('is3D'), True)
+        self.assertEqual(three_d.get('filter'), 'linear')
+        self.assertNotIn('mipmaps', three_d)
+        self.assertNotIn('persistent', three_d)
+
     def test_empty_filter_omitted_and_container_split_enforced(self):
         from noisemaker.compiler.dsl_compiler import _normalize_texture
 

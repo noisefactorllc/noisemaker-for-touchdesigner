@@ -644,7 +644,13 @@ class TDBackend:
             for cond in run_if:
                 if not isinstance(cond, dict):
                     continue
-                if not self._strict_equals(_read(cond.get('uniform')), cond.get('equals')):
+                name = cond.get('uniform')
+                # Symmetric with the skipIf guard above: a time-varying `runIf` selector must keep
+                # its pass built, otherwise a frame where the automation merely happens not to
+                # match silently deletes the pass from the whole TD network for the rest of the run.
+                if name in uniforms and not self._is_constant_automation(uniforms[name]):
+                    continue
+                if not self._strict_equals(_read(name), cond.get('equals')):
                     return True
         return False
 
