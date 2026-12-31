@@ -212,6 +212,38 @@ class DirectTextureRebindTests(unittest.TestCase):
         self.assertEqual(len([p for p in passes if p['func'] == 'noise']), 1)
         self.assertNotEqual(blend['inputs']['inputTex'], edge)
 
+    def test_a_copied_saved_call_draws_the_same_element_as_its_source(self):
+        # `d = c` copies a call that was itself an invocation (`c = a()`), and
+        # `e = d` copies that copy. No hop may allocate a fresh draw for the
+        # copied call site: every name must resolve to the element `c` holds.
+        base = 'let a = noise()\nlet c = a()\nlet d = c\nlet e = d\n'
+        passes = _compile(base + 'noise().blendMode(blendTex: c).write(o0)\n',
+                          self.registry)[1]
+        blend, edge = _blend_edge(passes)
+        element = _edge_pass(passes, edge)
+        outer = _edge_pass(passes, blend['inputs']['inputTex'])
+        # Non-vacuous: the element is a draw of its own, not the statement's.
+        self.assertIsNot(outer, element)
+        self.assertEqual(element['func'], 'noise')
+        self.assertEqual(element['effectKey'], 'synth.noise')
+        self.assertNotEqual(element['uniforms'].get('seed'),
+                            outer['uniforms'].get('seed'))
+        for use in ('c', 'd', 'd()', 'e', 'e()'):
+            with self.subTest(use=use):
+                _, _, producer = self.blend_producer(
+                    base + 'noise().blendMode(blendTex: %s).write(o0)\n' % use
+                )
+                # The copy resolves to the element, not to a new allocation ...
+                self.assertEqual(
+                    (producer['func'], producer['effectKey'],
+                     producer['uniforms'].get('seed')),
+                    (element['func'], element['effectKey'],
+                     element['uniforms'].get('seed')),
+                )
+                # ... and never to the statement's own draw.
+                self.assertNotEqual(producer['uniforms'].get('seed'),
+                                    outer['uniforms'].get('seed'))
+
     def test_ordinary_call_still_resolves(self):
         # `c` holds a plain noise; both forms must wire c's own draw, not the
         # statement's outer noise.

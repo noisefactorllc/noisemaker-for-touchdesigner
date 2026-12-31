@@ -101,6 +101,29 @@ class IndirectAliasCycleTest(unittest.TestCase):
                                  errors[0]['message'])
                 self.assertEqual('a', errors[0]['identifier'])
 
+    def test_a_cycle_path_read_twice_in_one_call_is_reported_once(self):
+        # Two arguments of the same call re-read the let being declared, so
+        # the same path is walked twice. It is one cycle, reported once, and
+        # an unrelated cycle in the same program is still reported separately.
+        for body in ('let a = noise(seed: a, x: a)\nnoise()',
+                     'let a = noise(seed: a).scroll(a, a)\nnoise()',
+                     'let a = noise(seed: a, x: a)\n'
+                     'let b = noise(seed: b)\nnoise()'):
+            with self.subTest(body=body):
+                with self.assertRaises(CompileError) as raised:
+                    self._compile(body)
+                errors = [d for d in raised.exception.diagnostics
+                          if d['severity'] == 'error']
+                self.assertEqual(['S001'] * len(errors),
+                                 [d['code'] for d in errors])
+                self.assertEqual(['Automation cycle detected: a -> a'],
+                                 [d['message'] for d in errors
+                                  if d['identifier'] == 'a'])
+                self.assertEqual(len(errors), 2 if 'let b' in body else 1)
+                self.assertEqual(['b'] if 'let b' in body else [],
+                                 [d['identifier'] for d in errors
+                                  if d['identifier'] != 'a'])
+
     def test_a_solid_alias_cycle_names_solid_not_noise(self):
         with self.assertRaises(CompileError) as raised:
             self._compile('let a = solid\nlet solid = a\nnoise()')
