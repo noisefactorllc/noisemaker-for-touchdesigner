@@ -35,6 +35,23 @@ POINTS_INLINE = (SEARCH_POINTS
                    '.pointsRender().write(o0)\n' + RENDER)
 POINTS_UNSET = (SEARCH_POINTS + 'noise().pointsEmit(stateSize: x64)'
                 '.pointsRender().write(o0)\n' + RENDER)
+# remap is a starter chain here, so the chain's own surface must land in zone0.
+MIDCHAIN_UNSET = SEARCH + 'noise().remap().write(o0)\n' + RENDER
+ZONES = ', '.join('zone%dTex: noise()' % i for i in range(8))
+ALL_ZONES = SEARCH + 'remap(%s).write(o0)\n' % ZONES + RENDER
+ZONE_OUT_OF_RANGE = SEARCH + 'remap(zone8Tex: noise()).write(o0)\n' + RENDER
+# A saved call (`d` copies the declaration of `c`, drawn after `b` is rebound)
+# remapped beside an unrelated neighbour `d0`, whose name shares its prefix.
+SAVED_HEAD = SEARCH_MIXER + 'seed 7\n'
+SAVED_DECL = SAVED_HEAD + (
+    'let b = noise().noise()\n'
+    'let a = b()\n'
+    'let c = a()\n'
+    'let b = noise\n'
+    'let d = c\n')
+PREFIX_NEIGHBOR = SAVED_DECL + (
+    'let d0 = noise()\n'
+    'remap(zone0Tex: d(), zone1Tex: d0()).write(o0)\n' + RENDER)
 
 
 class TestRemapTexture(unittest.TestCase):
@@ -87,6 +104,169 @@ class TestRemapTexture(unittest.TestCase):
         messages = [d.get('message') for d in (ctx.exception.diagnostics or [])]
         self.assertTrue(any("Unknown effect: 'nosucheffect'" in (m or '') for m in messages),
                         messages)
+
+    def test_unknown_effect_inside_inline_texture_points_at_the_call(self):
+        # The error must name the inline chain, not the remap() that feeds on it.
+        with self.assertRaises(CompileError) as ctx:
+            self._compile(SEARCH + 'remap(zone0Tex: noise().nosucheffect()).write(o0)\n' + RENDER)
+        diags = [d for d in (ctx.exception.diagnostics or [])
+                 if "Unknown effect: 'nosucheffect'" in (d.get('message') or '')]
+        self.assertEqual(len(diags), 1, ctx.exception.diagnostics)
+        self.assertEqual('S001', diags[0].get('code'))
+        # `nosucheffect` starts at column 25 of the remap line.
+        self.assertEqual({'line': 2, 'column': 25}, diags[0].get('location'))
+
+    def test_untouched_zones_stay_unbound_between_two_inline_textures(self):
+        # Only the authored zones turn active; the neighbours keep the unset
+        # default, and each inline chain gets its own producer surface.
+        graph = self._compile(SEARCH + 'remap(zone0Tex: noise(), zone2Tex: noise()).write(o0)\n'
+                              + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        active = {k: v for k, v in remap[0]['uniforms'].items()
+                  if k.endswith('_active') and v}
+        self.assertEqual({'zone0_active': 1, 'zone2_active': 1}, active)
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual('node_1_out', remap[0]['inputs'].get('zone2_tex'))
+        for zone in ('zone1_tex', 'zone3_tex', 'zone7_tex'):
+            self.assertEqual('none', remap[0]['inputs'].get(zone), zone)
+        self.assertEqual(2, len(self._passes(graph, 'noise')))
+
+    def test_last_zone_binds_its_inline_texture(self):
+        graph = self._compile(SEARCH + 'remap(zone7Tex: noise()).write(o0)\n' + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone7_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone7_active'))
+        self.assertEqual(0, remap[0]['uniforms'].get('zone0_active'))
+
+    def test_starter_chain_owns_zone0_when_no_zone_is_authored(self):
+        # `noise().remap()` makes remap a mid-chain starter: the chain's own
+        # surface must be routed into the first free zone, not dropped.
+        graph = self._compile(MIDCHAIN_UNSET)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone0_active'))
+        self.assertEqual(0, remap[0]['uniforms'].get('zone1_active'))
+        self.assertEqual(1, len(self._passes(graph, 'noise')))
+
+    def test_authored_zone0_pushes_the_starter_chain_to_zone1(self):
+        graph = self._compile(SEARCH + 'noise().remap(zone0Tex: noise()).write(o0)\n' + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        # The authored inline chain keeps zone0; the starter chain avoids it.
+        self.assertEqual('node_1_out', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone1_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone0_active'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone1_active'))
+
+    def test_starter_chain_is_not_bound_when_every_zone_is_authored(self):
+        # Eight authored zones exhaust the surface slots, so the chain's own
+        # surface must stay unbound instead of displacing an authored zone.
+        graph = self._compile(SEARCH + 'noise().remap(%s).write(o0)\n' % ZONES + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        bound = {remap[0]['inputs'].get('zone%d_tex' % i) for i in range(8)}
+        self.assertEqual({'node_%d_out' % n for n in range(1, 9)}, bound)
+        self.assertNotIn('node_0_out', remap[0]['inputs'].values())
+        self.assertEqual(9, len(self._passes(graph, 'noise')))
+        self.assertTrue(all(remap[0]['uniforms'].get('zone%d_active' % i) == 1
+                            for i in range(8)))
+
+    def test_active_uniform_agrees_with_binding_for_every_source(self):
+        # One invariant over all four surface sources: a zone is active iff it
+        # binds something, and everything bound resolves to a declared texture.
+        sources = (UNSET,
+                   INLINE,
+                   SEARCH + 'noise().write(o1)\n'
+                            'remap(zone3Tex: read(o1), zone6Tex: none).write(o0)\n' + RENDER,
+                   SEARCH + 'noise().remap(zone2Tex: noise(), zone5Tex: noise()).write(o0)\n'
+                            + RENDER)
+        for src in sources:
+            graph = self._compile(src)
+            remap = self._passes(graph, 'remap')
+            self.assertEqual(len(remap), 1, src)
+            for zone in range(8):
+                bound = remap[0]['inputs'].get('zone%d_tex' % zone)
+                active = remap[0]['uniforms'].get('zone%d_active' % zone)
+                self.assertEqual(active == 1, bound != 'none', (src, zone, bound, active))
+                if active == 1:
+                    self.assertTrue(bound in graph['textures'] or bound.startswith('global_'),
+                                    (src, zone, bound))
+
+    def test_zone_out_of_range_reports_s001_at_the_key(self):
+        with self.assertRaises(CompileError) as ctx:
+            self._compile(ZONE_OUT_OF_RANGE)
+        diags = [(d.get('code'), d.get('message'), d.get('location'))
+                 for d in (ctx.exception.diagnostics or [])]
+        self.assertEqual([('S001', "Unknown argument 'zone8Tex' for remap()",
+                           {'line': 2, 'column': 17})], diags)
+
+    def test_starter_chain_skips_a_zone_authored_as_none(self):
+        # An explicit `none` still claims zone0: the starter chain must fall
+        # through to the next free zone instead of overwriting the author's
+        # "this zone is empty" and re-activating it.
+        graph = self._compile(SEARCH + 'noise().remap(zone0Tex: none).write(o0)\n' + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual('none', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual(0, remap[0]['uniforms'].get('zone0_active'))
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone1_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone1_active'))
+
+    def test_zone_may_bind_a_global_surface(self):
+        # `read(oX)` needs no producer pass; the zone is active and resolves to
+        # the global, and unbound neighbours stay unbound.
+        graph = self._compile(SEARCH + 'remap(zone0Tex: read(o0)).write(o0)\n' + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual('global_o0', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone0_active'))
+        for zone in ('zone1_tex', 'zone7_tex'):
+            self.assertEqual('none', remap[0]['inputs'].get(zone), zone)
+        self.assertEqual([], self._passes(graph, 'noise'))
+
+    def test_repeated_zone_key_binds_one_producer(self):
+        # A repeated key collapses to a single binding; it must not emit a
+        # second inline chain or leave the zone half-bound.
+        graph = self._compile(SEARCH + 'remap(zone0Tex: noise(), zone0Tex: noise()).write(o0)\n'
+                              + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual('node_0_out', remap[0]['inputs'].get('zone0_tex'))
+        self.assertEqual(1, remap[0]['uniforms'].get('zone0_active'))
+        self.assertEqual(1, len(self._passes(graph, 'noise')))
+
+    def test_saved_declaration_zone_ignores_a_prefix_sharing_neighbour(self):
+        # A saved call remapped into zone0 keeps the seed of the let it was
+        # written in (7) while the unrelated neighbour `d0` -- declared with
+        # `d` as a name prefix -- binds its own producer with its own seed.
+        graph = self._compile(PREFIX_NEIGHBOR)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1, graph['passes'])
+        self.assertEqual(2, len(self._passes(graph, 'noise')))
+        target = self._producer(graph, remap[0]['inputs'].get('zone0_tex'))
+        neighbor = self._producer(graph, remap[0]['inputs'].get('zone1_tex'))
+        self.assertEqual(7, target['uniforms'].get('seed'), target)
+        self.assertEqual(42, neighbor['uniforms'].get('seed'), neighbor)
+        self.assertNotEqual(target['nodeId'], neighbor['nodeId'])
+        self.assertEqual({'zone0_active': 1, 'zone1_active': 1},
+                         {k: v for k, v in remap[0]['uniforms'].items()
+                          if k.endswith('_active') and v})
+
+    def test_prefix_sharing_neighbour_stays_inactive_until_it_is_remapped(self):
+        # The same saved call alone: declaring `d0` must not activate zone1 nor
+        # add a second producer, so the neighbour only binds when it is used.
+        graph = self._compile(SAVED_DECL + 'let d0 = noise()\n'
+                              'remap(zone0Tex: d()).write(o0)\n' + RENDER)
+        remap = self._passes(graph, 'remap')
+        self.assertEqual(len(remap), 1)
+        self.assertEqual(1, len(self._passes(graph, 'noise')))
+        self.assertEqual(7, self._producer(graph, remap[0]['inputs'].get('zone0_tex'))
+                         ['uniforms'].get('seed'))
+        self.assertEqual('none', remap[0]['inputs'].get('zone1_tex'))
+        self.assertEqual(0, remap[0]['uniforms'].get('zone1_active'))
 
     # mashup: layer0Tex carries `colorModeUniform: layer0_active`.
 
