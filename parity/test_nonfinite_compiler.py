@@ -213,6 +213,204 @@ class NonFiniteCompilerTests(unittest.TestCase):
                 self.assertEqual(300, self.value(res, 'loopOffset'))
                 self.assertEqual(['S016'], [d['code'] for d in res['diagnostics']])
 
+    def test_round_then_clamp_reports_the_rounded_value_not_the_source(self):
+        # Discrete ints are rounded BEFORE the range check (reference/02 §6.10),
+        # so the S002 text quotes the rounded integer (8.5 -> got 9) while the
+        # identifier stays the source literal, and a value that rounds back
+        # inside [min, max] is silent. seed's [1, 100] range never binds at 8.5.
+        cases = (
+            ('8.5', 8, 'got 9, clamped to 8', '8.5'),
+            ('-0.5', 1, 'got 0, clamped to 1', '-0.5'),
+            ('8.4', 8, None, None),
+            ('7.5', 8, None, None),
+            ('0.5', 1, None, None),
+        )
+        for expression, expected, text, identifier in cases:
+            with self.subTest(expression=expression):
+                result = self.compile('noise(octaves: %s)' % expression)
+                actual = self.value(result, 'octaves')
+                self.assertEqual(expected, actual)
+                self.assertIs(type(actual), int)
+                if text is None:
+                    self.assertEqual([], result['diagnostics'])
+                else:
+                    self.assertEqual(
+                        [('S002', "Argument out of range for 'octaves' in noise() (%s)" % text,
+                          identifier)],
+                        [(d['code'], d['message'], d['identifier'])
+                         for d in result['diagnostics']])
+        # Same rounding, wider range: 8.5 is in range for seed, so no diagnostic.
+        self.assertEqual(9, self.value(self.compile('noise(seed: 8.5)'), 'seed'))
+        seed = self.compile('noise(seed: -0.5)')
+        self.assertEqual(1, self.value(seed, 'seed'))
+        self.assertEqual(['S002'], [d['code'] for d in seed['diagnostics']])
+
+    def test_let_binding_keeps_the_int_contract_but_reports_null(self):
+        # A let-bound literal is JSON-cloned to null, so the int checks run on
+        # the resolved value: S016 says "got null" and the identifier degrades
+        # to '[Number]' instead of carrying the original literal text. The
+        # exact-integer limit |v| < 2^24 applies to plain finite literals too.
+        for expression, expected in (('16777216', 300), ('-16777216', 300),
+                                     ('16777215.5', 300), ('-16777215.5', -16777215)):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(loopOffset: x)', 'let x = %s\n' % expression)
+                actual = self.value(result, 'loopOffset')
+                self.assertEqual(expected, actual)
+                self.assertIs(type(actual), int)
+                diagnostics = result['diagnostics']
+                if expression == '-16777215.5':
+                    # rounds to -16777215, inside the limit, so it is kept as-is
+                    self.assertEqual([], diagnostics)
+                else:
+                    self.assertEqual(['S016'], [d['code'] for d in diagnostics])
+                    self.assertIn('must round to an exact integer', diagnostics[0]['message'])
+                    self.assertEqual(expression, diagnostics[0]['identifier'])
+        for parameter, default in (('octaves', 2), ('seed', 1), ('speed', 25),
+                                   ('loopOffset', 300)):
+            for expression in ('1 / 0', '-1 / 0', '0 / 0'):
+                with self.subTest(parameter=parameter, expression=expression):
+                    result = self.compile('noise(%s: x)' % parameter, 'let x = %s\n' % expression)
+                    diagnostics = result['diagnostics']
+                    self.assertEqual(default, self.value(result, parameter))
+                    self.assertEqual(['S016'], [d['code'] for d in diagnostics])
+                    self.assertIn('requires a finite number (got null)', diagnostics[0]['message'])
+                    self.assertEqual('[Number]', diagnostics[0]['identifier'])
+
+    def test_diagnostic_position_is_the_offending_node(self):
+        # An inline literal points at the literal column; a `let`-bound value
+        # points at the identifier node the resolver hands to _push_diag, and a
+        # nested call keeps its own absolute position inside the outer call.
+        for result, column in (
+            (self.compile('noise(scaleX: 1 / 0)'), 15),
+            (self.compile('noise(scaleX: x)', 'let x = 1 / 0\n'), 9),
+        ):
+            with self.subTest(column=column):
+                diagnostic = result['diagnostics'][0]
+                self.assertEqual((2, column), (diagnostic['line'], diagnostic['column']))
+                self.assertEqual({'line': 2, 'column': column}, diagnostic['location'])
+        nested = self.compile('remap(zone0Tex: noise(octaves: 1 / 0))')
+        self.assertEqual((2, 32),
+                         (nested['diagnostics'][0]['line'], nested['diagnostics'][0]['column']))
+        self.assertEqual('Infinity', nested['diagnostics'][0]['identifier'])
+
+    def test_diagnostic_numbers_use_ecmascript_string_rules(self):
+        # S002/S016 quote the offending value with `String(n)` in the reference.
+        # Python's str(float) disagrees at the switch points -- it is decimal
+        # below 1e-4 and exponential from 1e16 -- so the message text and the
+        # `identifier` both have to follow the ES rules: decimal for
+        # 1e-6 <= |v| < 1e21, exponential outside it.
+        for expression, text, clamp in (('1e-7', '1e-7', 1),
+                                        ('0.0000012', '0.0000012', 1),
+                                        ('1e20', '100000000000000000000', 100),
+                                        ('1e21', '1e+21', 100),
+                                        ('1e300', '1e+300', 100),
+                                        ('-1e21', '-1e+21', 1),
+                                        ('5e-324', '5e-324', 1)):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(scaleX: %s)' % expression)
+                diagnostic = result['diagnostics'][0]
+                self.assertEqual('S002', diagnostic['code'])
+                self.assertEqual(("Argument out of range for 'scaleX' in noise() "
+                                  '(got %s, clamped to %d)' % (text, clamp)),
+                                 diagnostic['message'])
+                self.assertEqual(text, diagnostic['identifier'])
+        # Boundary denominator: every value with -6 < n <= 0 renders as 0.000...
+        # including the 1e-6 exclusion edge, and -1e-7 switches to exponential
+        # text on the literal's own column.
+        for expression, text, column in (('0.000001', '0.000001', 15),
+                                         ('-0.000001', '-0.000001', 16),
+                                         ('1e-7', '1e-7', 15),
+                                         ('-1e-7', '-1e-7', 16)):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(scaleX: %s)' % expression)
+                diagnostic = result['diagnostics'][0]
+                self.assertEqual(('S002', 2, column, text),
+                                 (diagnostic['code'], diagnostic['line'],
+                                  diagnostic['column'], diagnostic['identifier']))
+                self.assertIn('(got %s, clamped to 1)' % text, diagnostic['message'])
+        # The int path quotes the same text and stays on the literal's column.
+        # |v| >= 2^24 is rejected before any rounding, so the token keeps every
+        # source digit; `round()` is only reached below the limit. 1e16 and 1e21
+        # are short source lexemes (4 columns); a 21-digit literal is longer
+        # than the value's own text and shows the column is the token start.
+        for expression, text, column in (('1e21', '1e+21', 16),
+                                         ('-1e300', '-1e+300', 17),
+                                         ('1e16', '10000000000000000', 16),
+                                         ('123456789012345680000', '123456789012345680000', 16)):
+            with self.subTest(expression=expression):
+                result = self.compile('noise(octaves: %s)' % expression)
+                diagnostic = result['diagnostics'][0]
+                self.assertEqual(('S016', 2, column, text),
+                                 (diagnostic['code'], diagnostic['line'],
+                                  diagnostic['column'], diagnostic['identifier']))
+                self.assertIn('(got %s)' % text, diagnostic['message'])
+                self.assertEqual(2, self.value(result, 'octaves'))
+
+    def test_diagnostic_numbers_cover_remaining_ecmascript_branches(self):
+        # Branches of the ES renderer the switch-point cases above do not reach:
+        # the unchanged fractional decimal (123.456), the `n == 21` fix-up digit
+        # `k <= n` pads with, where `repr()`'s 17-significant-digit binary64 is
+        # re-normalised to the digits `String(n)` prints (1000000000000000128 ->
+        # ...0100), the `n > 21` exponential tail,
+        # and `String(-0) === '0'` on the discrete-int path. Every case rides the
+        # S002/S016 `identifier` (String(node.value)) at the literal's column.
+        for expression, text, column in (('123.456', '123.456', 15),
+                                         ('1000000000000000128', '1000000000000000100', 15),
+                                         ('123456789012345678901', '123456789012345680000', 15)):
+            with self.subTest(expression=expression):
+                diagnostic = self.compile('noise(scaleX: %s)' % expression)['diagnostics'][0]
+                self.assertEqual(('S002', 2, column, text),
+                                 (diagnostic['code'], diagnostic['line'],
+                                  diagnostic['column'], diagnostic['identifier']))
+                self.assertIn('(got %s, clamped to 100)' % text, diagnostic['message'])
+        # 1e20's nearest double is 100000000000000000000.0 and its 17-digit repr
+        # pads back to the same text the switch-point case already pins.
+        self.assertEqual('100000000000000000000',
+                         self.compile('noise(scaleX: 1e20)')['diagnostics'][0]['identifier'])
+        # -0 is finite, so S016 does not fire; seed's [1, 100] range does, and
+        # the quoted value has no sign (String(-0) is '0') while the token
+        # column still points at the literal, not the unary minus.
+        zero = self.compile('noise(seed: -0)')['diagnostics'][0]
+        self.assertEqual(('S002', '0', 14), (zero['code'], zero['identifier'], zero['column']))
+        self.assertEqual(1, self.value(self.compile('noise(seed: -0)'), 'seed'))
+
+    def test_array_literal_nonfinite_element_reports_its_own_column(self):
+        # Each rejected inline array element carries its own S002, quoting the
+        # ES text of that element (Infinity / [Number] for NaN) at the element's
+        # column, and the whole parameter falls back to its default.
+        result = self.compile('media(imageSize: [1 / 0, 0 / 0])')
+        self.assertEqual([('S002', 'Infinity', 2, 19,
+                           "Argument out of range for 'imageSize' in media() "
+                           '(got Infinity, requires a finite number)'),
+                          ('S002', '[Number]', 2, 26,
+                           "Argument out of range for 'imageSize' in media() "
+                           '(got NaN, requires a finite number)')],
+                         [(d['code'], d['identifier'], d['line'], d['column'],
+                           d['message']) for d in result['diagnostics']])
+        self.assertEqual([[1024, 1024]], [self.value(result, 'imageSize')] * len(result['plans']))
+        # An overflowed literal reaches the same element check as `1 / 0`.
+        overflow = self.compile('media(imageSize: [1, 1e400])')
+        self.assertEqual([('S002', 'Infinity', 2, 22)],
+                         [(d['code'], d['identifier'], d['line'], d['column'])
+                          for d in overflow['diagnostics']])
+
+    def test_automation_range_diagnostics_use_ecmascript_string_rules(self):
+        # The osc()/midi() range text goes through `_literal_text`, which claims
+        # the same JS literal display as `_jsnum`: 1e21/1e22 print `1e+21`/
+        # `1e+22`, never the 22/23-digit integer run Python's str(int(...)) has.
+        for expression, text in (('midi(channel: 1e21)', '1e+21'),
+                                 ('midi(channel: 1e22)', '1e+22'),
+                                 ('midi(channel: 33)', '33'),
+                                 ('midi(channel: -1)', '-1')):
+            with self.subTest(expression=expression):
+                diagnostic = self.compile('noise(speed: %s)' % expression)['diagnostics'][0]
+                self.assertEqual(('S002', 2), (diagnostic['code'], diagnostic['line']))
+                self.assertIn('(got %s)' % text, diagnostic['message'])
+        # A fraction keeps the ES exponent form too, not Python's `1.5e-07`.
+        self.assertEqual(
+            "midi() channel must be an integer: '1.5e-7'",
+            self.compile('noise(speed: midi(channel: 1.5e-7))')['diagnostics'][0]['message'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,8 +38,11 @@ def _literal_text(value):
     """Match JavaScript's literal display in automation diagnostics."""
     if isinstance(value, bool):
         return 'true' if value else 'false'
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        return str(int(value))
+    if isinstance(value, (int, float)):
+        # Same `String(n)` contract as the S002/S016 text: `str(int(1e21))` is a
+        # 22-digit run where JS prints `1e+21`, and `str(1.5e-07)` keeps a
+        # two-digit exponent JS never emits.
+        return _jsnum(value)
     return str(value)
 
 
@@ -2836,11 +2839,41 @@ def _clamp01(x):
 
 
 def _jsnum(v):
-    """Format a number like JS String(n) for diagnostic messages (12.0 -> '12')."""
+    """Format a number like JS String(n) for diagnostic messages (12.0 -> '12').
+
+    Python's `str(float)` does NOT agree with `String(n)` on the switch points:
+    it stays decimal below 1e-4 and goes exponential from 1e16 up, while JS is
+    decimal for 1e-6 <= |v| < 1e21 and exponential outside that. Diagnostic
+    text has to match the reference verbatim, so re-render the shortest
+    round-trip digits (`repr`) using the ECMAScript Number::toString rules.
+    """
     if v is None:
         return 'null'
     if isinstance(v, float) and not math.isfinite(v):
         return 'NaN' if math.isnan(v) else ('Infinity' if v > 0 else '-Infinity')
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
-    return str(v)
+    if not isinstance(v, float):
+        return str(v)
+    if v == 0:
+        return '0'  # String(-0) is '0'; the sign of zero is not printed
+    sign = '-' if v < 0 else ''
+    # repr() already yields the shortest string that round-trips, as either
+    # `ddd`, `d.ddd` or `d.ddd[e[+-]xx]`.
+    mantissa, _, exponent = repr(abs(v)).partition('e')
+    exp10 = int(exponent) if exponent else 0
+    whole, _, fraction = mantissa.partition('.')
+    digits = (whole + fraction).lstrip('0')
+    # n is the decimal point position: value == 0.<digits> * 10**n.
+    if whole.lstrip('0'):
+        n = len(whole) + exp10
+    else:
+        n = -(len(fraction) - len(fraction.lstrip('0'))) + exp10
+    digits = digits.rstrip('0') or '0'
+    k = len(digits)
+    if k <= n <= 21:
+        return sign + digits + '0' * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + '.' + digits[n:]
+    if -6 < n <= 0:
+        return sign + '0.' + '0' * (-n) + digits
+    head = digits[0] + ('.' + digits[1:] if k > 1 else '')
+    return sign + head + 'e' + ('+' if n - 1 >= 0 else '-') + str(abs(n - 1))

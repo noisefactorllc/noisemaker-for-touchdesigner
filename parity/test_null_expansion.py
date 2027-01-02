@@ -1,6 +1,7 @@
 """Explicit null arguments must survive graph expansion."""
 
 import json
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -59,6 +60,22 @@ class NullExpansionTests(unittest.TestCase):
         self.assertNotIn('__LOOP_OFFSET_', render_pass['program'])
         self.assertEqual(0, render_pass['defines']['LOOP_OFFSET'])
         self.assertNotIn('loopOffset', render_pass['uniforms'])
+
+    def test_negative_zero_clone_survives_expansion_without_a_diagnostic(self):
+        # -0 is finite, so the clone keeps its sign (no S002/S016) and the graph
+        # must carry -0.0 into the uniform and into the packed vec4 payload.
+        graph = self.compile('noise().adjust(rotation: x, brightness: x)', 'let x = -0\n')
+        adjust = self.effect_pass(graph, 'adjust')
+        for parameter in ('rotation', 'brightness'):
+            value = adjust['uniforms'][parameter]
+            self.assertEqual(0, value)
+            self.assertEqual(-1, math.copysign(1, value))
+        packed = uniform_binder.pack_uniforms_with_layout(
+            {'rotation': adjust['uniforms']['rotation']},
+            {'rotation': {'slot': 0, 'components': 'x'}})
+        self.assertEqual(0.0, packed[0])
+        self.assertEqual(-1, math.copysign(1, packed[0]))
+        self.assertEqual(4, len(packed))
 
     def test_absent_and_finite_arguments_keep_defaults_and_values(self):
         for call, effect, parameter, expected in (
@@ -125,6 +142,35 @@ class NullExpansionTests(unittest.TestCase):
         self.assertEqual(self.effect_pass(omitted, 'remap')['inputs'],
                          self.effect_pass(explicit, 'remap')['inputs'])
         self.assertEqual('none', self.effect_pass(explicit, 'remap')['inputs']['zone0_tex'])
+
+    def test_layout_pack_leaves_a_null_scalar_lane_at_zero_without_shifting_neighbours(self):
+        # A null scalar uniform (the clone of a non-finite value) leaves its
+        # lane at the 0.0 the buffer was initialised with, so a later finite
+        # value in the same vec4 keeps its own lane. Slot/lane math is
+        # slot*4 + xyzw (reference/06 packUniformsWithLayout).
+        layout = {'a': {'slot': 0, 'components': 'x'},
+                  'b': {'slot': 1, 'components': 'xyzw'},
+                  'c': {'slot': 2, 'components': 'y'}}
+        packed = uniform_binder.pack_uniforms_with_layout(
+            {'a': None, 'b': [1, 2, 3, 4], 'c': 5}, layout)
+        self.assertEqual([0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 0.0, 5.0, 0.0, 0.0], packed)
+        self.assertEqual(12, len(packed))
+        # Vector components go through _float_component, so a null element is
+        # written as 0.0 in place instead of shortening the vector.
+        self.assertEqual(0.0, uniform_binder._float_component(None))
+        self.assertEqual([0.0, 2.0, 0.0, 0.0],
+                         uniform_binder.pack_uniforms_with_layout(
+                             {'b': [None, 2]}, {'b': {'slot': 0, 'components': 'xyzw'}}))
+
+    def test_cloned_null_array_component_packs_as_zero_without_shifting(self):
+        # A null-cloned element (inline `1 / 0` inside a `let` array) is not a
+        # diagnostic: it reaches the pass as null and packs as 0.0 in its own
+        # lane, so the finite neighbour keeps its position.
+        graph = self.compile('media(imageSize: x)', 'let x = [1 / 0, 2]\n')
+        self.assertEqual([None, 2], self.effect_pass(graph, 'media')['uniforms']['imageSize'])
+        packed = uniform_binder.pack_uniforms_with_layout(
+            {'imageSize': [None, 2]}, {'imageSize': {'slot': 0, 'components': 'xy'}})
+        self.assertEqual([0.0, 2.0, 0.0, 0.0], packed)
 
     def test_matrix_components_convert_null_without_changing_finite_values(self):
         target = SimpleNamespace(par=SimpleNamespace())
