@@ -19,6 +19,7 @@ position fails.
 Python stdlib unittest only: no TouchDesigner, no node, no browser.
 """
 
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -130,6 +131,36 @@ class HexAcceptedTests(unittest.TestCase):
         self.assertEqual(let_expr('#ffffff')['value'], [1.0, 1.0, 1.0, 1.0])
         self.assertEqual(let_expr('#00000000')['value'], [0.0, 0.0, 0.0, 0.0])
         self.assertEqual(let_expr('#ffffffff')['value'], [1.0, 1.0, 1.0, 1.0])
+
+    def test_full_eight_bit_lattice_is_exact(self):
+        # Every byte value, not a sampled few: int(pair, 16) / 255.0 in double,
+        # with alpha 1.0 for 6-digit and the 4th pair for 8-digit.
+        for k in range(256):
+            with self.subTest(k=k):
+                pair = '%02x' % k
+                self.assertEqual(let_expr('#' + pair * 3)['value'],
+                                 [k / 255.0, k / 255.0, k / 255.0, 1.0])
+                self.assertEqual(let_expr('#' + pair * 4)['value'],
+                                 [k / 255.0, k / 255.0, k / 255.0, k / 255.0])
+
+    def test_three_digit_expansion_covers_every_nibble(self):
+        # Duplication (not `*17` scaling) for all 256 nibble pairs; the middle
+        # channel is pinned too so a lexer that shifts channels fails.
+        for a in range(16):
+            for b in range(16):
+                with self.subTest(a=a, b=b):
+                    got = let_expr('#%x%x%x' % (a, a, b))['value']
+                    self.assertEqual(got, [(a * 17) / 255.0, (a * 17) / 255.0,
+                                           (b * 17) / 255.0, 1.0])
+
+    def test_run_terminated_by_an_identifier_character_is_not_hex(self):
+        # Length alone is not enough: the run must also stop at a boundary.
+        for literal in ('#123_', '#abc_', '#abcdefg', '#1234567g', '#1234G'):
+            with self.subTest(literal=literal):
+                self.assertEqual(lex_error(literal).col, 1)
+        # A punctuation or `#` boundary ends the run cleanly and stays HEX.
+        self.assertEqual([(t.type, t.lexeme) for t in lex('#abc#def')],
+                         [('HEX', '#abc'), ('HEX', '#def'), ('EOF', '')])
 
     def test_hex_reaches_compiled_graph_uniform_unchanged(self):
         self.assertEqual(solid_color('#80ff0011'),
@@ -250,6 +281,105 @@ class VectorLiteralTests(unittest.TestCase):
                           if p['effectKey'] == 'synth.media'], [[512, -1500.0]])
 
 
+class SignedFractionalColorParityTests(unittest.TestCase):
+    """A signed fractional vecN and the color with the same byte pairs.
+
+    `-64/255`, `96/255`, `-160/255`, `224/255` are the signed spelling of
+    `#4060a0e0`'s four channels. Both routes must end on the same IEEE-754
+    doubles — the folded constant in the vector, `int(pair, 16) / 255.0` in
+    the color — so the signed form is never re-quantized to the lattice and
+    never loses the sign of an odd channel.
+    """
+
+    def diagnostics(self, expr):
+        src = ('search synth, render\n'
+               'solid(color: %s).write(o0)\n'
+               'render(o0)\n' % expr)
+        plan = validate(parse(lex(src), registry()), registry())
+        return plan.get('diagnostics') or []
+
+    def test_signed_fractional_vector_matches_the_equivalent_color(self):
+        signed_expr = 'vec4(-64/255, 96/255, -160/255, 224/255)'
+        signed = solid_color(signed_expr)
+        color = solid_color('#4060a0e0')
+        self.assertEqual(len(signed), 1)
+        self.assertEqual(len(color), 1)
+        self.assertEqual(self.diagnostics(signed_expr), [])
+        # Channel by channel: identical magnitude, exact, and the sign is the
+        # only difference, so magnitude equality pins both derivations.
+        self.assertEqual(len(signed[0]), 4)
+        self.assertEqual(len(color[0]), 4)
+        for index, (got, ref) in enumerate(zip(signed[0], color[0])):
+            with self.subTest(component=index):
+                byte = (0x40, 0x60, 0xA0, 0xE0)[index]
+                # Exact double from the folded quotient, per component.
+                self.assertEqual(got, (-byte if index in (0, 2) else byte) / 255.0)
+                # The hex route is the unsigned twin of the same pair.
+                self.assertEqual(ref, byte / 255.0)
+                self.assertEqual(abs(got), ref)
+                self.assertEqual(math.copysign(1.0, got), -1.0 if index in (0, 2) else 1.0)
+                # Divisor discrimination: /255, not the plausible-wrong /256,
+                # and not a nibble-scale shortcut.
+                self.assertNotEqual(abs(got), byte / 256.0)
+                self.assertNotEqual(abs(got), (byte >> 4) * 17 / 255.0)
+        self.assertEqual(signed[0],
+                         [-0x40 / 255.0, 0x60 / 255.0, -0xA0 / 255.0, 0xE0 / 255.0])
+        self.assertEqual(color[0],
+                         [0x40 / 255.0, 0x60 / 255.0, 0xA0 / 255.0, 0xE0 / 255.0])
+        self.assertEqual([math.copysign(1.0, v) for v in signed[0]],
+                         [-1.0, 1.0, -1.0, 1.0])
+        # A hex literal cannot carry a sign, so the signed zero that a vector
+        # keeps has no color counterpart; its sign must survive the compile.
+        signed_zero = solid_color('vec4(-0.0, 0.375, -0.0, 0.875)')[0]
+        self.assertEqual([math.copysign(1.0, v) for v in signed_zero],
+                         [-1.0, 1.0, -1.0, 1.0])
+        # `-0/255` folds to negative zero too, and it must not be normalized
+        # away by the constant folder.
+        neg_zero = solid_color('vec4(-0/255, 0/255, -64/255, 64/255)')[0]
+        self.assertEqual([math.copysign(1.0, v) for v in neg_zero],
+                         [-1.0, 1.0, -1.0, 1.0])
+        self.assertEqual(self.diagnostics('vec4(-0/255, 0/255, -64/255, 64/255)'), [])
+        # Sign folding must also hold when the sign sits on the denominator.
+        flipped = solid_color('vec4(64/-255, 96/255, -0.0, 1)')[0]
+        self.assertEqual(flipped, [-0x40 / 255.0, 0x60 / 255.0, -0.0, 1.0])
+        self.assertEqual(math.copysign(1.0, flipped[2]), -1.0)
+
+    def test_signed_components_with_a_malformed_arity_keep_the_default(self):
+        # A color parameter takes vec3 or vec4 of matching arity, whatever its
+        # own default length, but no other arity: one component short or one
+        # long is rejected once, at the call, and the default comes back.
+        self.assertEqual(solid_color('vec3(-64/255, 96/255, -160/255)'),
+                         [[-0x40 / 255.0, 0x60 / 255.0, -0xA0 / 255.0]])
+        self.assertEqual(self.diagnostics('vec3(-64/255, 96/255, -160/255)'), [])
+        for expr, identifier in (
+                ('vec4(-64/255, 96/255, -160/255)', 'vec4'),
+                ('vec2(-64/255, 96/255, -160/255)', 'vec2'),
+                ('vec3(-64/255, 96/255)', 'vec3'),
+                ('vec4(-64/255, 96/255, -160/255, 224/255, 1)', 'vec4'),
+                ('vec4(-0/255, 96/255, -160/255)', 'vec4')):
+            with self.subTest(expr=expr):
+                diags = self.diagnostics(expr)
+                # Exactly one diagnostic, and the FIRST one is the arity
+                # rejection at the call -- no per-component diagnostic may
+                # preempt it, even for a signed component.
+                self.assertEqual(len(diags), 1)
+                self.assertEqual(diags[0]['code'], 'S002')
+                self.assertEqual(diags[0]['identifier'], identifier)
+                self.assertEqual((diags[0]['line'], diags[0]['column']), (2, 14))
+                self.assertEqual(diags[0]['severity'], 'warning')
+                self.assertEqual(diags[0]['location'], {'line': 2, 'column': 14})
+                self.assertIn("Argument out of range for 'color' in solid()",
+                              diags[0]['message'])
+        # The malformed-arity control keeps solid()'s own grey default, so a
+        # signed component can never leak through a rejected literal.
+        for expr in ('vec4(-64/255, 96/255, -160/255)',
+                     'vec2(-64/255, 96/255, -160/255)',
+                     'vec3(-64/255, 96/255)',
+                     'vec4(-0/255, 96/255, -160/255)'):
+            with self.subTest(expr=expr):
+                self.assertEqual(solid_color(expr), [[0.5, 0.5, 0.5]])
+
+
 class VectorMalformedTests(unittest.TestCase):
     def diagnostics(self, expr):
         src = ('search synth, render\n'
@@ -298,6 +428,54 @@ class VectorMalformedTests(unittest.TestCase):
                     err = parse_error('search synth\nlet a = %s\n' % literal)
                     seen.add((err.diagnostic['code'], err.line, err.col, err.message))
                 self.assertEqual(len(seen), 1)
+
+    def test_arity_is_rejected_before_any_component_is_inspected(self):
+        # Arity is decided at the call, so a bad component never changes which
+        # node the single S002 blames: the vecN call, not the component, and
+        # never two diagnostics for one malformed literal.
+        for expr in ('vec3(true, 0)', 'vec3(-1/0, 0)', 'vec2(1/0, 0, 0)',
+                     'vec4(true, true, true, true, 1)'):
+            with self.subTest(expr=expr):
+                diags = self.diagnostics(expr)
+                self.assertEqual([d['code'] for d in diags], ['S002'])
+                self.assertEqual(diags[0]['identifier'], expr.split('(')[0])
+                self.assertEqual((diags[0]['line'], diags[0]['column']), (2, 14))
+                self.assertIn("Argument out of range for 'color' in solid()",
+                              diags[0]['message'])
+        # The matching arity with the same bad component reports the component
+        # node instead -- the two paths must not be confused.
+        self.assertEqual(self.diagnostics('vec3(true, 0, 0)')[0]['identifier'], 'true')
+
+    def test_string_component_is_a_component_s002_without_a_position(self):
+        # `reference/01-dsl-frontend.md` §4.5 builds `String` as
+        # `{type:'String', value}` with no `loc`, so its S002 carries no
+        # `line`/`column` key while a wrapped hex/array node does. Pinned as a
+        # contract, not a workaround: the message stays parameter-scoped and no
+        # `location` key is emitted for a node that has no `loc`.
+        diags = self.diagnostics('vec4("1", 0, 0, 1)')
+        self.assertEqual([d['code'] for d in diags], ['S002'])
+        self.assertNotIn('line', diags[0])
+        self.assertNotIn('column', diags[0])
+        self.assertNotIn('location', diags[0])
+        self.assertEqual(diags[0]['severity'], 'warning')
+        self.assertIn("Argument out of range for 'color' in solid()",
+                      diags[0]['message'])
+        # A non-number component contributes 0 and keeps the rest of the
+        # color (§6.3/§6.4 "non-number -> S002, push 0"); it does NOT drop the
+        # whole color to the parameter default -- only a non-finite NUMBER
+        # does that. The valid trailing `1` proves the array survived.
+        self.assertEqual(solid_color('vec4("1", 0, 0, 1)'), [[0, 0.0, 0.0, 1.0]])
+        self.assertEqual(solid_color('vec3("1", 0.25, 0.75)'), [[0, 0.25, 0.75]])
+        # Only one diagnostic for one bad component, and the good neighbors
+        # are untouched, so a bad component cannot shift its siblings.
+        self.assertEqual(len(diags), 1)
+        good = solid_color('vec4(0.1, 0.25, 0.75, 0.5)')[0]
+        self.assertEqual(good[1:], [0.25, 0.75, 0.5])
+        # A node that does carry a `loc` still reports one, so the omission
+        # above is the node shape and not a dropped position everywhere.
+        located = self.diagnostics('vec4([1, 2], 0, 0, 1)')
+        self.assertEqual([d['code'] for d in located], ['S002'])
+        self.assertEqual((located[0]['line'], located[0]['column']), (2, 19))
 
     def test_missing_argument_inside_hex_argument_call_fails_at_the_hash(self):
         err = lex_error('search synth\nsolid(color: vec3(1, #12, 3))\n')
